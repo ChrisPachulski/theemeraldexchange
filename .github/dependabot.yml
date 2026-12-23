@@ -89,27 +89,22 @@ updates:
 
   # Container base images — keeps the 9-11 / 11-8 digest pins moving via PRs.
   - package-ecosystem: "docker"
-    directory: "/"
+    directories:
+      - "/"
+      - "/crates/recommender"
+      - "/crates/media-core"
+      - "/crates/transcoder"
+      - "/crates/iptv"
     schedule:
       interval: "monthly"
-    open-pull-requests-limit: 5
-
-  # Container base images for the sidecar service Dockerfiles.
-  - package-ecosystem: "docker"
-    directory: "/crates/recommender"
-    schedule:
-      interval: "monthly"
-    open-pull-requests-limit: 3
-  - package-ecosystem: "docker"
-    directory: "/crates/media-core"
-    schedule:
-      interval: "monthly"
-    open-pull-requests-limit: 3
-  - package-ecosystem: "docker"
-    directory: "/crates/transcoder"
-    schedule:
-      interval: "monthly"
-    open-pull-requests-limit: 3
+    open-pull-requests-limit: 10
+    groups:
+      # One PR for all five Dockerfiles: scripts/ci-build-binaries.sh compiles
+      # the five binaries with one compiler and refuses when the Dockerfiles
+      # name different ones, so a bump of one file alone can never go green.
+      rust-builder:
+        patterns:
+          - "rust"
 
   # Keep the CI workflow's own actions current.
   - package-ecosystem: "github-actions"

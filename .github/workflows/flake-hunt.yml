@@ -1,0 +1,108 @@
+# Flake hunt: the whole Rust test suite, repeated under CPU load.
+#
+# A test that fails once in a few hundred runs fails CI a few times a year and
+# teaches everyone to press re-run. scripts/flake-hunt.sh builds the test
+# binaries once and reruns all of them while busy loops fight them for the
+# CPU, the condition under which the 2026-12 supervisor races showed up, and
+# tallies every test that ever fails. One runner would need days for 2,000
+# suite runs, so this fans out: SHARDS runners x ROUNDS suite runs each
+# (defaults 20 x 100 = 2,000).
+#
+# Manual only (workflow_dispatch): it never runs on a push, so it is not a
+# check the deploy gate waits on. A flaky test found here is a possible real
+# race first; fix the cause, then rerun this until it reports zero.
+name: flake-hunt
+
+on:
+  workflow_dispatch:
+    inputs:
+      rounds:
+        description: "Suite runs per runner"
+        default: "100"
+      shards:
+        description: "Runners (1-20)"
+        default: "20"
+      filter:
+        description: "Only test binaries matching this regex (empty = all)"
+        default: ""
+      test_args:
+        description: "Extra args for each test binary, e.g. a test-name filter"
+        default: ""
+
+permissions:
+  contents: read
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    outputs:
+      shards: ${{ steps.s.outputs.shards }}
+    steps:
+      - id: s
+        env:
+          N: ${{ inputs.shards }}
+        run: |
+          case "$N" in ''|*[!0-9]*) N=20 ;; esac
+          [ "$N" -ge 1 ] && [ "$N" -le 20 ] || N=20
+          echo "shards=[$(seq -s, 1 "$N")]" >> "$GITHUB_OUTPUT"
+
+  hunt:
+    needs: plan
+    runs-on: ubuntu-latest
+    # 100 suite runs take about 2.5 hours on a 4-core runner.
+    timeout-minutes: 330
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJSON(needs.plan.outputs.shards) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8 # stable branch, 2026-03-27; explicit `toolchain` input pins the actual compiler
+        with:
+          toolchain: '1.96'
+
+      - name: Restore cargo cache (read-only; the rust job in ci.yml owns it)
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-cargo-dev-1.96-${{ github.sha }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-dev-1.96-
+
+      - name: Hunt
+        env:
+          ROUNDS: ${{ inputs.rounds }}
+          FLAKE_FILTER: ${{ inputs.filter }}
+          FLAKE_TEST_ARGS: ${{ inputs.test_args }}
+          FLAKE_OUT: ${{ runner.temp }}/flake-hunt
+          CARGO_PROFILE_DEV_DEBUG: line-tables-only
+        run: |
+          case "$ROUNDS" in ''|*[!0-9]*) ROUNDS=100 ;; esac
+          set +e
+          scripts/flake-hunt.sh "$ROUNDS"; rc=$?
+          {
+            echo "### Shard ${{ matrix.shard }}: $(wc -l < "$FLAKE_OUT/done.txt") suite runs"
+            if [ -s "$FLAKE_OUT/failures.tsv" ]; then
+              echo; echo '| failures | test binary | test |'; echo '|---|---|---|'
+              awk -F'\t' '{ printf "| %s | %s | %s |\n", $1, $2, $3 }' "$FLAKE_OUT/failures.tsv"
+            else
+              echo; echo "No test failed."
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit "$rc"
+
+      - name: Upload failing-run logs
+        if: failure()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: flake-hunt-${{ matrix.shard }}
+          path: |
+            ${{ runner.temp }}/flake-hunt/failures.tsv
+            ${{ runner.temp }}/flake-hunt/raw.tsv
+            ${{ runner.temp }}/flake-hunt/logs/
+          retention-days: 14

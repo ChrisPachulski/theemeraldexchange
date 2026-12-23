@@ -451,6 +451,9 @@ async fn limits(State(st): State<AppState>, headers: HeaderMap) -> Response {
         account_deletion_enabled: bool,
         dvr_enabled: bool,
         theme_music_enabled: bool,
+        /// Left out when none is switched on.
+        #[serde(skip_serializing_if = "<[_]>::is_empty")]
+        original_decoders: &'a [&'static str],
     }
     let c = &st.config;
     let signed_in = auth::session::read_cookie(&headers)
@@ -482,6 +485,7 @@ async fn limits(State(st): State<AppState>, headers: HeaderMap) -> Response {
         account_deletion_enabled: true,
         dvr_enabled: c.dvr_mounted(),
         theme_music_enabled: c.use_media_core && !c.theme_music_disabled,
+        original_decoders: &c.original_decoders,
     })
     .into_response()
 }

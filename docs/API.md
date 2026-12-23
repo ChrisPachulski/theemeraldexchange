@@ -42,7 +42,7 @@ update recommendation history.
 | Method | Path | Auth | Purpose |
 |---|---|---|---|
 | GET | `/api/health` | public | Gateway liveness. Checks `server.db` and returns 503 on database failure. Downstream services have separate checks. |
-| GET | `/api/limits` | public (session optional) | Configured limits/feature flags the SPA needs pre-login (min free space, size caps, which integrations are configured). Two fields (`defaultSonarrRootFolderPath`, `defaultRadarrRootFolderPath`) are withheld unless a session is present. `accountDeletionEnabled: true` advertises `DELETE /api/account/self` to the Apple app. `themeMusicEnabled` is false without media-core or with `THEME_MUSIC_DISABLED=1`; the Apple app hides its Theme music setting then. |
+| GET | `/api/limits` | public (session optional) | Configured limits/feature flags the SPA needs pre-login (min free space, size caps, which integrations are configured). Two fields (`defaultSonarrRootFolderPath`, `defaultRadarrRootFolderPath`) are withheld unless a session is present. `accountDeletionEnabled: true` advertises `DELETE /api/account/self` to the Apple app. `themeMusicEnabled` is false without media-core or with `THEME_MUSIC_DISABLED=1`; the Apple app hides its Theme music setting then. `originalDecoders` lists the formats (`dts`, `dtsUnpublished`, `truehd`, `dolbyVision7`) the Apple app may decode itself when it plays an original file; it is absent unless `ORIGINAL_DECODERS` names some. `dts` alone covers what the published DTS standard gives; `dtsUnpublished` adds the parts it leaves out, which most films need. |
 
 ## /api/auth
 

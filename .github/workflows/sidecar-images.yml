@@ -16,7 +16,9 @@
 name: sidecar-images
 
 on:
+  # Not on a draft pull request: see ci.yml's `on:` for the rule.
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - "crates/**"
       - "scripts/ci-recommender-image-check.sh"
@@ -39,6 +41,7 @@ permissions:
 
 jobs:
   build:
+    if: ${{ github.event_name != 'pull_request' || !github.event.pull_request.draft || contains(github.event.pull_request.labels.*.name, 'full-ci') }}
     runs-on: ubuntu-latest
     # The Rust images compile the workspace from scratch on a cache miss —
     # generous cap.

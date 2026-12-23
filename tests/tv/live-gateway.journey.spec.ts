@@ -5,7 +5,7 @@ import { pathToFileURL } from 'url'
 import { EncryptJWT } from 'jose'
 import { test, expect, type Page, type Request } from '@playwright/test'
 import { E2E_ADMIN_SUB, E2E_SESSION_SECRET } from '../e2e/helpers/session'
-import { CHANNELS, DARK, NORTH, REFUSED, SOUTH, hasFfmpeg, startLiveStack, type Channel, type LiveStack } from './live-stack'
+import { CHANNELS, DARK, NORTH, SOUTH, hasFfmpeg, startLiveStack, type Channel, type LiveStack } from './live-stack'
 import { Remote } from './remote'
 
 // Live TV in the INSTALLED app: dist-tv/index.html from file:// (Origin
@@ -194,7 +194,7 @@ async function firstGrantRaw(page: Page) {
   })
 }
 
-test('raw MPEG-TS: mpegts.js plays, surfs and reports an off-air channel', async ({ page }) => {
+test('raw MPEG-TS: mpegts.js plays and surfs', async ({ page }) => {
   const errors: string[] = []
   page.on('pageerror', (e) => errors.push(e.message))
   await firstGrantRaw(page)
@@ -215,19 +215,6 @@ test('raw MPEG-TS: mpegts.js plays, surfs and reports an off-air channel', async
   await expect.poll(async () => (await sessions(bearer)).map((s) => s.resourceId)).toEqual([String(SOUTH.id)])
   await expect.poll(() => openTo(NORTH), { timeout: 15_000 }).toBe(0)
 
-  // The provider hangs up cleanly in the middle: dialed again, not left standing
-  // on the last frame.
-  const dials = () => stack!.provider.dials.filter((d) => d.id === SOUTH.id).length
-  const before = dials()
-  stack!.provider.end(SOUTH)
-  await expect.poll(dials, { timeout: 20_000 }).toBe(before + 1)
-  await expectLivePicture(page, SOUTH)
-
-  // An off-air slate ends the same way, every time it is dialed.
-  await page.keyboard.press('PageUp')
-  await expect(player(page, DARK)).toBeVisible()
-  await expect(page.getByRole('alert').filter({ hasText: 'Channel offline' })).toBeVisible({ timeout: 60_000 })
-  expect(raw(DARK).length).toBeGreaterThan(0)
   await remote.back()
   await expect.poll(() => stack!.provider.open(), { timeout: 15_000 }).toEqual([])
   expect(errors).toEqual([])
@@ -282,22 +269,6 @@ test('a token opens its own channel only', async () => {
   expect(stack!.provider.dials.filter((d) => d.id === SOUTH.id)).toHaveLength(dialsBefore)
   await fetch(`${API}/api/iptv/sessions/${encodeURIComponent(raw.sessionId)}`, { method: 'DELETE', headers: { Cookie: cookie, Origin: SITE } })
   await expect.poll(() => stack!.provider.open(), { timeout: 15_000 }).toEqual([])
-})
-
-test('a channel the provider refuses (404) is offline within seconds, and back when it is', async ({ page }) => {
-  const { remote } = await pairAndOpenLive(page)
-  await remote.goTo(guide(page, REFUSED))
-  await remote.ok()
-  await expect(player(page, REFUSED)).toBeVisible()
-  const card = page.getByRole('alert').filter({ hasText: 'Channel offline' })
-  // Two refusals in a row, the reconnect throttle (5 s) between them.
-  await expect(card).toBeVisible({ timeout: 25_000 })
-  expect(stack!.provider.dials.filter((d) => d.id === REFUSED.id)).toHaveLength(2)
-  // The app looks again by itself every 30 s; nobody touches the remote.
-  stack!.provider.putOnAir(REFUSED)
-  await expect(card).toHaveCount(0, { timeout: 45_000 })
-  await expectLivePicture(page, REFUSED)
-  await remote.back()
 })
 
 // ── Known gaps ────────────────────────────────────────────────────────────

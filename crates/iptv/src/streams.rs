@@ -54,14 +54,6 @@ const FAILING_FEED_MEMORY: Duration = Duration::from_secs(10 * 60);
 /// A placeholder EOFs fast every time; a provider cap kick does it once. So a
 /// feed is only tagged dead on its second fast clean EOF inside the window.
 const DEAD_FEED_STRIKES_TO_TAG: u32 = 2;
-/// A feed the provider says is not there (404, or an answer that is not
-/// video) is off the air on the second such answer in a row, as above: one is
-/// a hiccup. A placeholder stays one, but a refusal can end any minute, so it
-/// is remembered just under the clients' 30 s re-probe, which then dials again.
-const REFUSED_FEED_MEMORY: Duration = Duration::from_secs(25);
-/// Refusals further apart than this are not "in a row". Outlasts one re-probe,
-/// so a feed still refusing is called off the air again on its first answer.
-const REFUSED_STREAK_WINDOW: Duration = Duration::from_secs(120);
 /// An UP panel probe is remembered this long (a DOWN one never is).
 const PROBE_OK_TTL: Duration = Duration::from_secs(60);
 /// How long a raw live request waits for draining provider sockets.
@@ -253,8 +245,6 @@ pub struct DeadFeeds {
     inner: Mutex<(HashMap<String, Instant>, Strikes)>,
     /// Feed -> when its last launch ended without video.
     failing: Mutex<HashMap<String, Instant>>,
-    /// Feed -> (refusals in a row, the last one).
-    refused: Mutex<Strikes>,
 }
 
 impl DeadFeeds {
@@ -286,9 +276,6 @@ impl DeadFeeds {
     /// True while `stream_id` is remembered dead; self-expiring so a
     /// recovered channel is re-probed.
     pub fn is_dead(&self, stream_id: &str) -> bool {
-        if self.is_refused(stream_id) {
-            return true;
-        }
         let mut g = self.inner.lock().unwrap();
         match g.0.get(stream_id) {
             Some(exp) if *exp > Instant::now() => true,
@@ -298,31 +285,6 @@ impl DeadFeeds {
             }
             None => false,
         }
-    }
-
-    fn is_refused(&self, stream_id: &str) -> bool {
-        self.refused
-            .lock()
-            .unwrap()
-            .get(stream_id)
-            .is_some_and(|(n, at)| {
-                *n >= DEAD_FEED_STRIKES_TO_TAG && at.elapsed() < REFUSED_FEED_MEMORY
-            })
-    }
-
-    /// The provider answered that this feed is not there. Never for a refusal
-    /// about the account or its connections: that says nothing of the channel.
-    pub fn refuse(&self, stream_id: &str) {
-        let now = Instant::now();
-        let mut g = self.refused.lock().unwrap();
-        g.retain(|_, (_, at)| now.duration_since(*at) < REFUSED_STREAK_WINDOW);
-        let e = g.entry(stream_id.into()).or_insert((0, now));
-        *e = (e.0 + 1, now);
-    }
-
-    /// This feed gave video: earlier refusals no longer count.
-    pub fn opened(&self, stream_id: &str) {
-        self.refused.lock().unwrap().remove(stream_id);
     }
 
     /// Record a fast clean EOF; the second inside the window tags the feed.
@@ -866,6 +828,10 @@ pub(crate) async fn live_grant(
     let mut body = json!({ "url": url, "delivery": delivery });
     if let Some(sid) = session_id {
         body["sessionId"] = json!(sid);
+    }
+    // The web player may ask for one segment, and must then hold the picture.
+    if remux && s.config.iptv_early_start {
+        body["earlyStart"] = json!(true);
     }
     axum::Json(body).into_response()
 }
@@ -1447,10 +1413,13 @@ async fn on_demand_bytes(
     }
 }
 
-/// Starting window the first manifest response waits for.
+/// Segments the first manifest response waits for.
 pub(crate) const START_SEGMENTS: usize = 4;
-/// Well inside the client's 25 s readiness watchdog; a cold HEVC probe (10M
-/// analyzeduration) can push the first segment past 8 s.
+/// What a native player's later answers need: it may reject a live playlist
+/// with one segment.
+pub(crate) const NATIVE_MIN_SEGMENTS: usize = 2;
+/// Well inside the client's 25 s readiness watchdog. A feed that declares a
+/// track late is probed twice, the second time for ten seconds.
 pub(crate) const MANIFEST_WAIT: Duration = Duration::from_secs(15);
 
 /// 503 for a missing session: terminal when every candidate feed is dead,
@@ -1587,11 +1556,35 @@ pub(crate) async fn remux_manifest(
     if s.config.iptv_feed_check {
         start_feed_check(&s, &creds, &entry);
     }
+    // The web player asks with `start=1`: it plays a single segment, and holds
+    // the picture itself until it can go on. A native player starts on whatever
+    // is listed, and with fewer than START_SEGMENTS it stalls on healthy feeds.
+    let holds = param(&q, "start") == Some("1");
+    let later = if holds { 1 } else { NATIVE_MIN_SEGMENTS };
     let deadline = Instant::now() + MANIFEST_WAIT;
-    while !remux_map::manifest_ready(&entry.manifest_path, START_SEGMENTS)
-        && Instant::now() < deadline
-    {
-        tokio::time::sleep(Duration::from_millis(200)).await;
+    // A channel not yet known to deliver evenly waits for a window that rides
+    // out a pause, but only before this session's first answer: a player that
+    // has started would be starved by the wait. Asked anew each time round, as
+    // a sibling feed may have taken over.
+    let ready = |e: &remux_map::Entry| {
+        live.remux.is_settled(&e.session_id)
+            && match live.remux.full_start(&e.dialed_stream_id) {
+                _ if !live.remux.early_starts() => {
+                    remux_map::manifest_ready(&e.manifest_path, START_SEGMENTS)
+                }
+                _ if live.has_served(&id, &sub, &e.session_id) => {
+                    remux_map::manifest_ready(&e.manifest_path, later)
+                }
+                Some(secs) => {
+                    remux_map::manifest_ready(&e.manifest_path, START_SEGMENTS)
+                        && remux_map::listed_seconds(&e.manifest_path) >= secs
+                }
+                None if holds => remux_map::manifest_ready(&e.manifest_path, 1),
+                None => remux_map::manifest_ready(&e.manifest_path, START_SEGMENTS),
+            }
+    };
+    while !ready(&entry) && Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(50)).await;
         if !owns() {
             return json_error(StatusCode::GONE, "session_gone");
         }
@@ -1615,8 +1608,8 @@ pub(crate) async fn remux_manifest(
     // A slow channel serves what it has; only a missing manifest is a retry,
     // and the session is left running (forgetting it feeds respawn churn).
     let text = match tokio::fs::read_to_string(&entry.manifest_path).await {
-        Ok(t) => t,
-        Err(_) => return remux_unavailable(live, &candidates),
+        Ok(t) if live.remux.is_settled(&entry.session_id) => t,
+        _ => return remux_unavailable(live, &candidates),
     };
     if !owns() {
         return json_error(StatusCode::GONE, "session_gone");

@@ -8,27 +8,34 @@ use crate::config::test_config;
 use std::os::unix::fs::PermissionsExt;
 
 /// Runs until SIGTERM, then exits 0 like ffmpeg finalizing its muxer. Each
-/// SIGTERM leaves a `term.<pid>` file in the control dir.
+/// SIGTERM leaves a `term.<pid>` file in the control dir. Like every snippet
+/// with a trap, it touches `ready.<pid>` once the trap is set, so a test can
+/// wait for it (`R::armed`) instead of signalling a shell that would still die
+/// of the signal.
 pub(crate) const LIVE: &str = r#"trap 'touch "$c/term.$$"; kill $! 2>/dev/null; exit 0' TERM
 sleep 20 >/dev/null 2>&1 &
+touch "$c/ready.$$"
 wait
 "#;
 
 /// Writes a four-segment playlist, then runs like LIVE.
-pub(crate) const SEGS: &str = r#"for i in 0 1 2 3; do printf 'seg%s' "$i" > "seg_0000$i.ts"; done
+pub(crate) const SEGS: &str = r#"echo 'Stream mapping:' >&2
+for i in 0 1 2 3; do printf 'seg%s' "$i" > "seg_0000$i.ts"; done
 printf '#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:2\n#EXT-X-MEDIA-SEQUENCE:0\n#EXT-X-DISCONTINUITY\n#EXTINF:2.0,\nseg_00000.ts\n#EXTINF:2.0,\nseg_00001.ts\n#EXTINF:2.0,\nseg_00002.ts\n#EXTINF:2.0,\nseg_00003.ts\n' > index.m3u8
 "#;
 
 /// Exits 0 a beat after SIGTERM, so a test can watch it drain.
 const SLOW_TERM: &str = r#"trap 'kill $! 2>/dev/null; sleep 0.3; exit 0' TERM
 sleep 20 >/dev/null 2>&1 &
+touch "$c/ready.$$"
 wait
 "#;
 
 const OUTPUT: &str = "echo \"Output #0, hls, to 'index.m3u8':\" >&2\n";
 
 /// A stub ffmpeg in a temp dir. `run` is sourced on a session's first launch,
-/// `again` (when set) on its relaunches. `$c` is the control dir.
+/// `again` (when set) on its relaunches. `$c` is the control dir. A launch
+/// joins `order` only after its argv and cwd files are complete.
 pub(crate) struct Fake {
     pub dir: tempfile::TempDir,
 }
@@ -46,8 +53,8 @@ impl Fake {
             format!(
                 "#!/bin/sh\n[ \"$1\" = --probe ] && exit 0\nc='{}'\n\
                  for a in \"$@\"; do printf '%s\\n' \"$a\"; done > \"$c/argv.$$\"\n\
-                 echo $$ >> \"$c/order\"\n\
                  pwd -P > \"$c/cwd.$$\"\n\
+                 echo $$ >> \"$c/order\"\n\
                  if [ -f .launched ] && [ -f \"$c/again\" ]; then . \"$c/again\"; else touch .launched; . \"$c/run\"; fi\n",
                 c.display()
             ),
@@ -162,6 +169,7 @@ pub(crate) fn remux_with(fake: Fake, extra: &[(&str, &str)], t: Timings) -> R {
         ("XTREAM_USERNAME", "testuser"),
         ("XTREAM_PASSWORD", "secret123"),
         ("IPTV_MAX_UPSTREAM_CONNECTIONS", "10"),
+        ("IPTV_EARLY_START", "1"),
     ]);
     all.extend_from_slice(extra);
     let config = test_config(&all);
@@ -182,11 +190,20 @@ fn r(run: &str) -> R {
 }
 
 /// Exercise a proven stream's recovery without waiting for real-time deadlines.
-fn proven() -> Timings {
+pub(crate) fn proven() -> Timings {
     Timings {
         relaunch_floor: Duration::ZERO,
         stall: Duration::from_millis(200),
         ..Timings::default()
+    }
+}
+
+impl Remux {
+    /// Ten minutes of delivery without a pause.
+    pub(crate) fn earn(&self, stream_id: &str) {
+        for _ in 0..200 {
+            self.note_gap(stream_id, Duration::from_secs(3));
+        }
     }
 }
 
@@ -203,13 +220,20 @@ impl R {
             .map(|s| s.session_id)
             .collect()
     }
+    /// The stub has run `n` times and recorded each launch's argv and cwd.
+    /// Its scripted behaviour may not have started: see `armed`.
     async fn launched(&self, n: usize) {
-        until(&format!("{n} launches"), || {
-            self.fake.argvs().iter().filter(|a| !a.is_empty()).count() >= n
-        })
-        .await;
-        // The argv is logged before the scripted behaviour (and its trap) runs.
-        tokio::time::sleep(Duration::from_millis(100)).await;
+        until(&format!("{n} launches"), || self.fake.pids().len() >= n).await;
+    }
+    /// The `n`th launch has set its SIGTERM trap. Wait for this before a stop
+    /// whose test needs the trap to run.
+    async fn armed(&self, n: usize) {
+        self.launched(n).await;
+        let ready = self
+            .fake
+            .ctl()
+            .join(format!("ready.{}", self.fake.pids()[n - 1]));
+        until(&format!("launch {n} to set its trap"), || ready.exists()).await;
     }
     async fn gone(&self, id: &str) {
         until("session gone", || !self.remux.is_active(id)).await;
@@ -312,6 +336,76 @@ async fn the_copy_argv_is_exact_and_runs_in_the_session_dir() {
         r.fake.cwd(&pid),
         std::fs::canonicalize(&s.dir).unwrap().display().to_string()
     );
+
+    // A channel that has earned it differs in the probe and the flag that
+    // turns the short opening segments on, and in nothing else.
+    r.remux.earn("12");
+    let s = r.start("12", "plex:test").unwrap();
+    r.launched(2).await;
+    let mut early = expected.clone();
+    early[16] = "1M".into();
+    let n = early.len();
+    early[n - 4] = "delete_segments+omit_endlist".into();
+    early.splice(n - 3..n - 3, ["-hls_init_time", "1"].map(String::from));
+    let n = early.len();
+    early[n - 1] = s.manifest_path.display().to_string();
+    assert_eq!(r.fake.argvs()[1], early);
+    // A pause takes it away again.
+    r.remux.note_gap("12", Duration::from_secs(6));
+    r.start("12", "plex:other").unwrap();
+    r.launched(3).await;
+    assert_eq!(r.fake.argvs()[2][16], "10M");
+
+    // As shipped, earning it changes nothing.
+    let off = remux_with(
+        Fake::new(LIVE),
+        &[("IPTV_EARLY_START", "")],
+        Timings::default(),
+    );
+    off.remux.earn("12");
+    let s = off.start("12", "plex:test").unwrap();
+    off.launched(1).await;
+    let mut today = expected;
+    today[8] = off.remux.0.egress.proxy_args().unwrap()[1].clone();
+    let n = today.len();
+    today[n - 1] = s.manifest_path.display().to_string();
+    assert_eq!(off.fake.argvs()[0], today);
+}
+
+/// The feed fails once on a channel that had earned an early start: the retry
+/// and every later start that day are full ones.
+#[tokio::test]
+async fn the_first_failure_takes_an_early_start_away() {
+    let r = remux_with(
+        Fake::new(&format!(
+            "{OUTPUT}echo \"Opening 'seg_00000.ts' for writing\" >&2\n{LIVE}"
+        )),
+        &[],
+        proven(),
+    );
+    r.fake.again(LIVE);
+    r.remux.earn("80");
+    let s = r.start("80", "plex:test").unwrap();
+    r.launched(2).await;
+    assert_eq!(flag(&r.fake.argvs()[0], "-analyzeduration"), "1M");
+    assert_eq!(flag(&r.fake.argvs()[1], "-analyzeduration"), "10M", "retry");
+    assert!(r.remux.full_start("80").is_some());
+    r.remux.stop(&s.session_id, "test");
+
+    // A feed that closes, and one the viewer leaves.
+    let r = remux_with(Fake::new("exit 0\n"), &[], Timings::default());
+    r.remux.earn("81");
+    let s = r.start("81", "plex:test").unwrap();
+    r.gone(&s.session_id).await;
+    assert_eq!(r.remux.full_start("81"), Some(0.0));
+    let r = remux_with(Fake::new(LIVE), &[], Timings::default());
+    r.remux.earn("82");
+    let s = r.start("82", "plex:test").unwrap();
+    r.launched(1).await;
+    r.remux.stop(&s.session_id, "test");
+    r.gone(&s.session_id).await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(r.remux.full_start("82"), None, "leaving is not a failure");
 }
 
 #[tokio::test]
@@ -379,9 +473,12 @@ async fn an_h264_input_stays_on_the_copy_path() {
     assert!(!r.remux.needs_reencode("61"));
 }
 
+const STORM_LINE: &str = "[aist#0:1/aac @ 0x1] timestamp discontinuity (stream id=257): -170333, new offset= -92290242500";
+
 fn storm_lines(n: u32) -> String {
-    let line = "[aist#0:1/aac @ 0x1] timestamp discontinuity (stream id=257): -170333, new offset= -92290242500";
-    (0..n).map(|_| format!("echo '{line}' >&2\n")).collect()
+    (0..n)
+        .map(|_| format!("echo '{STORM_LINE}' >&2\n"))
+        .collect()
 }
 
 #[tokio::test]
@@ -416,7 +513,7 @@ async fn a_storm_without_progress_on_a_proven_dial_relaunches_in_place_with_disc
     fake.again(LIVE);
     let r = remux_with(fake, &[], proven());
     let s = r.start("61", "plex:test").unwrap();
-    r.launched(2).await;
+    r.armed(2).await;
     let argvs = r.fake.argvs();
     assert_eq!(
         flag(&argvs[0], "-hls_flags"),
@@ -477,15 +574,151 @@ async fn one_jump_over_an_hour_without_progress_relaunches_in_place() {
     );
 }
 
+/// A copy session whose provider switched codec on the open connection:
+/// ffmpeg keeps cutting segments, its H.264 parser rejects every packet, and
+/// the segments it publishes (`decodes`: the stub's answer to the one-frame
+/// check of a closed segment) hold no H.264 picture.
+fn codec_switch(trigger: &str, decodes: bool) -> Fake {
+    let check = if decodes {
+        "echo '0,          0,          0,        1,    86400, 0x00000000'; exit 0"
+    } else {
+        "exit 1"
+    };
+    let segs: String = (1..=6)
+        .map(|i| {
+            format!(
+                "printf x > seg_0000{i}.ts\necho \"[hls @ 0x1] Opening 'seg_0000{i}.ts' for writing\" >&2\nsleep 0.1\n"
+            )
+        })
+        .collect();
+    let fake = Fake::new(&format!(
+        "case \"$*\" in *-frames:v*) {check};; esac\n\
+         echo '  Stream #0:0[0x100]: Video: h264 (High), yuv420p, 320x180' >&2\n\
+         {OUTPUT}printf x > seg_00000.ts\n\
+         echo \"[hls @ 0x1] Opening 'seg_00000.ts' for writing\" >&2\n\
+         {trigger}{segs}{LIVE}"
+    ));
+    fake.again(&format!(
+        "case \"$*\" in *-frames:v*) {check};; esac\n{LIVE}"
+    ));
+    fake
+}
+
+fn parser_lines(n: u32) -> String {
+    let line = "[NULL @ 0x1] non-existing PPS 3 referenced";
+    (0..n).map(|_| format!("echo '{line}' >&2\n")).collect()
+}
+
+/// The remux launches only: not the one-frame checks of published segments.
+fn remuxes(fake: &Fake) -> Vec<Vec<String>> {
+    fake.argvs()
+        .into_iter()
+        .filter(|a| a.iter().any(|x| x == "hls"))
+        .collect()
+}
+
+#[tokio::test]
+async fn a_copy_session_whose_segments_stop_decoding_is_relaunched_in_place_as_a_reencode() {
+    // Sim seed 69: H.264 320x180 became MPEG-2 640x360 mid-stream. Segments
+    // kept appearing, so the clock storm's progress watch was satisfied and
+    // the session served undecodable segments until the viewer left.
+    for trigger in [storm_lines(TS_STORM_LINES), parser_lines(TS_STORM_LINES)] {
+        let r = remux_with(codec_switch(&trigger, false), &[], Timings::default());
+        let s = r.start("66", "plex:test").unwrap();
+        until("a relaunch", || remuxes(&r.fake).len() == 2).await;
+        let runs = remuxes(&r.fake);
+        assert_eq!(flag(&runs[0], "-c:v"), "copy");
+        assert_eq!(flag(&runs[1], "-c:v"), "libx264");
+        assert_eq!(
+            flag(&runs[1], "-hls_flags"),
+            "delete_segments+append_list+omit_endlist+discont_start"
+        );
+        assert_eq!(flag(&runs[0], "-i"), flag(&runs[1], "-i"));
+        // The viewer's session, playlist and provider slot carry over.
+        assert_eq!(r.ids(), vec![s.session_id.clone()]);
+        assert_eq!(
+            runs[1].last().unwrap(),
+            &s.manifest_path.display().to_string()
+        );
+        assert!(!r.dead.is_dead("66"));
+        // Only a closed segment is read, from the session's own directory.
+        let checks: Vec<_> = r
+            .fake
+            .argvs()
+            .into_iter()
+            .filter(|a| a.iter().any(|x| x == "-frames:v"))
+            .collect();
+        assert!(!checks.is_empty());
+        for c in &checks {
+            let input = std::path::Path::new(flag(c, "-i"));
+            assert_eq!(input.parent().unwrap(), s.dir);
+            assert!(crate::remux_map::is_seg_file(
+                input.file_name().unwrap().to_str().unwrap()
+            ));
+            assert_eq!(flag(c, "-protocol_whitelist"), "file");
+        }
+        // A re-encode decodes whatever arrives: nothing is checked again.
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert_eq!(remuxes(&r.fake).len(), 2);
+        r.remux.stop(&s.session_id, "test");
+        r.gone(&s.session_id).await;
+    }
+}
+
+/// A short probe that misses a track of the new codec throws its launch and
+/// the playlist away. This viewer is already playing from that playlist.
+#[tokio::test]
+async fn an_early_channel_whose_codec_changed_is_relaunched_with_the_long_probe() {
+    let fake = codec_switch(&parser_lines(TS_STORM_LINES), false);
+    let r = remux_with(fake, &[], Timings::default());
+    r.remux.earn("66");
+    let s = r.start("66", "plex:test").unwrap();
+    until("a relaunch", || remuxes(&r.fake).len() == 2).await;
+    let runs = remuxes(&r.fake);
+    assert_eq!(flag(&runs[0], "-analyzeduration"), "1M");
+    assert_eq!(flag(&runs[1], "-analyzeduration"), "10M");
+    r.remux.stop(&s.session_id, "test");
+    r.gone(&s.session_id).await;
+}
+
+#[tokio::test]
+async fn a_storm_on_a_copy_session_whose_segments_still_decode_changes_nothing() {
+    for trigger in [storm_lines(TS_STORM_LINES), parser_lines(TS_STORM_LINES)] {
+        let r = remux_with(codec_switch(&trigger, true), &[], Timings::default());
+        let s = r.start("67", "plex:test").unwrap();
+        until("a segment check", || {
+            r.fake
+                .argvs()
+                .iter()
+                .any(|a| a.iter().any(|x| x == "-frames:v"))
+        })
+        .await;
+        tokio::time::sleep(Duration::from_millis(900)).await;
+        assert!(r.remux.is_active(&s.session_id));
+        assert_eq!(remuxes(&r.fake).len(), 1);
+        r.remux.stop(&s.session_id, "test");
+        r.gone(&s.session_id).await;
+    }
+}
+
 #[tokio::test]
 async fn recovery_a_busy_input_without_a_first_segment_cannot_hold_the_slot_forever() {
     // A live socket can keep passing the per-read timeout without ever
     // yielding usable video. Even the output header is not a segment.
     let r = r(&format!("{OUTPUT}{LIVE}"));
+    let dialed = Instant::now();
     let s = r.start("74", "plex:test").unwrap();
+    // The supervisor reads the spawn time on its first poll. Let it run
+    // now: a stub that is already up would let `launched` return without
+    // yielding, and the clock would move before the limit was set.
+    tokio::task::yield_now().await;
     r.launched(1).await;
     tokio::time::pause();
-    tokio::time::advance(Duration::from_secs(15)).await;
+    // The limit runs from the spawn, and the launch above took real time
+    // (seconds on a busy machine). Go to 15 s after the dial, not to 15 s
+    // after whenever the stub came up.
+    let at = dialed + Duration::from_secs(15);
+    tokio::time::advance(at.saturating_duration_since(Instant::now())).await;
     tokio::task::yield_now().await;
     assert!(
         r.remux.is_active(&s.session_id),
@@ -540,7 +773,9 @@ async fn only_the_feeds_own_failure_moves_it_behind_its_siblings() {
 async fn a_muxer_that_stops_cutting_segments_is_relaunched_in_place() {
     let segs: String = (1..=3)
         .map(|i| {
-            format!("echo \"[hls @ 0x1] Opening 'seg_0000{i}.ts' for writing\" >&2\nsleep 0.1\n")
+            format!(
+                "printf x > seg_0000{i}.ts\necho \"[hls @ 0x1] Opening 'seg_0000{i}.ts' for writing\" >&2\nsleep 0.1\n"
+            )
         })
         .collect();
     let fake = Fake::new(&format!("{OUTPUT}{segs}{LIVE}"));
@@ -569,7 +804,7 @@ fn the_probe_counts_a_storm_inside_its_window_and_one_jump_over_an_hour() {
     let now = Instant::now();
     let w = Duration::from_secs(10);
     let line = "x timestamp discontinuity (stream id=257): -170333, new offset= -1";
-    let mut p = Probe::new(false, w);
+    let mut p = Probe::new(false, true, w);
     for _ in 0..TS_STORM_LINES - 1 {
         assert_eq!(p.line(line, now), Verdict::Log { arm_stall: false });
     }
@@ -582,7 +817,7 @@ fn the_probe_counts_a_storm_inside_its_window_and_one_jump_over_an_hour() {
         matches!(p.line(line, later), Verdict::WatchClock(r) if r.starts_with("timestamp-discontinuity storm"))
     );
 
-    let mut p = Probe::new(false, w);
+    let mut p = Probe::new(false, true, w);
     let jump = |us: &str| format!("x timestamp discontinuity (stream id=256): {us}, new offset= 1");
     assert_eq!(
         p.line(&jump("3600000000"), now),
@@ -593,21 +828,138 @@ fn the_probe_counts_a_storm_inside_its_window_and_one_jump_over_an_hour() {
     );
 }
 
+/// The verdict that ends a launch, reading what ffmpeg 6.1 printed after a
+/// one-second probe.
+fn judged(reencode: bool, patient: bool, streams: &[&str]) -> Option<Verdict> {
+    let mut p = Probe::new(reencode, patient, Duration::from_secs(10));
+    let input = "Input #0, mpegts, from 'https://x/1.ts':";
+    let mapping = ["Stream mapping:"];
+    [input]
+        .iter()
+        .chain(streams)
+        .chain(&mapping)
+        .map(|l| p.line(l, Instant::now()))
+        .find(|v| !matches!(v, Verdict::Log { .. }))
+}
+
+#[test]
+fn a_short_probe_that_misses_a_track_asks_for_the_long_one() {
+    let video = "  Stream #0:0[0x100]: Video: h264 (High) ([27][0][0][0] / 0x001B), yuv420p(progressive), 768x432 [SAR 1:1 DAR 16:9], 30 fps";
+    let audio = "  Stream #0:1[0x101]: Audio: aac (LC) ([15][0][0][0] / 0x000F), 48000 Hz, stereo, fltp, 98 kb/s";
+    let late_audio = "  Stream #0:1[0x101]: Audio: aac ([15][0][0][0] / 0x000F), 0 channels";
+    // Copying H.264 needs no picture size: its headers travel in the stream.
+    let late_h264 =
+        "  Stream #0:0[0x100]: Video: h264 ([27][0][0][0] / 0x001B), none, 25 fps, 25 tbr, 90k tbn";
+    let unknown = "  Stream #0:0[0x100]: Video: none, 90k tbn";
+    assert_eq!(judged(false, false, &[video, audio]), None);
+    assert_eq!(judged(false, false, &[late_h264, audio]), None);
+    for missing in [
+        &[video, late_audio][..],
+        &[video],
+        &[audio],
+        &[unknown, audio],
+    ] {
+        assert_eq!(judged(false, false, missing), Some(Verdict::Patient));
+    }
+    // Nor does encoding: the decoder learns it from the first keyframe.
+    assert_eq!(judged(true, false, &[late_h264, audio]), None);
+    // The long probe's answer is final: a silent channel plays.
+    assert_eq!(judged(false, true, &[video]), None);
+}
+
+#[tokio::test]
+async fn a_late_track_costs_one_longer_probe_and_is_remembered() {
+    let fake = Fake::new(&format!(
+        "case \"$*\" in *'-analyzeduration 1M'*) \
+         echo \"Input #0, mpegts, from 'x':\" >&2\n\
+         echo '  Stream #0:0[0x100]: Video: h264 (High), yuv420p, 768x432, 30 fps' >&2\n\
+         printf '#EXTINF:1.0,\nseg_00000.ts\n' > index.m3u8\nsleep 0.2\n\
+         echo 'Stream mapping:' >&2;; esac\n{LIVE}"
+    ));
+    fake.again(LIVE);
+    let r = remux_with(fake, &[], proven());
+    r.remux.earn("77");
+    let s = r.start("77", "plex:test").unwrap();
+    until("a segment is listed", || s.manifest_path.exists()).await;
+    assert!(!r.remux.is_settled(&s.session_id), "listed, not yet judged");
+    r.launched(2).await;
+    assert_eq!(r.ids(), vec![s.session_id.clone()], "same session and slot");
+    assert!(!r.dead.is_dead("77"));
+    let probes = |argv: &[String]| {
+        let i = argv.iter().position(|a| a == "-analyzeduration").unwrap();
+        argv[i + 1].clone()
+    };
+    until("the second launch is settled", || {
+        r.remux.is_settled(&s.session_id)
+    })
+    .await;
+    assert!(!s.manifest_path.exists(), "the first launch's playlist");
+    let argvs = r.fake.argvs();
+    assert_eq!(probes(&argvs[0]), "1M");
+    assert_eq!(probes(&argvs[1]), "10M");
+    // Nothing had been published, so this is still a first launch.
+    assert!(!argvs[1].iter().any(|a| a.contains("discont_start")));
+    r.remux.stop(&s.session_id, "test");
+    r.start("77", "plex:other").unwrap();
+    r.launched(3).await;
+    assert_eq!(probes(&r.fake.argvs()[2]), "10M");
+}
+
+#[tokio::test]
+async fn a_stalled_feed_is_remembered_as_pausing() {
+    let fake = Fake::new(&format!(
+        "{OUTPUT}echo \"Opening 'seg_00000.ts' for writing\" >&2\n{LIVE}"
+    ));
+    let r = remux_with(fake, &[], Timings::default());
+    let s = r.start("79", "plex:test").unwrap();
+    r.launched(1).await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(r.remux.full_start("79"), Some(0.0));
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(13)).await;
+    tokio::time::resume();
+    until("the stall ends the session", || {
+        !r.remux.is_active(&s.session_id)
+    })
+    .await;
+    assert_eq!(r.remux.full_start("79"), Some(delivery::DEEP_START_SECONDS));
+}
+
+/// A dead channel's placeholder is often a short clip without sound. When it
+/// has ended by the time its missing track is read, it is not redialed.
+#[tokio::test]
+async fn a_silent_clip_that_ends_by_itself_is_not_probed_again() {
+    // The process is gone before its last lines arrive.
+    let clip = "( sleep 0.3\necho \"Input #0, mpegts, from 'x':\"\n\
+         echo '  Stream #0:0[0x100]: Video: h264 (High), yuv420p, 768x432, 30 fps'\n\
+         echo 'Stream mapping:' ) >&2 &\nexit 0\n";
+    let r = remux_with(Fake::new(clip), &[], proven());
+    r.fake.again(LIVE);
+    r.remux.earn("78");
+    let s = r.start("78", "plex:test").unwrap();
+    until("the clip has ended", || !r.remux.is_active(&s.session_id)).await;
+    assert!(
+        r.remux.0.patient.lock().unwrap().contains_key("78"),
+        "its last lines were read"
+    );
+    assert_eq!(r.fake.pids().len(), 1);
+}
+
 #[test]
 fn the_probe_reads_only_the_input_codec_of_a_copy_session() {
     let now = Instant::now();
     let hevc = "  Stream #0:0[0x100]: Video: hevc (Main), yuv420p";
-    let mut p = Probe::new(false, Duration::from_secs(10));
+    let mut p = Probe::new(false, true, Duration::from_secs(10));
     assert_eq!(
         p.line("Output #0, hls, to 'x':", now),
         Verdict::Log { arm_stall: false }
     );
     assert_eq!(p.line(hevc, now), Verdict::Log { arm_stall: false });
-    let mut p = Probe::new(true, Duration::from_secs(10));
+    let mut p = Probe::new(true, true, Duration::from_secs(10));
     assert_eq!(p.line(hevc, now), Verdict::Log { arm_stall: false });
-    let mut p = Probe::new(false, Duration::from_secs(10));
+    let mut p = Probe::new(false, true, Duration::from_secs(10));
     assert_eq!(p.line(hevc, now), Verdict::Reencode("hevc".into()));
-    let mut p = Probe::new(false, Duration::from_secs(10));
+    let mut p = Probe::new(false, true, Duration::from_secs(10));
     assert_eq!(
         p.line("Stream #0:0: Video: AVC", now),
         Verdict::Log { arm_stall: false }
@@ -624,9 +976,42 @@ fn the_probe_reads_only_the_input_codec_of_a_copy_session() {
 }
 
 #[test]
+fn the_probe_counts_h264_parser_complaints_only_on_a_running_copy_of_h264() {
+    let now = Instant::now();
+    let w = Duration::from_secs(10);
+    let h264 = "  Stream #0:0[0x100]: Video: h264 (High), yuv420p";
+    let complaint = "[NULL @ 0x55d0] sps_id 9 out of range";
+    let storm = |p: &mut Probe, at: Instant| {
+        (0..TS_STORM_LINES)
+            .map(|_| p.line(complaint, at))
+            .any(|v| matches!(v, Verdict::WatchOutput(_)))
+    };
+    // The input probe's decoder joining mid-GOP, before any output.
+    let mut p = Probe::new(false, true, w);
+    p.line(h264, now);
+    assert!(!p.copies_h264() || !storm(&mut p, now));
+    p.line("Output #0, hls, to 'x':", now);
+    assert!(p.copies_h264());
+    // Spread wider than the window, the count restarts instead of tripping.
+    for i in 0..TS_STORM_LINES * 2 {
+        let at = now + (w + Duration::from_millis(1)) * i;
+        assert_eq!(p.line(complaint, at), Verdict::Log { arm_stall: false });
+    }
+    assert!(storm(&mut p, now + w * 100));
+    // A re-encode, and a channel with no video line, promise no H.264 copy.
+    let mut p = Probe::new(true, true, w);
+    p.line(h264, now);
+    p.line("Output #0, hls, to 'x':", now);
+    assert!(!p.copies_h264() && !storm(&mut p, now));
+    let mut p = Probe::new(false, true, w);
+    p.line("Output #0, hls, to 'x':", now);
+    assert!(!p.copies_h264() && !storm(&mut p, now));
+}
+
+#[test]
 fn the_probe_tells_a_refusal_from_silence_and_from_unreadable_bytes() {
     let after = |lines: &[&str]| {
-        let mut p = Probe::new(false, Duration::from_secs(10));
+        let mut p = Probe::new(false, true, Duration::from_secs(10));
         for l in lines {
             p.line(l, Instant::now());
         }
@@ -649,98 +1034,6 @@ fn the_probe_tells_a_refusal_from_silence_and_from_unreadable_bytes() {
             ("refused", Some(code))
         );
     }
-}
-
-/// ffmpeg's own words for each answer (6.1 and 7.1 print the same ones).
-#[test]
-fn only_an_answer_about_the_channel_itself_is_off_the_air() {
-    let off_air = |lines: &[&str]| {
-        let mut p = Probe::new(false, Duration::from_secs(10));
-        for l in lines {
-            p.line(l, Instant::now());
-        }
-        p.off_air()
-    };
-    let http = |text: &str| format!("[http @ 0x558a8e45a540] HTTP error {text}");
-    let not_media =
-        "[in#0 @ 0x555b10956e40] Error opening input: Invalid data found when processing input";
-    for text in ["404 Not Found", "410 Gone"] {
-        assert!(off_air(&[&http(text)]), "{text}");
-    }
-    assert!(off_air(&[not_media]));
-    // The account, its connection limit, or a panel in trouble.
-    for text in [
-        "401 Unauthorized",
-        "403 Forbidden",
-        "429 Too Many Requests",
-        "456 Unknown",
-        "458 Unknown",
-        "500 Internal Server Error",
-        "502 Bad Gateway",
-        "503 Service Unavailable",
-        "509 Bandwidth Limit Exceeded",
-    ] {
-        assert!(!off_air(&[&http(text), not_media]), "{text}");
-    }
-    assert!(!off_air(&[]), "silence");
-    assert!(!off_air(&["Error opening input: Connection refused"]));
-    let damaged = "[h264 @ 0x55e3706a3780] non-existing SPS 0 referenced in buffering period";
-    assert!(!off_air(&[damaged, not_media]), "video, but damaged");
-    assert!(!off_air(&[
-        "Input #0, mpegts, from 'x':",
-        &http("404 Not Found")
-    ]));
-}
-
-/// A launch the provider refuses, by feed.
-fn refusing(answer: &str) -> String {
-    format!("echo '[http @ 0x1] HTTP error {answer}' >&2\nexit 8\n")
-}
-
-#[tokio::test]
-async fn a_feed_refused_twice_running_is_off_the_air_and_once_is_not() {
-    let r = r(&refusing("404 Not Found"));
-    let a = r.start("70", "plex:test").unwrap();
-    r.gone(&a.session_id).await;
-    assert!(!r.dead.is_dead("70"), "one refusal may be a hiccup");
-    let b = r.start("70", "plex:test").unwrap();
-    r.gone(&b.session_id).await;
-    assert!(r.dead.is_dead("70"));
-}
-
-#[tokio::test]
-async fn a_connection_limit_or_a_panel_error_never_takes_a_channel_off_the_air() {
-    for answer in ["403 Forbidden", "429 Too Many Requests", "503 Unavailable"] {
-        let r = r(&refusing(answer));
-        for _ in 0..3 {
-            let s = r.start("70", "plex:test").unwrap();
-            r.gone(&s.session_id).await;
-        }
-        assert!(!r.dead.is_dead("70"), "{answer}");
-    }
-}
-
-#[tokio::test(start_paused = true)]
-async fn a_refusal_is_forgotten_before_the_next_re_probe_and_by_video() {
-    let dead = DeadFeeds::default();
-    dead.refuse("1");
-    dead.refuse("1");
-    assert!(dead.is_dead("1"));
-    // The app looks again after 30 s: the channel is dialed, not presumed dead.
-    tokio::time::advance(Duration::from_secs(30)).await;
-    assert!(!dead.is_dead("1"));
-    // Still refusing: said at once this time.
-    dead.refuse("1");
-    assert!(dead.is_dead("1"));
-    // Back on the air: a later single refusal is a hiccup again.
-    dead.opened("1");
-    assert!(!dead.is_dead("1"));
-    dead.refuse("1");
-    assert!(!dead.is_dead("1"));
-    // Two hiccups minutes apart are not two in a row.
-    tokio::time::advance(Duration::from_secs(180)).await;
-    dead.refuse("1");
-    assert!(!dead.is_dead("1"));
 }
 
 /// A launch that never opens the provider's stream still says why.
@@ -828,7 +1121,7 @@ async fn a_graceful_exit_0_from_our_own_sigterm_is_never_a_strike() {
     let r = r(LIVE);
     for i in 1..=2 {
         let s = r.start("75", "plex:test").unwrap();
-        r.launched(i).await;
+        r.armed(i).await;
         let terms = r.fake.terms();
         r.remux.stop(&s.session_id, "forget");
         until("exited", || {
@@ -876,7 +1169,8 @@ async fn drain_waits_for_every_child_to_exit_after_releasing_its_entry() {
     let r = r(SLOW_TERM);
     r.start("20", "plex:a").unwrap();
     r.start("21", "plex:b").unwrap();
-    r.launched(2).await;
+    r.armed(1).await;
+    r.armed(2).await;
     let t0 = Instant::now();
     r.remux.drain(Duration::from_secs(2)).await;
     assert!(r.ids().is_empty());
@@ -891,7 +1185,7 @@ async fn drain_waits_for_every_child_to_exit_after_releasing_its_entry() {
 async fn drain_also_waits_for_children_stopped_before_it_began() {
     let r = r(SLOW_TERM);
     let s = r.start("23", "plex:a").unwrap();
-    r.launched(1).await;
+    r.armed(1).await;
     r.remux.stop(&s.session_id, "manual");
     assert_eq!(r.remux.draining_count(), 1);
     r.remux.drain(Duration::from_secs(2)).await;
@@ -950,7 +1244,7 @@ async fn a_dvr_reservation_plus_a_draining_remux_leave_no_slot() {
         })
         .unwrap();
     let old = r.start("28", "plex:a").unwrap();
-    r.launched(1).await;
+    r.armed(1).await;
     r.remux.stop(&old.session_id, "manual");
     assert!(r.start("29", "plex:a").is_none());
     assert_eq!(r.fake.argvs().len(), 1);
@@ -994,7 +1288,7 @@ async fn the_idle_reap_stops_a_session_nobody_polls() {
     };
     let r = remux_with(Fake::new(LIVE), &[], t);
     let s = r.start("12", "plex:a").unwrap();
-    r.launched(1).await;
+    r.armed(1).await;
     r.remux.backdate(&s.session_id, Duration::from_secs(80));
     tokio::time::sleep(Duration::from_millis(200)).await;
     assert!(
@@ -1093,10 +1387,19 @@ async fn completed_workers_leave_an_anonymous_summary_across_restarts() {
     let temp = tempfile::tempdir().unwrap();
     let path = temp.path().join("iptv.db");
     let pool = crate::db::open(path.to_str().unwrap()).await.unwrap();
-    let fake = Fake::new(&format!(
-        "{OUTPUT}echo \"Opening 'seg_00000.ts' for writing\" >&2\n{}{LIVE}",
-        storm_lines(TS_STORM_LINES)
-    ));
+    // The segment arms the 200 ms stall watchdog, and the storm must be read
+    // before it fires to count as a clock warning. One write smaller than
+    // PIPE_BUF reaches the supervisor whole, so the watchdog cannot fire
+    // while a slow shell is still printing the storm line by line.
+    let fake = Fake::new(&format!("cat \"$c/stderr\" >&2\n{LIVE}"));
+    let mut stderr =
+        "Output #0, hls, to 'index.m3u8':\nOpening 'seg_00000.ts' for writing\n".to_string();
+    for _ in 0..TS_STORM_LINES {
+        stderr += STORM_LINE;
+        stderr.push('\n');
+    }
+    assert!(stderr.len() < 4096, "more than one atomic pipe write");
+    std::fs::write(fake.ctl().join("stderr"), stderr).unwrap();
     fake.again(LIVE);
     let r = remux_with(fake, &[], proven());
     r.remux.keep_history(&pool);
@@ -1150,7 +1453,8 @@ async fn completed_workers_leave_an_anonymous_summary_across_restarts() {
             "retry_spawned",
             "outcome",
             "provider_sent",
-            "http_status"
+            "http_status",
+            "first_listed_ms"
         ]
     );
 }
@@ -1413,11 +1717,74 @@ mod real_ffmpeg {
         remux.stop(&s.session_id, "test");
     }
 
+    /// Audio that starts five seconds in is announced from the first packet,
+    /// but the short probe cannot describe it. It must still be played.
+    #[tokio::test]
+    async fn a_real_late_audio_track_is_in_the_published_segments() {
+        let dir = tempfile::tempdir().unwrap();
+        let out = Command::new("ffmpeg")
+            .args("-v error -f lavfi -i testsrc2=size=160x90:rate=30 -itsoffset 5 -f lavfi -i sine=frequency=440 -map 0:v -map 1:a -t 30 -c:v libx264 -preset ultrafast -threads 1 -g 30 -c:a aac -max_interleave_delta 0 -f mpegts pipe:1".split(' '))
+            .output()
+            .await
+            .unwrap();
+        assert!(out.status.success());
+        let (remux, s) = play_as(dir.path(), out.stdout, false, true).await;
+        published(&remux, &s, 8).await;
+        assert!(remux.0.patient.lock().unwrap().contains_key("1"));
+        let seg = Command::new("ffprobe")
+            .args("-v error -show_entries stream=codec_type -of csv=p=0".split(' '))
+            .arg(s.dir.join("seg_00007.ts"))
+            .output()
+            .await
+            .unwrap();
+        let kinds = String::from_utf8(seg.stdout).unwrap();
+        assert!(
+            kinds.contains("audio") && kinds.contains("video"),
+            "{kinds}"
+        );
+        remux.stop(&s.session_id, "test");
+    }
+
+    /// A relaunch joins between keyframes, where the short probe finds no
+    /// picture size. The encoder must start from the first one it can decode.
+    #[tokio::test]
+    async fn a_real_reencode_starts_from_a_feed_joined_between_keyframes() {
+        let dir = tempfile::tempdir().unwrap();
+        let out = Command::new("ffmpeg")
+            .args("-v error -f lavfi -i testsrc2=size=160x90:rate=30 -f lavfi -i sine=frequency=440 -t 30 -c:v libx264 -preset ultrafast -threads 1 -g 90 -c:a aac -f mpegts pipe:1".split(' '))
+            .output()
+            .await
+            .unwrap();
+        assert!(out.status.success());
+        // From a tenth of the way in: whole packets, no keyframe for a while.
+        let from = out.stdout.len() / 188 / 10 * 188;
+        let (remux, s) = play_as(dir.path(), out.stdout[from..].to_vec(), true, true).await;
+        published(&remux, &s, 4).await;
+        assert!(!remux.0.patient.lock().unwrap().contains_key("1"));
+        remux.stop(&s.session_id, "test");
+    }
+
     async fn play(dir: &Path, bytes: Vec<u8>) -> (Remux, Started) {
+        play_as(dir, bytes, false, false).await
+    }
+
+    async fn play_as(dir: &Path, bytes: Vec<u8>, reencode: bool, early: bool) -> (Remux, Started) {
+        play_each(dir, vec![bytes], reencode, early).await
+    }
+
+    /// Connection `n` is sent `bodies[n]`; later ones repeat the last body.
+    async fn play_each(
+        dir: &Path,
+        bodies: Vec<Vec<u8>>,
+        reencode: bool,
+        early: bool,
+    ) -> (Remux, Started) {
         // Pace the file over ~3 s, then hold the connection open. An EOF
         // would tear down the session and remove its segments mid-inspection.
+        let dials = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let app = axum::Router::new().fallback(move || {
-            let bytes = bytes.clone();
+            let n = dials.fetch_add(1, Ordering::SeqCst);
+            let bytes = bodies[n.min(bodies.len() - 1)].clone();
             async move {
                 let chunks: Vec<Vec<u8>> = bytes.chunks(64 * 1024).map(<[u8]>::to_vec).collect();
                 let pace = Duration::from_millis(3000 / chunks.len().max(1) as u64);
@@ -1444,6 +1811,7 @@ mod real_ffmpeg {
             ("XTREAM_HOST", provider.as_str()),
             ("XTREAM_USERNAME", "u"),
             ("XTREAM_PASSWORD", "p"),
+            ("IPTV_EARLY_START", "1"),
             ("IPTV_REMUX_TMP_DIR", tmp.to_str().unwrap()),
         ]);
         let remux = Remux::new(
@@ -1452,12 +1820,15 @@ mod real_ffmpeg {
             Arc::default(),
             Egress::start(&provider),
         );
+        if early {
+            remux.earn("1");
+        }
         let s = remux
             .start(
                 "1",
                 "plex:real",
                 &format!("{provider}/live/u/p/1.ts"),
-                false,
+                reencode,
             )
             .unwrap()
             .unwrap();
@@ -1506,6 +1877,69 @@ mod real_ffmpeg {
             String::from_utf8_lossy(&output.stderr)
         );
         output.stdout
+    }
+
+    #[tokio::test]
+    async fn a_codec_switch_on_the_open_connection_is_reencoded_into_h264_that_decodes() {
+        // Sim seed 69. The provider's open connection goes from H.264 to
+        // MPEG-2 on the same PIDs and stays there; a new connection carries
+        // MPEG-2 from its first packet. The copy session kept publishing
+        // segments labelled H.264 that held MPEG-2.
+        let mpeg2 = Command::new("ffmpeg")
+            .args(["-v", "error", "-f", "lavfi", "-i"])
+            .arg("testsrc2=size=160x90:rate=30")
+            .args(["-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000"])
+            .args(["-t", "30", "-c:v", "mpeg2video", "-bf", "0", "-g", "30"])
+            .args(["-threads", "1", "-c:a", "aac", "-output_ts_offset", "8"])
+            .args(["-muxdelay", "0", "-f", "mpegts", "pipe:1"])
+            .output()
+            .await
+            .unwrap();
+        assert!(mpeg2.status.success());
+        let switched = [piece("0", &[]).await, mpeg2.stdout.clone()].concat();
+        let dir = tempfile::tempdir().unwrap();
+        let (remux, s) = play_each(dir.path(), vec![switched, mpeg2.stdout], false, false).await;
+        // Segments published after the relaunch's discontinuity.
+        let healed = |text: &str| -> Vec<String> {
+            let Some((before, after)) = text.rsplit_once("#EXT-X-DISCONTINUITY") else {
+                return Vec::new();
+            };
+            if !before.contains(".ts") {
+                return Vec::new();
+            }
+            let names = after.lines().filter(|l| l.ends_with(".ts"));
+            names.map(String::from).collect()
+        };
+        let deadline = Instant::now() + Duration::from_secs(40);
+        let segments = loop {
+            let text = std::fs::read_to_string(&s.manifest_path).unwrap_or_default();
+            let segments = healed(&text);
+            if segments.len() >= 2 {
+                break segments;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "no decodable output after the switch: {text}"
+            );
+            assert!(remux.is_active(&s.session_id), "the session ended");
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        };
+        for name in &segments[..2] {
+            let out = Command::new("ffmpeg")
+                .args(["-v", "error", "-xerror", "-i"])
+                .arg(s.dir.join(name))
+                .args(["-map", "0:v:0", "-f", "framecrc", "pipe:1"])
+                .output()
+                .await
+                .unwrap();
+            let frames = String::from_utf8_lossy(&out.stdout)
+                .lines()
+                .filter(|l| l.starts_with("0,"))
+                .count();
+            assert!(out.status.success() && frames >= 30, "{name}: {frames}");
+        }
+        assert_eq!(remux.list().len(), 1, "the viewer's session carried over");
+        remux.stop(&s.session_id, "test");
     }
 
     #[tokio::test]

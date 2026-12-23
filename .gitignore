@@ -122,3 +122,9 @@ scripts/security/exposure-drift.log
 .claude/worktrees/
 # <<< starforge managed <<<
 contract/reports/recordings/
+
+# CI stages the shared-compile service binaries here (scripts/ci-build-binaries.sh).
+/prebuilt/
+
+# CI keeps the shared compile cache here.
+/.ci-cache/

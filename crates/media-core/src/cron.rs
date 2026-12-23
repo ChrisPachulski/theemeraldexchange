@@ -3,7 +3,7 @@
 
 use std::future::Future;
 
-use chrono::Local;
+use chrono::{DateTime, Local};
 use croner::Cron;
 use croner::parser::{CronParser, Seconds};
 
@@ -27,20 +27,32 @@ pub fn cron_or_default(env_var: &str, expr: &str, default: &str) -> Cron {
 
 /// Run `job` at every occurrence of `cron`, one at a time. A run that overlaps
 /// the next occurrence skips it.
-pub async fn every<F, Fut>(cron: Cron, mut job: F)
+pub async fn every<F, Fut>(cron: Cron, job: F)
 where
     F: FnMut() -> Fut,
     Fut: Future<Output = ()>,
 {
-    let mut last = Local::now();
+    every_on(Local::now, cron, job).await
+}
+
+/// [`every`] reading the wall clock from `now`. The sleeps are tokio's, so a
+/// test on the paused clock passes a `now` derived from it; with the system
+/// clock there, the two clocks disagree by however long the test was stalled.
+pub async fn every_on<C, F, Fut>(now: C, cron: Cron, mut job: F)
+where
+    C: Fn() -> DateTime<Local>,
+    F: FnMut() -> Fut,
+    Fut: Future<Output = ()>,
+{
+    let mut last = now();
     loop {
         // From the later of now and the last fire, so a wake a hair early never
         // fires the same occurrence twice.
-        let from = Local::now().max(last);
+        let from = now().max(last);
         let Ok(next) = cron.find_next_occurrence(&from, false) else {
             return tracing::error!("cron has no next occurrence; job stopped");
         };
-        tokio::time::sleep((next - Local::now()).to_std().unwrap_or_default()).await;
+        tokio::time::sleep((next - now()).to_std().unwrap_or_default()).await;
         last = next;
         job().await;
     }

@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 //
-// The raw MPEG-TS branch, with mpegts.js replaced by an event bus: what a live
-// feed that ends, and a play() that is interrupted, do to the picture.
+// The raw MPEG-TS branch, with mpegts.js replaced by an event bus: what a
+// programme that ends, and a play() that is interrupted, do to the picture.
 import { act, cleanup, render } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import IptvPlayer from './IptvPlayer'
@@ -73,27 +73,7 @@ afterEach(() => {
   vi.useRealTimers()
 })
 
-describe('a raw live feed that ends without an error', () => {
-  it('is dialed again, like one that broke', async () => {
-    const player = await mount()
-    expect(player.load).toHaveBeenCalledTimes(1)
-    player.emit('loading_complete')
-    await tick(600)
-    expect(player.unload).toHaveBeenCalledTimes(1)
-    expect(player.load).toHaveBeenCalledTimes(2)
-    expect(player.plays).toBe(2)
-  })
-
-  it('that ends again goes to the server remux, whose answer names an off-air channel', async () => {
-    const onDeliveryStruggling = vi.fn()
-    const player = await mount({ onDeliveryStruggling })
-    player.emit('loading_complete')
-    await tick(600)
-    expect(onDeliveryStruggling).not.toHaveBeenCalled()
-    player.emit('loading_complete')
-    expect(onDeliveryStruggling).toHaveBeenCalledTimes(1)
-  })
-
+describe('a raw feed that ends without an error', () => {
   it('does not touch a programme that is meant to end (catch-up, a recording)', async () => {
     const onEnded = vi.fn()
     const onDeliveryStruggling = vi.fn()

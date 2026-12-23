@@ -50,6 +50,37 @@ describe('createFatalHlsErrorHandler onLost', () => {
     expect(h.setError).not.toHaveBeenCalled()
   })
 
+  // A live provider switched codec mid-stream: the segment made hls.js's
+  // demuxer throw (fatal otherError/internalException) and the player sat
+  // destroyed on "Playback failed." while a fresh grant would have played.
+  it('hands a stream hls.js cannot parse to the owner instead of a dead player', () => {
+    const h = harness()
+    h.onFatalError('other')
+    expect(h.onLost).toHaveBeenCalledWith('undecodable')
+    expect(h.setError).not.toHaveBeenCalled()
+    expect(h.hls.destroy).toHaveBeenCalledTimes(1)
+  })
+
+  it('hands a spent media-recovery ladder to the owner', () => {
+    const h = harness()
+    h.onFatalError('media')
+    h.onFatalError('media')
+    expect(h.hls.recoverMediaError).toHaveBeenCalledTimes(2)
+    expect(h.hls.swapAudioCodec).toHaveBeenCalledTimes(1)
+    expect(h.onLost).not.toHaveBeenCalled()
+    h.onFatalError('media')
+    expect(h.onLost).toHaveBeenCalledWith('undecodable')
+    expect(h.setError).not.toHaveBeenCalled()
+    expect(h.hls.destroy).toHaveBeenCalledTimes(1)
+  })
+
+  it('without an owner an undecodable stream keeps its in-player message', () => {
+    const h = harness(false)
+    h.onFatalError('other')
+    expect(h.setError).toHaveBeenCalledWith('Playback failed.')
+    expect(h.hls.destroy).toHaveBeenCalledTimes(1)
+  })
+
   it('without an owner a 410 still retries and media errors are untouched', () => {
     const h = harness(false)
     h.onFatalError('network', { code: 410, text: 'Gone' })

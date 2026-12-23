@@ -10,10 +10,13 @@ per-feature release; the current package version is 0.9.0.
 
 ### Added
 
-- A live channel the provider refuses (404, or an answer that is not video) is
-  called offline after two refusals in a row, about 10 s, instead of loading for
-  minutes. The web, Android and Roku apps all say "Channel offline"; a refusal
-  about the account or its connection limit keeps retrying as before.
+- `POST /api/media/playback/{kind}/{id}` takes `original_file: true` from a
+  client that opens the original file itself. It is granted the file as it is,
+  whatever the container, sound or Dolby Vision, within its `max_bitrate`.
+  Browsers do not send it and keep the same decisions.
+- `ORIGINAL_DECODERS=dts,truehd,dolbyVision7` lets the Apple apps decode those
+  formats on the device (`originalDecoders` on `/api/limits`). Unset, the server
+  converts them as before.
 - Casting to a Chromecast from the web client, off until `VITE_CAST_APP_ID` is
   set (`clients/chromecast/README.md`): a Cast button in the film, episode and
   live players, a "now casting" panel and bar with seeking, tracks, volume and
@@ -76,6 +79,19 @@ per-feature release; the current package version is 0.9.0.
 
 ### Changed
 
+- CI compiles the five service binaries side by side from a cache that rolls
+  forward with main (`scripts/ci-build-binaries.sh`,
+  `scripts/ci-cargo-mtimes.sh`), and the images copy them in
+  (`BIN_SOURCE=prebuilt`, `docker-bake.hcl`) instead of each compiling cold.
+  The binaries are byte-identical to the per-image builds. The iptv builder
+  image moves from rust 1.98 to 1.99 to match the other four. The `rust` job
+  uses the same rolling cache and no longer builds the workspace a second
+  time before testing it.
+- The deploy gate counts only checks started by the push of the commit (or a
+  manual `ci.yml` run): scheduled checks that attach to main's head hours
+  later no longer turn a green commit red.
+- `scripts/flake-hunt.sh` reruns the whole Rust test suite under CPU load and
+  tallies every test that ever fails.
 - Search matches by words, so punctuation never decides a hit: live channel
   and VOD/series names, the guide filter and programme search (iptv), the
   Discover search (gateway) and the web library filters find "Scooby-Doo!"

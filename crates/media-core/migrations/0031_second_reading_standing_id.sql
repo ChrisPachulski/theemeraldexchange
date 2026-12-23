@@ -1,0 +1,12 @@
+-- Second reading dry run, runtime proposals (src/scanner/second_reading.rs).
+-- A film or show that already has a match can be given another by its
+-- files' length (a same-name film, a same-name series). Under `dry-run`
+-- that change is listed like the others, and the list has to say which
+-- match stands.
+--
+-- second_reading_proposals.standing_tmdb_id: the TMDB id the title holds
+-- today. Set for a proposal to move a matched title (the runtime's pick, or
+-- a second search under the reparsed title for a matched film whose own
+-- search found nothing); NULL for a title with no match, as every row was
+-- before this column.
+ALTER TABLE second_reading_proposals ADD COLUMN standing_tmdb_id INTEGER;

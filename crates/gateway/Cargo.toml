@@ -56,4 +56,6 @@ sentry-tracing = "0.49"
 api-contract = { path = "../api-contract" }
 schemars = "1"
 tempfile = "3"
+# The paused clock, for tests of TTLs and deadlines.
+tokio = { version = "1", features = ["test-util"] }
 proptest.workspace = true

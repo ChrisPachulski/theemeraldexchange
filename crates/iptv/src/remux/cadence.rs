@@ -233,23 +233,24 @@ mod tests {
         assert_eq!(seconds(p, &["seg_00001.ts", "seg_00002.ts"]), 4.0);
     }
     /// The fake ffmpeg answers a cadence sample (`-map 0:v:0`) with 10 s of
-    /// thumbnails in which every fifth repeats the fourth.
+    /// thumbnails in which every fifth repeats the fourth (`$c/film.raw`,
+    /// written by the test), and leaves `$c/sampled` behind.
     const FILM_SAMPLE: &str = r#"case "$*" in *"-map 0:v:0"*)
-  i=0
-  while [ $i -lt 60 ]; do
-    head -c 9216 /dev/urandom > "$c/f.$"; tail -c 2304 "$c/f.$" > "$c/l.$"
-    cat "$c/f.$" "$c/l.$"; i=$((i+1))
-  done
-  exit 0;;
+  touch "$c/sampled"; cat "$c/film.raw"; exit 0;;
 esac
 "#;
 
-    /// Publishes six 2 s segments, then six newer ones, then runs like LIVE.
+    /// Publishes six 2 s segments, then six newer ones once the first sample
+    /// has started (its window was read before it was spawned), then runs
+    /// like LIVE. Publishing the second window on a timer raced the watcher:
+    /// a first sample later than the timer saw only the newer window, no
+    /// second one ever came, and the channel was never found to be film.
     const TWO_WINDOWS: &str = r#"w() { printf '#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:2\n#EXT-X-MEDIA-SEQUENCE:%s\n' "$1" > index.m3u8.tmp
   for i in $(seq "$1" "$2"); do n=$(printf 'seg_%05d.ts' "$i"); printf x > "$n"; printf '#EXTINF:2.0,\n%s\n' "$n" >> index.m3u8.tmp; done
   mv index.m3u8.tmp index.m3u8; }
 w 0 5
-( sleep 0.5; w 6 11 ) &
+( n=0; while [ ! -e "$c/sampled" ] && [ -d "$c" ] && [ $n -lt 1200 ]; do sleep 0.05; n=$((n+1)); done
+  w 6 11 ) >/dev/null 2>&1 &
 "#;
 
     #[tokio::test]
@@ -258,6 +259,7 @@ w 0 5
         use super::super::tests::{Fake, LIVE, remux_with, until};
         let fake = Fake::new(&format!("{FILM_SAMPLE}{TWO_WINDOWS}{LIVE}"));
         fake.again(&format!("{FILM_SAMPLE}{LIVE}"));
+        std::fs::write(fake.dir.path().join("ctl/film.raw"), clip(300, true, 6)).unwrap();
         let t = Timings {
             cadence_interval: Duration::from_millis(300),
             ..Timings::default()
