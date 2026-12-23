@@ -1,6 +1,7 @@
 /* eslint-disable react-refresh/only-export-components -- exports the pure
    seek-resolution helper alongside the component so the node vitest env can
    drive it directly; fast-refresh is irrelevant for a pure function. */
+import { isTvMode } from '../../tv/mode'
 import { useEffect, useId, useRef, useState, type CSSProperties, type PointerEvent } from 'react'
 import { formatPlaybackTime } from './playbackSession'
 import { EpisodeList } from './EpisodePicker'
@@ -798,10 +799,14 @@ export function MediaControls({
       >
         {muted ? <VolumeOffIcon /> : <VolumeOnIcon />}
       </button>
+      {/* TV mode: the player's audio-track picker is rendered here
+          (IptvPlayer portals it in), next to the subtitles control. */}
+      {isTvMode() && <span className="media-controls__tracks" data-tv-track-slot="" />}
       {subtitleAvailable && (
         <button
           className={
             'media-controls__button' +
+            (isTvMode() ? ' media-controls__button--labelled' : '') +
             (subtitleOn ? ' media-controls__button--active' : '')
           }
           type="button"
@@ -810,6 +815,8 @@ export function MediaControls({
           aria-pressed={subtitleOn}
         >
           <SubtitlesIcon />
+          {/* Named in words on a TV, beside "Audio". */}
+          {isTvMode() && <span aria-hidden="true">Subtitles {subtitleOn ? 'on' : 'off'}</span>}
         </button>
       )}
       {episodeNav && (

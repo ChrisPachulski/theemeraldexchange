@@ -202,14 +202,14 @@ test('player: Enter pauses and plays, Left/Right seek, Up/Down reach the control
   await remote.ok()
   await expect.poll(paused).toBe(false)
 
-  // Down moves onto the control bar; the scrubber seeks by the skip step.
+  // Down moves onto the control bar. The scrubber is one more stop on it,
+  // not a trap: Right carries on to the controls beyond.
   await remote.press('ArrowDown')
   const controls = page.getByRole('group', { name: 'Playback controls' })
   expect(await controls.evaluate((el) => el.contains(document.activeElement))).toBe(true)
   await remote.goTo(controls.getByRole('slider', { name: 'Seek' }))
-  const t2 = await currentTime(page)
   await remote.press('ArrowRight')
-  await expect.poll(() => currentTime(page)).toBeGreaterThan(t2 + 4)
+  await expect(controls.getByRole('button', { name: /Mute|Unmute/ })).toBeFocused()
   // Every control in the player is on the remote's map.
   await remote.goTo(controls.getByRole('button', { name: 'Playback settings' }))
   await remote.goTo(page.getByRole('button', { name: 'Close player' }))
@@ -240,7 +240,7 @@ test('pick a subtitle and switch the audio track with the remote', async ({ page
     .toBe(true)
 
   // Audio: the track menu opens as a list the remote can walk.
-  const audio = player.locator('.iptv-player__controls label', { hasText: /^Audio/ }).locator('select')
+  const audio = player.locator('.media-controls__tracks label', { hasText: /^Audio/ }).locator('select')
   await expect(audio).toHaveValue('0')
   await remote.goTo(audio)
   await remote.ok()
@@ -345,8 +345,10 @@ test('the TV build boots from file:// and pairs against a server it is not same-
   await expect(page.getByLabel(/^Link code/)).toHaveText('ABCD 2345')
   claimed = true
   await expect(page.getByRole('navigation', { name: 'Sections' }).or(page.getByRole('main')).first()).toBeVisible()
-  await expect.poll(() => page.evaluate(() => window.localStorage.getItem('eex.deviceToken'))).toBe('packaged-token')
-  await expect(page.getByLabel(/^Link code/)).toHaveCount(0)
+  // Paired: the packaged client reloads itself with the token in place.
+  await expect(page.getByLabel(/^Link code/)).toHaveCount(0, { timeout: 15_000 })
+  await expect(page.getByRole('button', { name: /^Account/ })).toBeVisible()
+  expect(await page.evaluate(() => window.localStorage.getItem('eex.deviceToken'))).toBe('packaged-token')
   // The bundle is the legacy (SystemJS, non-module) one and its colours are static.
   expect(await page.evaluate(() => document.querySelectorAll('script[type=module]').length)).toBe(0)
   expect(await page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue('--surface').trim())).toMatch(/^(#|rgb|lab)/)

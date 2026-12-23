@@ -3,6 +3,8 @@
    unit-tested directly; fast-refresh is irrelevant for these pure functions. */
 import { mediaAuthorization } from '../../tv/packaged'
 import { useEffect, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
+import { isTvMode } from '../../tv/mode'
 import type HlsInstance from 'hls.js'
 import type { StreamGrant } from '../../lib/api/iptv'
 import { canonicalLanguage, languageName, preferredTrackIndex } from '../../lib/playbackPrefs'
@@ -1372,6 +1374,47 @@ export default function IptvPlayer({
   // keeps it for genuine in-manifest subtitle tracks.
   const showSubtitleSelect = nativeControls && subtitleTracks.length > 0
 
+  const [trackSlot, setTrackSlot] = useState<Element | null>(null)
+  // Runs after every render on purpose: the bar (and its slot) mounts after
+  // the <video> does, and goes away with it.
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- the setter is a no-op unless the slot changed
+  useEffect(() => {
+    if (!isTvMode()) return
+    const slot = videoRef.current?.closest('.iptv-player-modal')?.querySelector('[data-tv-track-slot]') ?? null
+    setTrackSlot((current) => (current === slot ? current : slot))
+  })
+
+  // The audio / subtitle pickers. In TV mode they sit inside the control bar,
+  // beside the subtitles control (MediaControls leaves a slot for them), so
+  // the two things a viewer looks for together are together, and arrow keys
+  // move the way the screen reads. Without a bar (live TV) they stay here.
+  const trackRow = (audioTracks.length > 0 || showSubtitleSelect) && (
+    <div className="iptv-player__controls">
+      {audioTracks.length > 0 && (
+        <label className="iptv-player__selector">
+          Audio
+          <select value={selectedAudio} onChange={(e) => chooseAudioTrack(Number(e.target.value))}>
+            {audioTracks.map((track) => (
+              <option key={track.id} value={track.id}>{track.label}</option>
+            ))}
+          </select>
+        </label>
+      )}
+
+      {showSubtitleSelect && (
+        <label className="iptv-player__selector">
+          Subtitles
+          <select value={selectedSubtitle} onChange={(e) => chooseSubtitleTrack(Number(e.target.value))}>
+            <option value={-1}>Off</option>
+            {subtitleTracks.map((track) => (
+              <option key={track.id} value={track.id}>{track.label}</option>
+            ))}
+          </select>
+        </label>
+      )}
+    </div>
+  )
+
   return (
     <div className="iptv-player">
       <video
@@ -1406,32 +1449,7 @@ export default function IptvPlayer({
         )}
       </video>
 
-      {(audioTracks.length > 0 || showSubtitleSelect) && (
-        <div className="iptv-player__controls">
-          {audioTracks.length > 0 && (
-            <label className="iptv-player__selector">
-              Audio
-              <select value={selectedAudio} onChange={(e) => chooseAudioTrack(Number(e.target.value))}>
-                {audioTracks.map((track) => (
-                  <option key={track.id} value={track.id}>{track.label}</option>
-                ))}
-              </select>
-            </label>
-          )}
-
-          {showSubtitleSelect && (
-            <label className="iptv-player__selector">
-              Subtitles
-              <select value={selectedSubtitle} onChange={(e) => chooseSubtitleTrack(Number(e.target.value))}>
-                <option value={-1}>Off</option>
-                {subtitleTracks.map((track) => (
-                  <option key={track.id} value={track.id}>{track.label}</option>
-                ))}
-              </select>
-            </label>
-          )}
-        </div>
-      )}
+      {trackSlot ? createPortal(trackRow, trackSlot) : trackRow}
 
       {error && (
         <div className="iptv-player__error" role="alert">
