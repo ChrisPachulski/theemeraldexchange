@@ -14,8 +14,8 @@ use std::path::Path;
 use std::sync::Arc;
 
 use super::{
-    backfill_metadata, lookup_episode, new_show_siblings, representative_file, shown_title,
-    upsert_episode_metadata, upsert_movie, upsert_show,
+    backfill_metadata, filed_reading, lookup_episode, new_show_siblings, representative_file,
+    shown_title, upsert_episode_metadata, upsert_movie, upsert_show,
 };
 use crate::db::Db;
 use crate::error::AppError;
@@ -119,7 +119,7 @@ pub(super) async fn refresh_movie_with(
                     .fetch_optional(&db.pool)
                     .await?
                     .flatten();
-            tmdb.match_movie_outcome(&title, year, duration).await
+            tmdb.match_movie_at(&path, &title, year, duration).await
         }
     };
     let found = match fetched {
@@ -341,7 +341,7 @@ async fn refresh_unmatched_show(
         let Some(name) = p.file_name().and_then(|n| n.to_str()) else {
             continue;
         };
-        let parsed = filename::classify(RootKind::Shows, p, name);
+        let parsed = filed_reading(db, RootKind::Shows, p, name).await?;
         if backfill_metadata(db, path, &parsed, tmdb).await? {
             updated += 1;
         }
