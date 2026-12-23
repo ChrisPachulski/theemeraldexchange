@@ -39,7 +39,7 @@ optional tunnel and telemetry services.
   disk-backed scratch space so viewers can seek back through a title.
 - The [**recommender**](crates/recommender/src/http.rs) scores titles on
   the internal network using SQLite, sqlite-vec and MiniLM embeddings.
-  Its [scheduler](crates/recommender/src/schedule.rs) runs the optimizer,
+  Its [scheduler](crates/recommender/src/schedule.rs) runs the tuner,
   metadata updates, retention and ranking jobs.
 - **Remote access** uses Tailscale Serve under the `remote` profile.
   The owner deployment also supports `remote-cloudflare`. Each tunnel
