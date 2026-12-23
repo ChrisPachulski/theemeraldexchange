@@ -32,6 +32,7 @@ from typing import Iterable, Optional, Sequence
 import numpy as np
 
 import language
+import lexicon
 import media
 import model_files
 import spans
@@ -52,6 +53,29 @@ GOOD_LOGPROB = -1.0      # typical transcript segment below this: not usable Eng
 
 SPEECH_DETECTOR = "speech-lexicon"
 ALIGNED_DETECTOR = "subs-speech-aligned"
+
+
+# -------------------------------------------------------------------- words
+
+def find_hits(cue: language.Cue) -> list[language.Hit]:
+    """language.find_hits with version 2's corrections (see the end of lexicon.py)."""
+    hits = []
+    for h in language.find_hits(cue):
+        if language._norm_plain(h.surface) in lexicon.CONTRACTIONS:
+            continue
+        if h.term in lexicon.MODERATE:
+            h.level = max(h.level, 2)
+        hits.append(h)
+    for tok in language.tokenize(cue.text):
+        if any(h.start < tok.end and h.end > tok.start for h in hits):
+            continue
+        after = cue.text[tok.end:tok.end + 1]
+        level = lexicon.EXTRA.get(tok.word)
+        if not level and tok.sentence_start and after in ("!", ",", ".", "", "?", "\u2026"):
+            level = lexicon.EXCLAMATIONS.get(tok.word)
+        if level:
+            hits.append(language.Hit(cue, tok.start, tok.end, level, tok.word, 0.6, tok.raw))
+    return sorted(hits, key=lambda h: h.start)
 
 
 # -------------------------------------------------------------------- audio
@@ -190,7 +214,7 @@ def _segment_hits(segments: Iterable[dict]):
     for i, seg in enumerate(segments):
         if seg["words"]:
             cue, ranges = words_to_cue(seg["words"], i)
-            for hit in language.find_hits(cue):
+            for hit in find_hits(cue):
                 ws = hit_words(hit, ranges, seg["words"])
                 if ws:
                     yield seg, hit, ws
@@ -247,8 +271,8 @@ def marks_from_subtitles(cues: Sequence[language.Cue], audio: np.ndarray, aligne
     Returns marks and counts."""
     out, stats = [], {"aligned": 0, "searched": 0, "whole_cue": 0}
     total_ms = len(audio) * 1000 // RATE
-    for cue in cues:
-        hits = language.find_hits(cue)
+    listed = [(cue, find_hits(cue)) for cue in cues]
+    for at, (cue, hits) in enumerate(listed):
         if not hits:
             continue
         lo, hi = max(0, cue.start_ms - SLACK_MS), min(total_ms, cue.end_ms + SLACK_MS)
@@ -265,7 +289,11 @@ def marks_from_subtitles(cues: Sequence[language.Cue], audio: np.ndarray, aligne
                 det, conf = ALIGNED_DETECTOR, hit.confidence
             else:
                 if nearby is None:
-                    nearby = _search(audio, cue, aligner)
+                    # Not a word that another cue nearby already accounts for.
+                    theirs = [(o.start_ms, o.end_ms, h.term) for o, hs in listed[max(0, at - 30):at + 31]
+                              if o is not cue for h in hs]
+                    nearby = [(term, w) for term, w in _search(audio, cue, aligner)
+                              if not any(term == other and w[0] < e and w[1] > s for s, e, other in theirs)]
                 same = [h.term for h in hits[:k]].count(hit.term)       # the n-th of its kind
                 found = [w for term, w in nearby if term == hit.term][same:same + 1]
                 if found:
@@ -282,6 +310,19 @@ def marks_from_subtitles(cues: Sequence[language.Cue], audio: np.ndarray, aligne
     return sorted(out, key=lambda m: (m["start_ms"], m["end_ms"])), stats
 
 
+def marks_from_whole_cues(cues: Sequence[language.Cue], duration_ms: int = 0) -> list[dict]:
+    """For subtitles with no soundtrack to time them by: one mark per cue."""
+    out = []
+    for cue in cues:
+        hits = find_hits(cue)
+        s, e = cue.start_ms, min(cue.end_ms, duration_ms or cue.end_ms)
+        if hits and e > s:
+            out.append(spans.make_mark("language", max(h.level for h in hits), s, e, "mute",
+                                       max(h.confidence for h in hits), language.DETECTOR,
+                                       ", ".join(sorted({language.mask(h.term) for h in hits}))))
+    return out
+
+
 def _search(audio: np.ndarray, cue: language.Cue, aligner) -> list[tuple[str, tuple[int, int]]]:
     """(term, (start, end)) of the listed words heard within SEARCH_MS of the cue, nearest first."""
     lo = max(0, cue.start_ms - SEARCH_MS)
@@ -290,7 +331,7 @@ def _search(audio: np.ndarray, cue: language.Cue, aligner) -> list[tuple[str, tu
         if not seg["words"]:
             continue
         c, ranges = words_to_cue(seg["words"])
-        for hit in language.find_hits(c):
+        for hit in find_hits(c):
             ws = hit_words(hit, ranges, seg["words"])
             if ws:
                 out.append((hit.term, (lo + ws[0]["start_ms"], lo + ws[-1]["end_ms"])))

@@ -25,6 +25,26 @@ def word(w, s, e, p=0.9):
     return {"word": w, "start_ms": s, "end_ms": e, "prob": p}
 
 
+class WordListTest(unittest.TestCase):
+    def terms(self, text):
+        return [(h.term, h.level) for h in speech.find_hits(language.Cue(0, 0, 1000, text))]
+
+    def test_contractions_are_not_swear_words(self):
+        for text in ("He'll have it.", "And he\u2019ll go", "Who're you?"):
+            self.assertEqual(self.terms(text), [], text)
+        self.assertEqual(self.terms("What the hell?"), [("hell", 1)])
+
+    def test_mild_words_exclamations_and_levels(self):
+        self.assertEqual(self.terms("Jeez, what the heck."), [("jeez", 1), ("heck", 1)])
+        self.assertEqual(self.terms("God, no!"), [("god", 1)])
+        self.assertEqual(self.terms("God bless you. I believe in God."), [])
+        self.assertEqual(self.terms("Move your ass."), [("ass", 2)])
+
+    def test_version_1_is_left_as_it_was(self):
+        old = [(h.term, h.level) for h in language.find_hits(language.Cue(0, 0, 1000, "He'll kick my ass, jeez"))]
+        self.assertEqual(old, [("hell", 1), ("ass", 1)])
+
+
 class QuietEdgesTest(unittest.TestCase):
     def test_edges_land_in_the_gaps_around_the_word(self):
         audio = tone([(1000, 1400), (1520, 1900), (2050, 2500)], 4000)
@@ -149,6 +169,14 @@ class SubtitleMarksTest(unittest.TestCase):
         marks, stats = speech.marks_from_subtitles(cue, self.AUDIO, FakeAligner([], heard), 20000)
         self.assertEqual(stats, {"aligned": 0, "searched": 1, "whole_cue": 0})
         self.assertTrue(1300 <= marks[0]["start_ms"] <= 1400 and 1900 <= marks[0]["end_ms"] <= 2110, marks)
+
+    def test_searching_does_not_take_the_word_of_a_neighbouring_line(self):
+        cues = [language.Cue(0, 9000, 9900, "Oh shit, run!"), language.Cue(1, 10500, 12000, "Shit, no.")]
+        heard = [word(" Shit,", 9600, 10000)]                # 10.6 s: inside the second cue
+        marks, _ = speech.marks_from_subtitles(cues[:1], self.AUDIO, FakeAligner([], heard), 20000)
+        self.assertGreater(marks[0]["start_ms"], 10000)       # alone, it would be taken
+        marks, _ = speech.marks_from_subtitles(cues, self.AUDIO, FakeAligner([], heard), 20000)
+        self.assertEqual((marks[0]["start_ms"], marks[0]["end_ms"]), (9000, 9900))
 
     def test_two_of_the_same_word_get_their_own_times(self):
         cue = [language.Cue(0, 900, 3000, "Shit, shit.")]

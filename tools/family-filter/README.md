@@ -16,6 +16,15 @@ each person's own filter settings decide which of them apply during playback.
 
 Run it on a spare computer, not on the media server.
 
+## Two versions
+
+`analyze.py --analyzer v1` is the first version and still the default: subtitle
+words, the flash test, and a CLIP baseline with guessed thresholds
+(`--visual-detector clip-zs`). It is kept unchanged as the comparison baseline.
+
+`analyze.py --analyzer v2` (`analyzer_version` 0.2.0) is described under
+[Version 2](#version-2) below. It checks all four categories by default.
+
 ## Requirements
 
 - Python 3 (developed and tested on 3.13), `numpy` (`pip install -r requirements.txt`)
@@ -23,6 +32,9 @@ Run it on a spare computer, not on the media server.
 - optional, for the picture detectors: `onnxruntime`
   (`pip install -r requirements-visual.txt`) and the CLIP model files
   (`python3 clip_zs.py --download`, about 600 MB, not part of this repository)
+
+- for v2: `pip install -r requirements-v2.txt` and
+  `python3 model_files.py --download` (about 1 GB, not part of this repository)
 
 ## Use
 
@@ -68,7 +80,62 @@ Categories `violence`, `sex`, `language`, `flashing`; levels 1 mild, 2
 moderate, 3 strong. For flashing, 3 = exceeds the WCAG 2.3.1 threshold and
 2 = near it. `shots.json` is a JSON list of cut times in ms.
 
-## What each part does
+## Version 2
+
+```sh
+python3 analyze.py --analyzer v2 FILM.mkv --media-kind movie --media-id 12 \
+    -o marks.json [--subs FILM.srt] [--shots-out shots.json] [--threads 2]
+```
+
+One decode writes tiny copies of every frame (for shots and flashing) and two
+larger frames a second to a temporary file (for the picture models), which is
+deleted at the end. The film itself is only read.
+
+| File | Purpose |
+|---|---|
+| `pipeline.py` | Runs the passes below and builds the document. |
+| `shots_net.py` | Shot boundaries with TransNet V2: hard cuts, dissolves, fades. A dissolve has a start and an end; a skip begins at the start and ends at the end. |
+| `flashing.py` (`tight`) | The same test and levels as v1; a mark now runs from the first to the last flash transition instead of covering the whole counting window. |
+| `speech.py` | Word-level mutes. With English subtitles, they say what was said and the speech model says when; a word it cannot place mutes the whole cue. Without subtitles the soundtrack is transcribed. Edges go to the quietest nearby moment. |
+| `sound.py` | Gunfire, explosions, screams, blows, once a second. Evidence only. |
+| `picture.py` | CLIP ViT-L/14 against groups of prompts, and a small nudity classifier, on two frames or more per shot, black bars removed, two overlapping crops for wide films. |
+| `fusion.py`, `fusion_weights.json` | Two small logistic regressions per category over seven named values per shot, then neighbouring shots are joined. Every mark's note names what drove it. |
+| `fit_fusion.py` | Refits the weights from labelled films. |
+| `model_files.py` | Pinned model downloads with SHA-256 checks. |
+
+`checked` lists a category only when it was really looked at: `language` is left
+out when there are no usable subtitles and the soundtrack is missing, tagged
+with another language, or transcribes as noise.
+
+### What was measured: language
+
+On development material, never the sealed test films. Counts are small.
+
+- **Word timing**, 60 LibriSpeech dev-other utterances, 33 speakers, read
+  speech, 56 of them not used when the padding was set. Model against hand-checked alignments,
+  1st / 50th / 99th percentile: word start -390 / -30 / +130 ms transcribed,
+  -945 / -40 / +55 ms aligned to known text (the large negative values are
+  pauses the model counts as part of the next word); word end
+  -270 / -40 / +95 and -250 / -30 / +145 ms. After padding, 98.2 % of 1,041
+  transcribed and 98.6 % of 1,148 aligned words were silent from edge to edge
+  (20 ms tolerance).
+- **Synthetic swearing** (words of known position spliced into spoken
+  sentences; 39 words, 150 s): whole word silent for 37 with correct
+  subtitles, 31 with subtitles three seconds late, 38 with no subtitles.
+- **Natural swearing**, 64 utterances from The People's Speech whose captions
+  contain a listed word: the captions turned out to be wrong for about half of
+  them ("viewshed" captioned as "view shit"), so no rate is claimed. Where
+  caption and model disagreed and both texts were read, the model was right in
+  nearly every case.
+- **Two clean films** (30 minutes of speech): no false mutes, two "darn"s
+  found.
+- Priming the model with swear words finds more of them, but it then also
+  invents them over unclear sound (5 times in those 64 utterances). Requiring
+  the surrounding words to agree with an unprimed transcript removed all five.
+
+@RESULTS@
+
+## What each part of version 1 does
 
 | File | Purpose |
 |---|---|

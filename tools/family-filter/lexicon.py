@@ -112,3 +112,15 @@ LITERAL_BLOODY = {
 COMMON_FIRST = ["fuck", "shit", "bitch", "damn", "hell", "ass", "dick", "cunt", "cock", "piss", "crap",
                 "fucking", "fucked", "fucker", "shitty", "asshole", "bastard", "pussy", "bullshit",
                 "motherfucker", "goddamn", "nigger", "nigga", "faggot", "whore", "slut", "twat", "prick"]
+
+# ---- version 2 only (speech.find_hits); version 1 keeps the list above as it was.
+# Contractions that become a listed word once the apostrophe is dropped.
+CONTRACTIONS = {"he'll", "who're"}
+# Mild words version 1 lacks: substitutes and exclamations.
+EXTRA = {"heck": 1, "jeez": 1, "geez": 1, "sheesh": 1, "freaking": 1, "freakin": 1, "frigging": 1, "friggin": 1,
+         "fricking": 1, "frickin": 1, "flipping": 1, "goddam": 2, "damnation": 1, "crikey": 1, "blimey": 1,
+         "butt": 1, "butts": 1}
+# "God" alone at the start of a sentence and followed by punctuation, as version 1 does for "Jesus".
+EXCLAMATIONS = {"god": 1, "lord": 1}
+# Content guides commonly put these with the moderate words, not the mild ones.
+MODERATE = {"ass", "arse", "piss", "badass", "smartass", "hardass", "kickass", "assed", "halfassed", "butthole"}

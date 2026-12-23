@@ -130,7 +130,7 @@ def language_pass(film: str, info: media.MediaInfo, subs: Optional[str], subs_la
     if cues:
         if audio is None or foreign:
             notes.append("language: no English soundtrack to time the words by, whole subtitle cues are muted")
-            return language.marks_from_cues(cues, None, info.duration_ms)
+            return speech.marks_from_whole_cues(cues, info.duration_ms)
         marks, counts = speech.marks_from_subtitles(cues, audio, recogniser(), info.duration_ms)
         notes.append(f"language: {counts['aligned']} words timed on the soundtrack, {counts['searched']} found "
                      f"by searching around their cue, "
