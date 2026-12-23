@@ -2044,7 +2044,7 @@
           ],
           "ytdlp": [],
           "ffmpeg": [
-            "-nostdin -loglevel error -i <mux>/muxAAAAAAAA.v.part -i <mux>/muxAAAAAAAA.a.part -map 0:v:0 -map 1:a:0 -c copy -movflags +faststart -f mp4 -y <mux>/muxAAAAAAAA.out.part"
+            "-nostdin -loglevel error -protocol_whitelist file -i <mux>/muxAAAAAAAA.v.part -protocol_whitelist file -i <mux>/muxAAAAAAAA.a.part -map 0:v:0 -map 1:a:0 -c copy -movflags +faststart -f mp4 -y <mux>/muxAAAAAAAA.out.part"
           ]
         },
         {
@@ -2237,7 +2237,7 @@
             "--no-cache-dir --no-playlist --quiet -f best[ext=mp4][acodec!=none][vcodec!=none]/18/best[ext=mp4]/best -g https://www.youtube.com/watch?v=ffxAAAAAAAA"
           ],
           "ffmpeg": [
-            "-nostdin -loglevel error -i <mux>/ffxAAAAAAAA.v.part -i <mux>/ffxAAAAAAAA.a.part -map 0:v:0 -map 1:a:0 -c copy -movflags +faststart -f mp4 -y <mux>/ffxAAAAAAAA.out.part"
+            "-nostdin -loglevel error -protocol_whitelist file -i <mux>/ffxAAAAAAAA.v.part -protocol_whitelist file -i <mux>/ffxAAAAAAAA.a.part -map 0:v:0 -map 1:a:0 -c copy -movflags +faststart -f mp4 -y <mux>/ffxAAAAAAAA.out.part"
           ]
         },
         {

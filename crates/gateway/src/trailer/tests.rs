@@ -229,7 +229,8 @@ async fn muxes_the_pair_into_one_file_and_reuses_it_while_fresh() {
     assert_eq!(
         stubs.take("ffmpeg"),
         [format!(
-            "-nostdin -loglevel error -i {mux}/muxAAAAAAAA.v.part -i {mux}/muxAAAAAAAA.a.part \
+            "-nostdin -loglevel error -protocol_whitelist file -i {mux}/muxAAAAAAAA.v.part \
+             -protocol_whitelist file -i {mux}/muxAAAAAAAA.a.part \
              -map 0:v:0 -map 1:a:0 -c copy -movflags +faststart -f mp4 -y {mux}/muxAAAAAAAA.out.part"
         )]
     );
@@ -487,4 +488,18 @@ async fn the_gate_refuses_a_missing_silent_or_foreign_binary() {
             "ffmpeg version could not be determined".into()
         )
     );
+}
+
+/// A legal YouTube id may start with a dash, which eex-ytresolve would read as
+/// an option: it is never started with one, and yt-dlp gets a URL.
+#[test]
+fn an_id_that_starts_with_a_dash_is_never_a_bare_argument() {
+    assert_eq!(ytresolve_args("dQw4w9WgXcQ").unwrap(), ["dQw4w9WgXcQ"]);
+    assert!(ytresolve_args("-Qw4w9WgXcQ").is_none());
+    let args = ytdlp_args("-Qw4w9WgXcQ").unwrap();
+    assert_eq!(
+        args.last().unwrap(),
+        "https://www.youtube.com/watch?v=-Qw4w9WgXcQ"
+    );
+    assert!(ytdlp_args("--exec=reboot").is_none());
 }

@@ -1087,7 +1087,7 @@ async fn cancelling_an_idle_comparison_reaps_its_decoder_and_leaves_playback_alo
 
 #[tokio::test]
 async fn a_running_optional_decoder_yields_to_memory_pressure() {
-    let child = Command::new("sleep")
+    let child = tokio::process::Command::new("sleep")
         .arg("10")
         .stdout(Stdio::piped())
         .kill_on_drop(true)
@@ -1374,7 +1374,7 @@ mod real_ffmpeg {
 
     /// Eight seconds of reordered H.264 video with keyframes every two seconds.
     async fn piece(offset: &str, extra: &[&str]) -> Vec<u8> {
-        let output = Command::new("ffmpeg")
+        let output = tokio::process::Command::new("ffmpeg")
             .args([
                 "-v",
                 "error",
@@ -1459,7 +1459,7 @@ mod real_ffmpeg {
         remux.stop(&s.session_id, "test");
         let clip = dir.path().join("out.ts");
         std::fs::write(&clip, data).unwrap();
-        let out = Command::new("ffprobe")
+        let out = tokio::process::Command::new("ffprobe")
             .args([
                 "-v",
                 "error",
