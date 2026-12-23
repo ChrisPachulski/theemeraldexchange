@@ -12,6 +12,9 @@ use crate::{
 
 pub(crate) const TAPS: usize = 16_384;
 const RATIO: usize = SAMPLE_RATE as usize / design::RATE;
+/// The most the overall level is lowered to make room for boosts. Rarer peaks are left to the
+/// limiter that must follow the filters.
+const MOST_QUIETER_DB: f64 = 4.0;
 /// Room for the crossover to ring on both sides.
 const MARGIN: usize = 2_400;
 const LATENCY: usize = design::CENTRE * RATIO + MARGIN;
@@ -62,16 +65,10 @@ pub(crate) fn finish(design: &[f64], edges: &[f64]) -> Option<FilterMatrix> {
         }
     }
 
-    let loudest = (0..speakers)
-        .map(|output| -> f64 {
-            (0..speakers)
-                .flat_map(|input| &taps[input * speakers + output])
-                .map(|x| x.abs())
-                .sum()
-        })
-        .fold(0.0, f64::max);
-    // The last bit of room is for rounding to 32-bit floats.
-    let level = (0.9999 / loudest).min(1.0);
+    let level = 1.0
+        / rules
+            .programme_gain(&taps, &transform)
+            .clamp(1.0, gain(MOST_QUIETER_DB));
     Some(FilterMatrix {
         inputs: speakers,
         outputs: speakers,
@@ -154,11 +151,33 @@ impl Rules {
             .collect()
     }
 
+    /// Gain into a speaker when every input carries the same sound.
     fn total(&self, spectra: &[Vec<Complex64>], output: usize, bin: usize) -> f64 {
         (0..self.speakers)
-            .map(|input| spectra[input * self.speakers + output][bin].norm_sqr())
-            .sum::<f64>()
-            .sqrt()
+            .map(|input| spectra[input * self.speakers + output][bin].norm())
+            .sum()
+    }
+
+    /// How much louder a bass-heavy programme gets, shared by all inputs, in the speaker where it
+    /// gains most.
+    fn programme_gain(&self, taps: &[Vec<f64>], transform: &Transform) -> f64 {
+        let spectra = self.spectra(taps, transform);
+        let bins = (20.0 / BIN_HZ) as usize..(16_000.0 / BIN_HZ) as usize;
+        // Pink, with the bass 6 dB up.
+        let weight = |bin: usize| {
+            let hz = bin as f64 * BIN_HZ;
+            (1.0 + 3.0 * (1.0 - step(hz, 80.0, 200.0))) / hz
+        };
+        let whole: f64 = bins.clone().map(weight).sum();
+        (0..self.speakers)
+            .map(|output| {
+                let power: f64 = bins
+                    .clone()
+                    .map(|bin| weight(bin) * self.total(&spectra, output, bin).powi(2))
+                    .sum();
+                (power / whole).sqrt()
+            })
+            .fold(0.0, f64::max)
     }
 
     fn hold(&self, taps: &[Vec<f64>], transform: &Transform) -> bool {
@@ -226,21 +245,19 @@ mod tests {
             })
             .collect();
         for output in 0..speakers {
-            let worst: f64 = (0..speakers)
-                .flat_map(|input| filters.filter(input, output))
-                .map(|x| f64::from(x.abs()))
-                .sum();
-            assert!(worst <= 1.0, "output {output} can reach {worst}");
-
             let own = &spectra[output * speakers + output];
             // Far above the correction the filter is the overall level alone.
             let level = own[(5_000.0 / BIN_HZ) as usize];
+            let quieter_db = -20.0 * level.log10();
+            assert!(
+                (-0.05..=4.05).contains(&quieter_db),
+                "{quieter_db} dB quieter"
+            );
             for bin in 0..=FFT / 2 {
                 let hz = bin as f64 * BIN_HZ;
                 let total = (0..speakers)
-                    .map(|input| spectra[input * speakers + output][bin].powi(2))
+                    .map(|input| spectra[input * speakers + output][bin])
                     .sum::<f64>()
-                    .sqrt()
                     / level;
                 assert!(20.0 * total.log10() <= 6.05, "{hz} Hz");
                 if hz < edges[output] {
