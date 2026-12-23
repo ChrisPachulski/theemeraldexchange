@@ -2262,8 +2262,10 @@ mod tests {
             .asset_path(&session_id, "seg_00000.ts")
             .await
             .unwrap();
+        // A helper run of the stub writes a segment too: wait for the playlist as well.
+        let list = seg.with_file_name("index.m3u8");
         for _ in 0..1000 {
-            if seg.exists() {
+            if seg.exists() && list.exists() {
                 break;
             }
             tokio::time::sleep(std::time::Duration::from_millis(10)).await;
@@ -2324,8 +2326,10 @@ mod tests {
             .asset_path(&session_id, "seg_00000.ts")
             .await
             .unwrap();
+        // A helper run of the stub writes a segment too: wait for the playlist as well.
+        let list = seg.with_file_name("index.m3u8");
         for _ in 0..1000 {
-            if seg.exists() {
+            if seg.exists() && list.exists() {
                 break;
             }
             tokio::time::sleep(std::time::Duration::from_millis(10)).await;
@@ -2796,15 +2800,18 @@ mod tests {
             .asset_path(&sid, "seg_00000.ts")
             .await
             .unwrap();
+        // A helper run of the stub writes a segment too: wait for the playlist as well.
+        let list = seg.with_file_name("index.m3u8");
         // Generous bound: under a full-workspace `cargo test` the stub shell can
         // take >2s to start, which used to surface as a spurious authz 404.
         for _ in 0..1000 {
-            if seg.exists() {
+            if seg.exists() && list.exists() {
                 break;
             }
             tokio::time::sleep(std::time::Duration::from_millis(10)).await;
         }
         assert!(seg.exists(), "stub never wrote seg_00000.ts");
+        assert!(list.exists(), "stub never wrote index.m3u8");
 
         let manifest_uri = format!("/api/transcode/session/{sid}/index.m3u8");
         let segment_uri = format!("/api/transcode/session/{sid}/seg_00000.ts");
