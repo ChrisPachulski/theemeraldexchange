@@ -1,4 +1,5 @@
 import { createArrClient } from './arrClient'
+import { withImpression } from './recommenderEvents'
 import type {
   ArrCommandResult,
   ArrEditPatch,
@@ -121,7 +122,10 @@ export const sonarr = {
   rootFolders: () => get<RootFolder[]>('/rootfolder'),
   series: () => get<Series[]>('/series'),
   lookup: (term: string) => get<SeriesSearchResult[]>('/series/lookup', { term }),
-  addSeries: (body: Record<string, unknown>) => post<Series, typeof body>('/series', body),
+  // An add of a title on the current suggestion strip names its impression
+  // (the server strips the field before Sonarr sees the body).
+  addSeries: (body: Record<string, unknown>) =>
+    post<Series, typeof body>('/series', withImpression('tv', body)),
   removeSeries: (id: number, deleteFiles = false) =>
     del(`/series/${id}`, { deleteFiles, addImportListExclusion: false }),
   monitorSeason: (seriesId: number, seasonNumber: number) =>

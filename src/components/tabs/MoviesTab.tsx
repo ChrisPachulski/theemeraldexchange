@@ -252,7 +252,7 @@ export function MoviesTab() {
     // Mirror the click to the recommender as a conversion signal.
     // Outcome attribution in the sidecar ties it back to the most
     // recent rec_log row for the same (sub, kind, tmdb_id) — so for
-    // suggestion-strip clicks the optimizer sees real engagement
+    // suggestion-strip clicks the ranker sees real engagement
     // (not just dot feedback). For pure-trending strips the rec_log
     // lookup misses and the event is silently dropped sidecar-side,
     // which is the correct behavior (we don't want to attribute a

@@ -62,6 +62,9 @@ pub struct Config {
     pub db_backup_keep: u32,
     pub db_backup_cron: String,
     pub dvr_enabled: bool,
+    /// Every member, not only an admin, may name the others in Tonight's
+    /// "Who's watching?". Off by default: it shows members to each other.
+    pub tonight_shared_picker: bool,
     /// Handed to client SDKs by /api/telemetry/config.
     pub telemetry_dsn: Option<String>,
     /// The server's own delivery DSN when the public host does not resolve
@@ -242,6 +245,10 @@ impl Config {
             db_backup_keep: small(positive_int("DB_BACKUP_KEEP", 7)?, "DB_BACKUP_KEEP")?,
             db_backup_cron: raw("DB_BACKUP_CRON", "30 3 * * *"),
             dvr_enabled: matches!(get("DVR_ENABLED").as_deref(), Some("1" | "true")),
+            tonight_shared_picker: matches!(
+                get("TONIGHT_SHARED_PICKER").as_deref(),
+                Some("1" | "true")
+            ),
             telemetry_dsn,
             telemetry_dsn_internal: opt("EEX_TELEMETRY_DSN_INTERNAL"),
             release: opt("EEX_RELEASE").unwrap_or_else(|| "dev".into()),
