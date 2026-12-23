@@ -1,61 +1,33 @@
-// Reads the route tables straight out of the Rust routers (the `.route("...",
-// get(...).post(...))` calls), so the contract test compares the channel's
-// requests against what the server really mounts, not against prose.
-import { readFileSync, readdirSync, statSync } from 'node:fs'
+// The routes the server really mounts, from contract/parts/*.json. Those are
+// walked out of the running Rust routers, and `cargo test` fails when one is
+// stale, so the channel's requests are compared with the server, not prose.
+import { readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 export const REPO = join(dirname(fileURLToPath(import.meta.url)), '..', '..', '..')
 
-const walk = (dir) =>
-  readdirSync(dir).flatMap((name) => {
-    const p = join(dir, name)
-    return statSync(p).isDirectory() ? walk(p) : p.endsWith('.rs') ? [p] : []
-  })
-
-const TEST_FILE = /(tests?|fake|goldens|testutil|testsupport|testpanel|_test)\.rs$|\/tests\//
-
-function routesIn(file, prefix = '') {
-  let src = readFileSync(file, 'utf8')
-  const cut = src.search(/#\[cfg\(test\)\]\s*(pub\s+)?mod\s+\w+\s*\{/)
-  if (cut >= 0) src = src.slice(0, cut)
-  const out = []
-  const re = /\.route\(\s*"([^"]+)"\s*,/g
-  let m
-  while ((m = re.exec(src))) {
-    let depth = 1
-    let i = re.lastIndex
-    while (i < src.length && depth > 0) {
-      if (src[i] === '(') depth++
-      else if (src[i] === ')') depth--
-      i++
-    }
-    const expr = src.slice(re.lastIndex, i - 1)
-    const methods = new Set()
-    for (const h of expr.matchAll(/\b(get|post|put|delete|patch|any|fallback)\s*\(/g)) {
-      methods.add(h[1] === 'any' || h[1] === 'fallback' ? '*' : h[1].toUpperCase())
-    }
-    const bare = m[1] === '/health' || m[1] === '/version' || m[1] === '/healthz'
-    out.push({ path: (bare || m[1].startsWith('/api/') || m[1].startsWith('/internal/') ? '' : prefix) + m[1], methods: [...methods], file: file.slice(REPO.length + 1) })
-  }
-  return out
+/** One service's walked routes: [{ path, methods, file }]; `*` is any method. */
+function walked(service) {
+  const file = `contract/parts/${service}.json`
+  return JSON.parse(readFileSync(join(REPO, file), 'utf8')).routes.map(({ path, methods, fallback }) => ({
+    path,
+    methods: fallback || methods.includes('ANY') ? ['*'] : methods,
+    file,
+  }))
 }
 
-const crate = (name, prefix) =>
-  walk(join(REPO, 'crates', name, 'src'))
-    .filter((f) => !TEST_FILE.test(f))
-    .flatMap((f) => routesIn(f, prefix))
-
-/** { gateway: routes the public server mounts (auth crate + gateway crate),
- *    upstream: { media, iptv, transcode } routes behind the gateway's proxies }. */
+/** { gateway: routes the public server mounts (auth and gateway),
+ *    upstream: the routes behind each of the gateway's proxies }. */
 export function rustRoutes() {
+  const iptv = walked('iptv')
   return {
-    gateway: [...crate('auth', ''), ...crate('gateway', '')],
+    gateway: [...walked('auth'), ...walked('gateway')],
     upstream: {
-      '/api/media': crate('media-core', '/api/media'),
-      '/api/iptv': crate('iptv', ''),
-      '/api/dvr': crate('iptv', ''),
-      '/api/transcode': crate('transcoder', '/api/transcode'),
+      '/api/media': walked('media-core'),
+      '/api/iptv': iptv,
+      '/api/dvr': iptv,
+      '/api/transcode': walked('transcoder'),
     },
   }
 }

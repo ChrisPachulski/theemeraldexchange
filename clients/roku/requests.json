@@ -15,7 +15,7 @@
       ],
       "example": "/api/auth/device/link/poll",
       "gatewayRoute": "/api/auth/device/link/poll",
-      "servedBy": "crates/auth/src/device_link.rs"
+      "servedBy": "contract/parts/auth.json"
     },
     {
       "id": "link.start",
@@ -31,7 +31,7 @@
       ],
       "example": "/api/auth/device/link/start",
       "gatewayRoute": "/api/auth/device/link/start",
-      "servedBy": "crates/auth/src/device_link.rs"
+      "servedBy": "contract/parts/auth.json"
     },
     {
       "id": "devices.revoke",
@@ -43,7 +43,7 @@
       "body": [],
       "example": "/api/devices/self/jti-1",
       "gatewayRoute": "/api/devices/self/{jti}",
-      "servedBy": "crates/auth/src/devices.rs"
+      "servedBy": "contract/parts/auth.json"
     },
     {
       "id": "devices.self",
@@ -55,7 +55,7 @@
       "body": [],
       "example": "/api/devices/self",
       "gatewayRoute": "/api/devices/self",
-      "servedBy": "crates/auth/src/devices.rs"
+      "servedBy": "contract/parts/auth.json"
     },
     {
       "id": "dvr.list",
@@ -66,8 +66,8 @@
       "query": [],
       "body": [],
       "example": "/api/dvr/recordings",
-      "gatewayRoute": "/api/dvr/recordings",
-      "servedBy": "crates/gateway/src/proxy/iptv.rs"
+      "gatewayRoute": "/api/dvr/{*rest}",
+      "servedBy": "contract/parts/iptv.json"
     },
     {
       "id": "dvr.schedule",
@@ -84,8 +84,8 @@
         "title"
       ],
       "example": "/api/dvr/recordings",
-      "gatewayRoute": "/api/dvr/recordings",
-      "servedBy": "crates/gateway/src/proxy/iptv.rs"
+      "gatewayRoute": "/api/dvr/{*rest}",
+      "servedBy": "contract/parts/iptv.json"
     },
     {
       "id": "iptv.categories",
@@ -99,7 +99,7 @@
       "body": [],
       "example": "/api/iptv/categories?kind=live",
       "gatewayRoute": "/api/iptv/{*rest}",
-      "servedBy": "crates/iptv/src/api.rs"
+      "servedBy": "contract/parts/iptv.json"
     },
     {
       "id": "iptv.epg.grid",
@@ -116,7 +116,7 @@
       "body": [],
       "example": "/api/iptv/epg/grid?from=2026-01-01T00%3A00%3A00Z&to=2026-01-01T03%3A00%3A00Z&categoryId=5&limit=60",
       "gatewayRoute": "/api/iptv/{*rest}",
-      "servedBy": "crates/iptv/src/api.rs"
+      "servedBy": "contract/parts/iptv.json"
     },
     {
       "id": "iptv.live",
@@ -131,7 +131,7 @@
       "body": [],
       "example": "/api/iptv/live?limit=200&offset=0",
       "gatewayRoute": "/api/iptv/{*rest}",
-      "servedBy": "crates/iptv/src/api.rs"
+      "servedBy": "contract/parts/iptv.json"
     },
     {
       "id": "iptv.session.release",
@@ -143,7 +143,7 @@
       "body": [],
       "example": "/api/iptv/sessions/live%3A101%3Aplex%3A1%3Auuid",
       "gatewayRoute": "/api/iptv/{*rest}",
-      "servedBy": "crates/iptv/src/streams.rs"
+      "servedBy": "contract/parts/iptv.json"
     },
     {
       "id": "iptv.live.grant",
@@ -156,8 +156,8 @@
       ],
       "body": [],
       "example": "/api/iptv/stream/live/101/grant?client=avplayer",
-      "gatewayRoute": "/api/iptv/stream/{*rest}",
-      "servedBy": "crates/iptv/src/streams.rs"
+      "gatewayRoute": "/api/iptv/{*rest}",
+      "servedBy": "contract/parts/iptv.json"
     },
     {
       "id": "node.live.manifest",
@@ -168,8 +168,8 @@
       "query": [],
       "body": [],
       "example": "/api/iptv/stream/live/101/remux/index.m3u8?t=tok",
-      "gatewayRoute": "/api/iptv/stream/{*rest}",
-      "servedBy": "crates/iptv/src/streams.rs"
+      "gatewayRoute": "/api/iptv/{*rest}",
+      "servedBy": "contract/parts/iptv.json"
     },
     {
       "id": "node.live.segment",
@@ -180,8 +180,8 @@
       "query": [],
       "body": [],
       "example": "/api/iptv/stream/live/101/remux/seg?t=tok&n=1",
-      "gatewayRoute": "/api/iptv/stream/{*rest}",
-      "servedBy": "crates/iptv/src/streams.rs"
+      "gatewayRoute": "/api/iptv/{*rest}",
+      "servedBy": "contract/parts/iptv.json"
     },
     {
       "id": "limits",
@@ -193,7 +193,7 @@
       "body": [],
       "example": "/api/limits",
       "gatewayRoute": "/api/limits",
-      "servedBy": "crates/gateway/src/app.rs"
+      "servedBy": "contract/parts/gateway.json"
     },
     {
       "id": "media.episode",
@@ -205,7 +205,7 @@
       "body": [],
       "example": "/api/media/episodes/31",
       "gatewayRoute": "/api/media/{*rest}",
-      "servedBy": "crates/media-core/src/routes/mod.rs"
+      "servedBy": "contract/parts/media-core.json"
     },
     {
       "id": "media.episodes.search",
@@ -220,7 +220,7 @@
       "body": [],
       "example": "/api/media/episodes?q=pilot&limit=30",
       "gatewayRoute": "/api/media/{*rest}",
-      "servedBy": "crates/media-core/src/routes/mod.rs"
+      "servedBy": "contract/parts/media-core.json"
     },
     {
       "id": "node.poster",
@@ -232,7 +232,7 @@
       "body": [],
       "example": "/api/media/images/tmdb/abc123.jpg?w=342",
       "gatewayRoute": "/api/media/images/tmdb/{name}",
-      "servedBy": "crates/gateway/src/app.rs"
+      "servedBy": "contract/parts/gateway.json"
     },
     {
       "id": "media.movie",
@@ -244,7 +244,7 @@
       "body": [],
       "example": "/api/media/movies/7",
       "gatewayRoute": "/api/media/{*rest}",
-      "servedBy": "crates/media-core/src/routes/mod.rs"
+      "servedBy": "contract/parts/media-core.json"
     },
     {
       "id": "media.movies",
@@ -260,7 +260,7 @@
       "body": [],
       "example": "/api/media/movies?limit=200&offset=0",
       "gatewayRoute": "/api/media/{*rest}",
-      "servedBy": "crates/media-core/src/routes/mod.rs"
+      "servedBy": "contract/parts/media-core.json"
     },
     {
       "id": "media.playback",
@@ -283,7 +283,7 @@
       ],
       "example": "/api/media/playback/movie/7",
       "gatewayRoute": "/api/media/playback/{kind}/{id}",
-      "servedBy": "crates/gateway/src/proxy/media.rs"
+      "servedBy": "contract/parts/gateway.json"
     },
     {
       "id": "media.episodes",
@@ -295,7 +295,7 @@
       "body": [],
       "example": "/api/media/shows/3/episodes",
       "gatewayRoute": "/api/media/{*rest}",
-      "servedBy": "crates/media-core/src/routes/mod.rs"
+      "servedBy": "contract/parts/media-core.json"
     },
     {
       "id": "media.show",
@@ -307,7 +307,7 @@
       "body": [],
       "example": "/api/media/shows/3",
       "gatewayRoute": "/api/media/{*rest}",
-      "servedBy": "crates/media-core/src/routes/mod.rs"
+      "servedBy": "contract/parts/media-core.json"
     },
     {
       "id": "media.shows",
@@ -322,7 +322,7 @@
       "body": [],
       "example": "/api/media/shows?limit=200&offset=0",
       "gatewayRoute": "/api/media/{*rest}",
-      "servedBy": "crates/media-core/src/routes/mod.rs"
+      "servedBy": "contract/parts/media-core.json"
     },
     {
       "id": "node.direct",
@@ -334,7 +334,7 @@
       "body": [],
       "example": "/api/media/stream/movie/7?t=tok",
       "gatewayRoute": "/api/media/{*rest}",
-      "servedBy": "crates/media-core/src/routes/mod.rs"
+      "servedBy": "contract/parts/media-core.json"
     },
     {
       "id": "media.subtitles.file",
@@ -346,7 +346,7 @@
       "body": [],
       "example": "/api/media/subtitles/movie/7/file?language=en&source=opensubtitles",
       "gatewayRoute": "/api/media/{*rest}",
-      "servedBy": "crates/media-core/src/routes/mod.rs"
+      "servedBy": "contract/parts/media-core.json"
     },
     {
       "id": "media.subtitles",
@@ -358,7 +358,7 @@
       "body": [],
       "example": "/api/media/subtitles/movie/7",
       "gatewayRoute": "/api/media/{*rest}",
-      "servedBy": "crates/media-core/src/routes/mod.rs"
+      "servedBy": "contract/parts/media-core.json"
     },
     {
       "id": "media.nextup",
@@ -370,7 +370,7 @@
       "body": [],
       "example": "/api/media/watch/next-up",
       "gatewayRoute": "/api/media/{*rest}",
-      "servedBy": "crates/media-core/src/routes/mod.rs"
+      "servedBy": "contract/parts/media-core.json"
     },
     {
       "id": "media.watch",
@@ -382,7 +382,7 @@
       "body": [],
       "example": "/api/media/watch",
       "gatewayRoute": "/api/media/{*rest}",
-      "servedBy": "crates/media-core/src/routes/mod.rs"
+      "servedBy": "contract/parts/media-core.json"
     },
     {
       "id": "media.watch.save",
@@ -400,7 +400,7 @@
       ],
       "example": "/api/media/watch",
       "gatewayRoute": "/api/media/{*rest}",
-      "servedBy": "crates/media-core/src/routes/mod.rs"
+      "servedBy": "contract/parts/media-core.json"
     },
     {
       "id": "me",
@@ -412,7 +412,7 @@
       "body": [],
       "example": "/api/me",
       "gatewayRoute": "/api/me",
-      "servedBy": "crates/auth/src/lib.rs"
+      "servedBy": "contract/parts/auth.json"
     },
     {
       "id": "policy",
@@ -424,7 +424,7 @@
       "body": [],
       "example": "/api/policy",
       "gatewayRoute": "/api/policy",
-      "servedBy": "crates/gateway/src/routes.rs"
+      "servedBy": "contract/parts/gateway.json"
     },
     {
       "id": "suggestions",
@@ -436,7 +436,7 @@
       "body": [],
       "example": "/api/suggestions/movie",
       "gatewayRoute": "/api/suggestions/{kind}",
-      "servedBy": "crates/gateway/src/suggestions.rs"
+      "servedBy": "contract/parts/gateway.json"
     },
     {
       "id": "node.hls.audio_master",
@@ -448,7 +448,7 @@
       "body": [],
       "example": "/api/transcode/session/s9/master.m3u8?t=tok",
       "gatewayRoute": "/api/transcode/{*rest}",
-      "servedBy": "crates/transcoder/src/routes.rs"
+      "servedBy": "contract/parts/transcoder.json"
     },
     {
       "id": "node.hls.segment",
@@ -460,7 +460,7 @@
       "body": [],
       "example": "/api/transcode/session/s9/seg_00001.ts?t=tok",
       "gatewayRoute": "/api/transcode/{*rest}",
-      "servedBy": "crates/transcoder/src/routes.rs"
+      "servedBy": "contract/parts/transcoder.json"
     },
     {
       "id": "node.hls.subtitle",
@@ -472,7 +472,7 @@
       "body": [],
       "example": "/api/transcode/session/s9/subtitles.vtt?t=tok",
       "gatewayRoute": "/api/transcode/{*rest}",
-      "servedBy": "crates/transcoder/src/routes.rs"
+      "servedBy": "contract/parts/transcoder.json"
     },
     {
       "id": "transcode.heartbeat",
@@ -484,7 +484,7 @@
       "body": [],
       "example": "/api/transcode/session/s9/heartbeat?t=tok",
       "gatewayRoute": "/api/transcode/{*rest}",
-      "servedBy": "crates/transcoder/src/routes.rs"
+      "servedBy": "contract/parts/transcoder.json"
     },
     {
       "id": "node.hls.manifest",
@@ -496,7 +496,7 @@
       "body": [],
       "example": "/api/transcode/session/s9/index.m3u8?t=tok",
       "gatewayRoute": "/api/transcode/{*rest}",
-      "servedBy": "crates/transcoder/src/routes.rs"
+      "servedBy": "contract/parts/transcoder.json"
     },
     {
       "id": "transcode.stop",
@@ -508,7 +508,7 @@
       "body": [],
       "example": "/api/transcode/session/s9/stop?t=tok",
       "gatewayRoute": "/api/transcode/{*rest}",
-      "servedBy": "crates/transcoder/src/routes.rs"
+      "servedBy": "contract/parts/transcoder.json"
     },
     {
       "id": "version",
@@ -520,7 +520,7 @@
       "body": [],
       "example": "/api/version",
       "gatewayRoute": "/api/version",
-      "servedBy": "crates/gateway/src/app.rs"
+      "servedBy": "contract/parts/gateway.json"
     }
   ]
 }
