@@ -93,8 +93,12 @@ fn the_guard_reports_each_kind_of_failure() {
         run(|_| std::thread::sleep(Duration::from_millis(120))),
         Some(guard::Failure::Slow { .. })
     ));
+    // The normal time limit: a busy machine can take 50 ms to fill the memory,
+    // and slow is reported first.
+    let blowup: fn(&[u8]) = |_| drop(std::hint::black_box(vec![1u8; 32 << 20]));
+    let normal = guard::Limits::DEFAULT;
     assert!(matches!(
-        run(|_| drop(std::hint::black_box(vec![1u8; 32 << 20]))),
+        guard::execute("guard", blowup, b"x", &normal, &dir).failure,
         Some(guard::Failure::Alloc { .. })
     ));
 }
