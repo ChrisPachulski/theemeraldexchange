@@ -1350,6 +1350,16 @@ async fn internal_member_endpoints() {
     }
 }
 
+/// Fuzz regression: the channel and VOD lists took a search of any length, and
+/// each word of it adds a clause to the SQL (17 MB for a 45 KB query).
+#[test]
+fn a_list_search_is_capped_like_the_guide_search() {
+    let q = vec![("q".to_string(), "ab ".repeat(20_000))];
+    assert!(list_opts(&q).q.unwrap().len() <= 100);
+    let short = vec![("q".to_string(), " law ".to_string())];
+    assert_eq!(list_opts(&short).q.as_deref(), Some("law"));
+}
+
 #[test]
 fn js_coercions() {
     assert_eq!(js_int("1e1"), Some(10));

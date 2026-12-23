@@ -298,7 +298,7 @@ fn js_truthy(v: &Value) -> bool {
 }
 
 /// `s.slice(0, n)` in UTF-16 code units (a split surrogate pair is dropped).
-fn js_slice(s: &str, n: usize) -> &str {
+pub(crate) fn js_slice(s: &str, n: usize) -> &str {
     let mut units = 0;
     for (i, c) in s.char_indices() {
         units += c.len_utf16();
@@ -383,7 +383,8 @@ async fn categories(State(s): State<AppState>, Query(q): Params) -> ApiResult {
 fn list_opts(q: &[(String, String)]) -> ListOpts {
     ListOpts {
         category_id: int_or_undef(param(q, "categoryId")),
-        q: param(q, "q").map(String::from),
+        // Capped like the guide search: each word adds a clause to the SQL.
+        q: search_term(q).map(String::from),
         limit: int_or_undef(param(q, "limit")),
         offset: int_or_undef(param(q, "offset")),
     }

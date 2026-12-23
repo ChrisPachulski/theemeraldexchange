@@ -1,0 +1,55 @@
+name: Fuzz
+
+# The long, coverage-guided fuzz run over every parser of outside bytes
+# (scripts/fuzz.sh, crates/fuzz-harness). ci.yml replays the stored inputs and
+# a short fixed-seed burst on every commit; this looks for new ones.
+#
+# A failure names the target and nothing else, and uploads nothing: the repo
+# may be public, and an input that crashes the deployed server must not be.
+# Reproduce it with `scripts/fuzz.sh <target> <seconds>`.
+on:
+  schedule:
+    - cron: '43 5 * * *'   # daily, 21:43 Pacific
+  workflow_dispatch:
+    inputs:
+      target:
+        description: 'A target name, a comma-separated list, or all'
+        default: all
+      seconds:
+        description: 'Seconds per target'
+        default: '180'
+
+permissions:
+  contents: read
+
+jobs:
+  fuzz:
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8 # stable branch, 2026-03-27; explicit `toolchain` input pins the actual compiler
+        with:
+          toolchain: nightly
+
+      - name: Cache cargo and the grown corpus
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            fuzz/work
+          key: ${{ runner.os }}-fuzz-${{ github.run_id }}
+          restore-keys: ${{ runner.os }}-fuzz-
+
+      - name: Install cargo-fuzz
+        run: cargo install --locked cargo-fuzz@0.13.2
+
+      - name: Fuzz
+        env:
+          EEX_FUZZ_QUIET: '1'
+          FUZZ_JOBS: '2'
+          TARGET: ${{ github.event.inputs.target || 'all' }}
+          SECONDS_EACH: ${{ github.event.inputs.seconds || '180' }}
+        run: scripts/fuzz.sh "$TARGET" "$SECONDS_EACH"

@@ -24,6 +24,7 @@ doc = false
 bench = false
 
 [profile.release]
+opt-level = 2
 debug = "line-tables-only"
 debug-assertions = true
 overflow-checks = true

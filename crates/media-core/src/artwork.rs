@@ -116,8 +116,15 @@ fn webp_frames_fit(bytes: &[u8]) -> bool {
     fn u24(b: &[u8]) -> u32 {
         u32::from(b[0]) | u32::from(b[1]) << 8 | u32::from(b[2]) << 16
     }
-    // Every chunk's frame size, descending into ANMF frames.
-    fn frames(mut b: &[u8], out: &mut Vec<(u32, u32)>, canvas: &mut Option<(u32, u32)>) -> bool {
+    // Every chunk's frame size, descending into ANMF frames (one level: a
+    // frame holds no other frame, and following a file nested thousands deep
+    // would run off the end of the stack).
+    fn frames(
+        mut b: &[u8],
+        in_frame: bool,
+        out: &mut Vec<(u32, u32)>,
+        canvas: &mut Option<(u32, u32)>,
+    ) -> bool {
         while b.len() >= 8 {
             let (fourcc, len) = (
                 &b[..4],
@@ -145,7 +152,7 @@ fn webp_frames_fit(bytes: &[u8]) -> bool {
                 }
                 b"ANMF" if len >= 16 => {
                     out.push((u24(&payload[6..]) + 1, u24(&payload[9..]) + 1));
-                    if !frames(&payload[16..], out, canvas) {
+                    if in_frame || !frames(&payload[16..], true, out, canvas) {
                         return false;
                     }
                 }
@@ -165,6 +172,7 @@ fn webp_frames_fit(bytes: &[u8]) -> bool {
     let (mut out, mut canvas) = (vec![], None);
     if !frames(
         bytes.get(12..riff_end).unwrap_or_default(),
+        false,
         &mut out,
         &mut canvas,
     ) {
@@ -1004,6 +1012,22 @@ mod tests {
     }
 
     /// [`open`] + [`decode`] of `bytes` written to a temp file.
+    /// An animation frame inside an animation frame, 200 000 deep: refused, not
+    /// followed until the stack ran out.
+    #[test]
+    fn a_deeply_nested_webp_is_refused() {
+        let depth = 200_000usize;
+        let mut b = b"RIFF\0\0\0\0WEBP".to_vec();
+        for i in 0..depth {
+            b.extend(b"ANMF");
+            b.extend(((depth - i) as u32 * 24 - 8).to_le_bytes());
+            b.extend([0; 16]);
+        }
+        let len = b.len() as u32 - 8;
+        b[4..8].copy_from_slice(&len.to_le_bytes());
+        assert!(!webp_frames_fit(&b));
+    }
+
     fn decode_bytes(bytes: &[u8]) -> Result<(DynamicImage, Orientation), ArtworkError> {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("src");

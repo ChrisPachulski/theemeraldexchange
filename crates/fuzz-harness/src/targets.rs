@@ -24,6 +24,21 @@ const fn t(name: &'static str, run: fn(&[u8]), generate: &'static [g::Generator]
     }
 }
 
+/// For a target whose output is sized by a number in the input, not by its
+/// length: a playlist lists every segment of a title of up to 100 hours.
+const fn playlist(mut target: Target) -> Target {
+    target.limits.alloc_base = 48 << 20;
+    target
+}
+
+/// Picture decodes are priced from the header and capped at the server's own
+/// 256 MiB budget, whatever the file's length; three copies can be live.
+const fn picture(mut target: Target) -> Target {
+    target.limits.alloc_base = 768 << 20;
+    target.limits.time_base = std::time::Duration::from_secs(10);
+    target
+}
+
 const fn seeded(mut target: Target, seeds: &'static [&'static [u8]]) -> Target {
     target.seeds = seeds;
     target
@@ -71,6 +86,7 @@ pub static ALL: &[Target] = &[
     t("youtube_info", media_core::fuzz_api::youtube_info, &[g::json]),
     t("ffprobe_json", media_core::fuzz_api::ffprobe_json, &[g::ffprobe, g::json]),
     t("fingerprint", media_core::fuzz_api::fingerprint, &[g::bytes]),
+    picture(t("media_file", media_core::fuzz_api::media_file, &[g::bytes])),
     // Feeds and third-party JSON.
     t("rss", media_core::fuzz_api::rss, &[g::rss]),
     t("rss_fields", media_core::fuzz_api::rss_fields, &[g::text, g::lines]),
@@ -78,7 +94,7 @@ pub static ALL: &[Target] = &[
     t("principal", media_core::fuzz_api::principal, &[g::token]),
     t("search_box", media_core::fuzz_api::search_box, &[g::text]),
     // The transcoder.
-    t("keyframe_csv", transcoder::fuzz_api::keyframe_csv, &[g::keyframes]),
+    playlist(t("keyframe_csv", transcoder::fuzz_api::keyframe_csv, &[g::keyframes])),
     t("tool_output", transcoder::fuzz_api::tool_output, &[g::ffprobe, g::stderr]),
     t("grant_body", transcoder::fuzz_api::grant_body, &[g::grant]),
     t("asset_name", transcoder::fuzz_api::asset_name, &[g::text, g::uri]),

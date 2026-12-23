@@ -195,6 +195,23 @@ pub fn fingerprint(data: &[u8]) {
     let _ = gate::compare(&fp(a), &fp(b));
 }
 
+/// A picture or audio file from the library, as the scanner and the artwork
+/// route read it: embedded cover, EXIF fields, header pricing and decode.
+pub fn media_file(data: &[u8]) {
+    let path = std::env::temp_dir().join(format!("eex-fuzz-media-{}", std::process::id()));
+    if std::fs::write(&path, data).is_err() {
+        return;
+    }
+    let _ = scanner::read_embedded_art(&path);
+    let _ = scanner::read_photo_meta(&path);
+    if let Ok((decoder, _cost)) = crate::artwork::open(&path)
+        && let Ok((img, turn)) = crate::artwork::decode(decoder)
+        && let Ok(webp) = crate::artwork::variant(&img, turn, 96)
+    {
+        assert!(webp.starts_with(b"RIFF"));
+    }
+}
+
 /// A podcast RSS document.
 pub fn rss(data: &[u8]) {
     if let Ok(feed) = crate::podcasts::parse_rss(&text(data)) {
