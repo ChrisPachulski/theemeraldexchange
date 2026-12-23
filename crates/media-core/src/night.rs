@@ -180,10 +180,10 @@ impl Watch {
         if load_is_high(&std::fs::read_to_string("/proc/loadavg").unwrap_or_default()) {
             return Some("load");
         }
-        if let Some(url) = self.state.config.transcoder_url.as_deref() {
-            if self.reports_activity(url, "/api/transcode/sessions").await {
-                return Some("transcoding");
-            }
+        if let Some(url) = self.state.config.transcoder_url.as_deref()
+            && self.reports_activity(url, "/api/transcode/sessions").await
+        {
+            return Some("transcoding");
         }
         if let Some(url) = &self.iptv
             && self.reports_activity(url, "/internal/activity").await
