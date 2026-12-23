@@ -176,6 +176,26 @@ pub(crate) const HLS_SEGMENT_SECS: u32 = 2;
 /// unaffected (hls.js rebases on the first fragment's PTS).
 pub(crate) const ALT_AUDIO_TS_OFFSET_SECS: u32 = 30;
 
+/// How far before its keyframe a copy-remux resume seeks.
+///
+/// `-ss <keyframe time>` does not start a stream copy on that keyframe. The
+/// demuxer is sent to the nearest keyframe at or before the seek point, and
+/// for a video with B-frames in a container that seeks by DTS (Matroska,
+/// MPEG-TS) ffmpeg first moves the seek point 3/23 s earlier, so it lands a
+/// whole GOP before; everything from there on is then copied, while re-encoded
+/// audio is cut at the seek point itself, which leaves the first segment with
+/// video and no audio. Rounding the time up to a whole second, as the session
+/// used to, only hid that for keyframes on whole seconds.
+///
+/// So the seek point goes this far BEFORE the keyframe and `-copypriorss 0`
+/// drops what the demuxer returns ahead of it: wherever the container lands,
+/// the first packet copied is the first keyframe at or after the seek point
+/// (the intended one), and audio, copied or re-encoded, starts within this
+/// much of it. Measured with ffmpeg 6.1 on Matroska, MP4, MOV, WebM and
+/// MPEG-TS, H.264 with B-frames, HEVC and MPEG-2. Larger than the rounding of
+/// a millisecond timebase, far smaller than a frame.
+pub(crate) const COPY_SEEK_BACKOFF_SECS: f64 = 0.002;
+
 /// Is this media kind a LIVE source (an unbounded stream with no EOF)?
 ///
 /// Live streams must keep `omit_endlist`: ffmpeg only "ends" a live remux when
@@ -239,6 +259,10 @@ pub struct ArgSpec<'a> {
     pub session_dir: &'a str,
     /// Seek offset for resume/seek (`-ss`); 0 for a fresh start.
     pub start_secs: u64,
+    /// Source time (seconds) of the keyframe a copy-remux resume must start
+    /// on; `None` for everything else. When set it replaces `start_secs` as
+    /// the seek (see [`COPY_SEEK_BACKOFF_SECS`]).
+    pub keyframe_secs: Option<f64>,
     /// Selected HW encoder family.
     pub encoder: HwEncoder,
     /// Full-hardware VAAPI decode (see [`ffmpeg_args_hw`] docs).
@@ -320,6 +344,7 @@ pub fn ffmpeg_args_hw(
         input,
         session_dir,
         start_secs,
+        keyframe_secs: None,
         encoder,
         hw_decode,
         source_codec: None,
@@ -343,6 +368,7 @@ pub fn ffmpeg_args_for(spec: &ArgSpec<'_>) -> Vec<String> {
         input,
         session_dir,
         start_secs,
+        keyframe_secs,
         encoder,
         hw_decode,
         source_codec,
@@ -498,8 +524,15 @@ pub fn ffmpeg_args_for(spec: &ArgSpec<'_>) -> Vec<String> {
         push(&mut a, "vulkan");
     }
 
-    // Seek BEFORE input for fast keyframe seek (§4.2). Omit at 0.
-    if start_secs > 0 || start_millis > 0 {
+    // Seek BEFORE input for fast keyframe seek (§4.2). Omit at 0. A copy-remux
+    // resume seeks just short of its keyframe (see COPY_SEEK_BACKOFF_SECS).
+    let keyframe_seek = keyframe_secs
+        .map(|k| k - COPY_SEEK_BACKOFF_SECS)
+        .filter(|s| s.is_finite() && *s > 0.0);
+    if let Some(seek) = keyframe_seek {
+        push(&mut a, "-ss");
+        a.push(format!("{seek:.3}"));
+    } else if start_secs > 0 || start_millis > 0 {
         push(&mut a, "-ss");
         a.push(if start_millis == 0 {
             start_secs.to_string()
@@ -898,6 +931,13 @@ pub fn ffmpeg_args_for(spec: &ArgSpec<'_>) -> Vec<String> {
     if !alt_audio.is_empty() {
         push(&mut a, "-output_ts_offset");
         a.push(ALT_AUDIO_TS_OFFSET_SECS.to_string());
+    }
+
+    // Copy-remux resume: copy nothing that precedes the seek point, so the
+    // video starts on the keyframe just after it (see COPY_SEEK_BACKOFF_SECS).
+    if keyframe_seek.is_some() {
+        push(&mut a, "-copypriorss");
+        push(&mut a, "0");
     }
 
     // ── HLS muxer (§4.2; mirrors iptvRemux.ts) ──────────────────────────────
@@ -1382,6 +1422,7 @@ mod tests {
             input: "/lib/polar.mkv",
             session_dir: "/tmp/s",
             start_secs: 0,
+            keyframe_secs: None,
             encoder: HwEncoder::Vaapi,
             hw_decode: true,
             source_codec: Some(source_codec),
@@ -1546,6 +1587,7 @@ mod tests {
             input: "/in.mkv",
             session_dir: "/tmp/s",
             start_secs: 120,
+            keyframe_secs: None,
             encoder: HwEncoder::Cpu,
             hw_decode: false,
             source_codec: None,
@@ -1934,6 +1976,7 @@ mod tests {
             input: "/in.mkv",
             session_dir: "/tmp/s",
             start_secs: 0,
+            keyframe_secs: None,
             encoder,
             hw_decode,
             source_codec: Some(codec),
@@ -2574,6 +2617,7 @@ mod tests {
             input: "/in.mkv",
             session_dir: "/tmp/s",
             start_secs: 0,
+            keyframe_secs: None,
             encoder: HwEncoder::Cpu,
             hw_decode: false,
             source_codec: None,
@@ -2593,6 +2637,7 @@ mod tests {
             input: "/in.mkv",
             session_dir: "/tmp/s",
             start_secs: 0,
+            keyframe_secs: None,
             encoder: HwEncoder::Cpu,
             hw_decode: false,
             source_codec: None,
@@ -2659,6 +2704,7 @@ mod tests {
                 input: "/in.mkv",
                 session_dir: "/tmp/s",
                 start_secs: 0,
+                keyframe_secs: None,
                 encoder: HwEncoder::Cpu,
                 hw_decode: false,
                 source_codec: None,
@@ -2804,6 +2850,7 @@ mod tests {
             input: "/in.mkv",
             session_dir: "/tmp/s",
             start_secs: 0,
+            keyframe_secs: None,
             encoder: HwEncoder::Cpu,
             hw_decode: false,
             source_codec: None,
@@ -2824,6 +2871,7 @@ mod tests {
             input: "/in.mkv",
             session_dir: "/tmp/s",
             start_secs: 0,
+            keyframe_secs: None,
             encoder: HwEncoder::Cpu,
             hw_decode: false,
             source_codec: None,
@@ -2843,6 +2891,51 @@ mod tests {
         // It must be a muxer (output) option: after -i.
         let i = args.iter().position(|s| s == "-i").unwrap();
         assert!(pos > i, "-start_number is an output option");
+    }
+
+    // Rig finding 1 (seek-h264-mkv-at-5, seek-ac3-51-mkv-at-5): `-ss 4` for
+    // the keyframe at 4 s copied the video from the keyframe at 2 s.
+    #[test]
+    fn copy_resume_seeks_short_of_its_keyframe_and_copies_nothing_before_it() {
+        let plan = transcode(VideoOp::Copy, AudioOp::Copy, SubtitleOp::None);
+        let spec = |keyframe_secs: Option<f64>| ArgSpec {
+            plan: &plan,
+            input: "/in.mkv",
+            session_dir: "/tmp/s",
+            start_secs: 4,
+            start_millis: 0,
+            keyframe_secs,
+            encoder: HwEncoder::Cpu,
+            hw_decode: false,
+            source_codec: None,
+            media_kind: "movie",
+            start_number: 2,
+            source_avg_kbps: None,
+            client_max_kbps: None,
+            source_odd_size: false,
+        };
+        let args = ffmpeg_args_for(&spec(Some(4.0)));
+        let i = args.iter().position(|s| s == "-i").unwrap();
+        let ss = args.iter().position(|s| s == "-ss").expect("-ss");
+        assert_eq!(args[ss + 1], "3.998", "{args:?}");
+        assert!(ss < i, "-ss is an input option");
+        assert_eq!(args.iter().filter(|s| *s == "-ss").count(), 1, "{args:?}");
+        let prior = args
+            .iter()
+            .position(|s| s == "-copypriorss")
+            .expect("-copypriorss");
+        assert_eq!(args[prior + 1], "0", "{args:?}");
+        assert!(prior > i, "-copypriorss is an output option");
+        // A ragged keyframe keeps its fraction.
+        let args = ffmpeg_args_for(&spec(Some(11.511)));
+        assert_eq!(
+            args[args.iter().position(|s| s == "-ss").unwrap() + 1],
+            "11.509"
+        );
+        // Everything else keeps the whole-second seek and the default copy.
+        let args = ffmpeg_args_for(&spec(None));
+        assert_eq!(args[args.iter().position(|s| s == "-ss").unwrap() + 1], "4");
+        assert!(!args.iter().any(|s| s == "-copypriorss"), "{args:?}");
     }
 
     #[test]
@@ -2997,6 +3090,7 @@ mod tests {
             input: "/in.mkv",
             session_dir: "/tmp/s",
             start_secs: 0,
+            keyframe_secs: None,
             encoder: HwEncoder::Vaapi,
             hw_decode: true,
             source_codec: Some("av1"),
@@ -3035,6 +3129,7 @@ mod tests {
             input: "/in.mkv",
             session_dir: "/tmp/s",
             start_secs: 0,
+            keyframe_secs: None,
             encoder: HwEncoder::Vaapi,
             hw_decode: false,
             source_codec: Some("av1"),
@@ -3077,6 +3172,7 @@ mod tests {
             input: "/in.mkv",
             session_dir: "/tmp/s",
             start_secs: 0,
+            keyframe_secs: None,
             encoder: HwEncoder::Vaapi,
             hw_decode: true,
             source_codec: Some("hevc"),
