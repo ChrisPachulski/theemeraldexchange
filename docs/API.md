@@ -282,6 +282,9 @@ and on-demand surfaces are absent when IPTV is disabled.
 | GET | `/api/dvr/recordings/:id` | session + section(live) | One recording's detail. |
 | DELETE | `/api/dvr/recordings/:id` | admin | Cancel an in-flight recording (stops ffmpeg) or delete a terminal one (removes the file). |
 | POST | `/api/dvr/recordings/:id/grant` | session + section(live) + rating cap | Mint a playback stream token for a completed recording. |
+| GET | `/api/dvr/recordings/:id/markers` | session + section(live) | Skip spans of one recording: ad breaks the detector found, and any set by hand. |
+| PUT | `/api/dvr/recordings/:id/markers` | admin | Set a span by hand, or correct one by its `id`. |
+| DELETE | `/api/dvr/recordings/:id/markers/:markerId` | admin | Remove one span; the detector does not bring it back. |
 | GET | `/api/dvr/recordings/:id/play` | stream token (`?t=`, kind `recording`) or session + section(live) + rating cap | Range-serve the recorded `.ts` file. |
 
 ## /api/users, /api/users/policies, /api/users/:sub/policy

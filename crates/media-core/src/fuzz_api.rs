@@ -35,6 +35,14 @@ pub fn launch_sites(v: &str) -> Vec<crate::launch::Site> {
             Some(Tool::Ffmpeg),
             &decode,
         ));
+        for (from, len) in [(None, None), (None, Some(720_000)), (Some(3_000_000), None)] {
+            let decode = crate::marker_pass::decode_args(path, from, len);
+            out.push(Site::new(
+                "media-core skip markers",
+                Some(Tool::Ffmpeg),
+                &decode,
+            ));
+        }
         let lang = subtitles::sanitize_token(v);
         let whisper = subtitles::whisper_args(path, Path::new("/subs/.w"), None, Some(&lang));
         out.push(Site::new("media-core whisper", None, &whisper));

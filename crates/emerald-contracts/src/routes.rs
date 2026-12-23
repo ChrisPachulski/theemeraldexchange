@@ -188,6 +188,7 @@ route_table! {
         GetMarkers = Get "/api/media/markers",
         PutMarker = Put "/api/media/markers",
         DeleteMarker = Delete "/api/media/markers",
+        MarkerCoverage = Get "/api/media/markers/coverage",
         GetChapters = Get "/api/media/chapters/{kind}/{id}",
         TriggerScan = Post "/api/media/scan",
         ScanStatus = Get "/api/media/scan/status",
@@ -245,6 +246,7 @@ route_table! {
         InternalRevokeTokens = Post "/internal/members/{sub}/revoke-playlist-tokens",
         InternalEraseMember = Delete "/internal/members/{sub}",
         InternalAvailability = Post "/internal/availability",
+        InternalActivity = Get "/internal/activity",
         ListSessions = Get "/api/iptv/sessions",
         ReleaseSession = Delete "/api/iptv/sessions/{id}",
         LiveGrant = Post "/api/iptv/stream/live/{id}/grant",
@@ -264,6 +266,9 @@ route_table! {
         DvrDelete = Delete "/api/dvr/recordings/{id}",
         DvrGrant = Post "/api/dvr/recordings/{id}/grant",
         DvrPlay = Get "/api/dvr/recordings/{id}/play",
+        DvrMarkers = Get "/api/dvr/recordings/{id}/markers",
+        DvrPutMarker = Put "/api/dvr/recordings/{id}/markers",
+        DvrDeleteMarker = Delete "/api/dvr/recordings/{id}/markers/{marker_id}",
     }
 }
 
@@ -278,6 +283,9 @@ impl IptvRoute {
                 | IptvRoute::DvrDelete
                 | IptvRoute::DvrGrant
                 | IptvRoute::DvrPlay
+                | IptvRoute::DvrMarkers
+                | IptvRoute::DvrPutMarker
+                | IptvRoute::DvrDeleteMarker
         )
     }
 }

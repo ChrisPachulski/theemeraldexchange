@@ -45,6 +45,10 @@ pub fn launch_sites(v: &str) -> Vec<media_core::launch::Site> {
         Some(Tool::Ffmpeg),
         &segs,
     ));
+    for path in [raw, format!("/dvr/{v}.ts")] {
+        let decode = crate::ad_detect::signal::decode_args(std::path::Path::new(&path));
+        out.push(Site::new("iptv ad detection", Some(Tool::Ffmpeg), &decode));
+    }
     out
 }
 
