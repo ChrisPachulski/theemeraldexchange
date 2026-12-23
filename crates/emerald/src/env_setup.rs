@@ -163,11 +163,9 @@ pub fn apply(w: &Wiring) -> Result<(), String> {
     );
     default(
         "RUST_LOG",
-        if w.verbose {
-            "info"
-        } else {
-            "warn,emerald=info"
-        },
+        // Quiet by default: a household needs the address, not the services'
+        // operator warnings (no telemetry DSN, GPU encoders not present).
+        if w.verbose { "info" } else { "error" },
     );
 
     // The web app, same-origin (so no ALLOWED_ORIGINS is needed).

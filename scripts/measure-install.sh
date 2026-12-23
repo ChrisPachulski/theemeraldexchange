@@ -11,7 +11,10 @@
 # command to:
 #   health   GET /api/health answers 200
 #   title    the first scanned film is listed by GET /api/media/movies
-#   bytes    the first bytes of that film's stream arrive (direct play)
+#   bytes    the first bytes of a film a browser plays as-is arrive (direct
+#            play of the mp4, as an mp4/H.264 client)
+#   hls      the first HLS segment of a film that must be converted arrives
+#            (the mkv, through the transcoder)
 # and, for the container bundle, when install.sh itself returned.
 #
 # Downloading is NOT in these numbers (it depends on the line, and dominates
@@ -80,6 +83,8 @@ need awk
 
 # ── the sample library: three short H.264/AAC films, named like real ones ──
 media="${MEASURE_MEDIA:-}"
+direct_title=""
+hls_title=""
 if [[ -z "$media" ]]; then
   need ffmpeg
   media="$work/media"
@@ -94,6 +99,8 @@ if [[ -z "$media" ]]; then
   film "Night Harbor (2019)" mp4 20 440
   film "Paper Lanterns (2021)" mkv 20 550
   film "The Quiet Orchard (2015)" mp4 12 660
+  direct_title="Night Harbor"   # mp4: plays as-is
+  hls_title="Paper Lanterns"    # mkv: goes through the transcoder
 fi
 
 # ── the walk every packaging is timed on ──────────────────────────────────
@@ -108,37 +115,60 @@ wait_http() {
   done
 }
 
-# first_film <base> <cookie> <seconds>: prints "<id>" of the first listed film.
-first_film() {
-  local base="$1" cookie="$2" deadline body id
+# film_id <base> <cookie> <seconds> [title]: prints the id of the film with
+# that title (the first listed film when no title is given), once it is listed.
+film_id() {
+  local base="$1" cookie="$2" title="${4:-}" deadline body id
   deadline=$(( $(date +%s) + $3 ))
   while :; do
     body="$(curl -fsS -m 3 -H "Cookie: $cookie" "$base/api/media/movies" 2>/dev/null || true)"
-    id="$(printf '%s' "$body" | sed -n 's/.*"items":\[{[^}]*"id":\([0-9][0-9]*\).*/\1/p')"
+    if [[ -n "$title" ]]; then
+      id="$(printf '%s' "$body" | sed -n 's/.*"id":\([0-9][0-9]*\),[^{}]*"title":"'"$title"'".*/\1/p')"
+    else
+      id="$(printf '%s' "$body" | sed -n 's/.*"items":\[{[^}]*"id":\([0-9][0-9]*\).*/\1/p')"
+    fi
     if [[ -n "$id" ]]; then echo "$id"; return 0; fi
     (( $(date +%s) < deadline )) || return 1
     sleep 0.05
   done
 }
 
-# first_bytes <base> <cookie> <id>: grant direct play as an mp4/H.264 browser
-# would, then read the stream's first 64 KiB; fails unless they are video.
+caps='containers=mp4,mov&video_codecs=h264'
+
+# first_bytes <base> <cookie> <id>: ask for the film as an mp4/H.264 browser
+# would and read the first video bytes. Prints the path taken: "direct" (the
+# file itself, first 64 KiB) or "hls" (the transcoder's first segment).
 first_bytes() {
-  local base="$1" cookie="$2" id="$3" grant url out="$work/first.bin"
-  grant="$(curl -fsS -m 10 -X POST -H "Cookie: $cookie" -H "Origin: $base" \
-    -H 'Content-Type: application/json' \
-    -d '{"containers":["mp4","mov","mkv","matroska","webm"],"video_codecs":["h264"]}' \
-    "$base/api/media/play/movie/$id/grant")"
-  url="$(printf '%s' "$grant" | sed -n 's/.*"streamUrl":"\([^"]*\)".*/\1/p')"
-  [[ -n "$url" ]] || { echo "no streamUrl in grant: $grant" >&2; return 1; }
-  curl -fsS -m 20 -H "Cookie: $cookie" -r 0-65535 -o "$out" \
-    "$base$url?containers=mp4,mov,mkv,matroska,webm&video_codecs=h264"
-  [[ "$(wc -c < "$out")" -eq 65536 ]] || { echo "short stream read" >&2; return 1; }
-  # An mp4 `ftyp` box or a Matroska EBML header: real container bytes.
-  if ! { head -c 12 "$out" | grep -aq ftyp || [[ "$(head -c 4 "$out" | od -An -tx1 | tr -d ' \n')" == 1a45dfa3 ]]; }; then
-    echo "stream did not start with video container bytes" >&2
+  local base="$1" cookie="$2" id="$3" out="$work/first.bin" hdr="$work/first.hdr"
+  local manifest dir seg deadline
+  curl -fsS -m 20 -H "Cookie: $cookie" -r 0-65535 -D "$hdr" -o "$out" \
+    "$base/api/media/stream/movie/$id?$caps"
+  if grep -qi '^content-type: *video/' "$hdr"; then
+    [[ "$(wc -c < "$out")" -eq 65536 ]] || { echo "short stream read" >&2; return 1; }
+    # An mp4 `ftyp` box: the film's own bytes.
+    head -c 12 "$out" | grep -aq ftyp || { echo "stream did not start with mp4 bytes" >&2; return 1; }
+    echo direct
+    return 0
+  fi
+  # Not playable as-is: the answer is a transcode session. Wait for its
+  # playlist to list a segment, then read that segment.
+  manifest="$(sed -n 's/.*"manifestUrl":"\([^"]*\)".*/\1/p' "$out")"
+  [[ -n "$manifest" ]] || { echo "neither video nor a transcode session: $(head -c 300 "$out")" >&2; return 1; }
+  dir="${manifest%/*}"
+  deadline=$(( $(date +%s) + 60 ))
+  while :; do
+    seg="$(curl -fsS -m 5 -H "Cookie: $cookie" "$base$manifest" 2>/dev/null | grep -v '^#' | head -n 1 || true)"
+    [[ -n "$seg" ]] && break
+    (( $(date +%s) < deadline )) || { echo "no HLS segment within 60s" >&2; return 1; }
+    sleep 0.05
+  done
+  curl -fsS -m 20 -H "Cookie: $cookie" -o "$out" "$base$dir/$seg"
+  # MPEG-TS packets start with 0x47; fMP4 segments carry a box name.
+  if ! { [[ "$(head -c 1 "$out" | od -An -tx1 | tr -d ' \n')" == 47 ]] || head -c 12 "$out" | grep -aqE 'styp|moof|ftyp'; }; then
+    echo "HLS segment is not video" >&2
     return 1
   fi
+  echo hls
 }
 
 ensure_binaries() {
@@ -154,9 +184,34 @@ ensure_binaries() {
 results="$work/results.tsv"
 : > "$results"
 
+# walk <base> <cookie> <t0>: sets tt (title listed), tb (first bytes), tx
+# (first HLS segment, or "-") and path. With MEASURE_MEDIA there are no known
+# titles: the first listed film is used and its path reported.
+walk() {
+  local base="$1" cookie="$2" id
+  id="$(film_id "$base" "$cookie" 120 "$direct_title")" || return 1
+  tt="$(now_ms)"
+  path="$(first_bytes "$base" "$cookie" "$id")" || return 1
+  tb="$(now_ms)"
+  tx="-"
+  if [[ -n "$hls_title" ]]; then
+    id="$(film_id "$base" "$cookie" 120 "$hls_title")" || return 1
+    [[ "$(first_bytes "$base" "$cookie" "$id")" == hls ]] || { echo "expected an HLS session for $hls_title" >&2; return 1; }
+    tx="$(now_ms)"
+  fi
+}
+
+# record <kind> <run> <t0> <th> <installer-secs|->: one result row.
+record() {
+  local hls="-"
+  [[ "$tx" == "-" ]] || hls="$(secs "$3" "$tx")"
+  printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$1" "$2" "$(secs "$3" "$4")" "$(secs "$3" "$tt")" \
+    "$(secs "$3" "$tb")" "$hls" "$5" "$path" >> "$results"
+}
+
 measure_program() {
   ensure_binaries
-  local i t0 th tt tb data base cookie id
+  local i t0 th data base cookie
   for ((i = 1; i <= runs; i++)); do
     data="$work/data-program-$i"
     base="http://127.0.0.1:$port"
@@ -168,14 +223,11 @@ measure_program() {
     wait_http "$base/api/health" 120 || { cat "$work/program-$i.log" >&2; exit 1; }
     th="$(now_ms)"
     cookie="$("$cookie_bin" "$data" "$owner")"
-    id="$(first_film "$base" "$cookie" 120)" || { cat "$work/program-$i.log" >&2; exit 1; }
-    tt="$(now_ms)"
-    first_bytes "$base" "$cookie" "$id"
-    tb="$(now_ms)"
+    walk "$base" "$cookie" || { cat "$work/program-$i.log" >&2; exit 1; }
     kill -TERM "$server_pid"
     wait "$server_pid" || { echo "emerald did not stop cleanly" >&2; exit 1; }
     server_pid=""
-    printf 'program\t%s\t%s\t%s\t%s\t-\n' "$i" "$(secs "$t0" "$th")" "$(secs "$t0" "$tt")" "$(secs "$t0" "$tb")" >> "$results"
+    record program "$i" "$t0" "$th" -
     port=$((port + 1))
   done
 }
@@ -190,7 +242,7 @@ measure_container() {
     docker build --target emerald ${CARGO_BUILD_JOBS:+--build-arg CARGO_BUILD_JOBS=$CARGO_BUILD_JOBS} \
       -t "$image" "$repo" >&2
   fi
-  local i t0 th ti tt tb base cookie id installer
+  local i t0 th ti base cookie installer
   for ((i = 1; i <= runs; i++)); do
     compose_dir="$work/install-$i"
     project="emerald-measure-$$-$i"
@@ -207,13 +259,10 @@ measure_container() {
     th="$(now_ms)"
     (umask 077 && docker exec emerald cat /data/secrets.env > "$work/secrets.env")
     cookie="$("$cookie_bin" "$work/secrets.env" "$owner")"
-    id="$(first_film "$base" "$cookie" 120)" || { docker logs emerald >&2; exit 1; }
-    tt="$(now_ms)"
-    first_bytes "$base" "$cookie" "$id"
-    tb="$(now_ms)"
+    walk "$base" "$cookie" || { docker logs emerald >&2; exit 1; }
     wait "$installer" || { cat "$work/container-$i.log" >&2; exit 1; }
     ti="$(cat "$work/installer-done")"
-    printf 'container\t%s\t%s\t%s\t%s\t%s\n' "$i" "$(secs "$t0" "$th")" "$(secs "$t0" "$tt")" "$(secs "$t0" "$tb")" "$(secs "$t0" "$ti")" >> "$results"
+    record container "$i" "$t0" "$th" "$(secs "$t0" "$ti")"
     (cd "$compose_dir" && COMPOSE_PROJECT_NAME="$project" docker compose -f docker-compose.one.yml down -v --timeout 20 >/dev/null 2>&1)
     compose_dir=""
     port=$((port + 1))
@@ -232,17 +281,15 @@ echo
 echo "Fresh install to first film, wall-clock seconds (download excluded)"
 echo "machine: $(uname -sm), $(getconf _NPROCESSORS_ONLN 2>/dev/null || echo '?') CPUs; library: $(find "$media" -type f | wc -l | tr -d ' ') files"
 echo
-printf '%-10s %-4s %8s %8s %8s %14s\n' packaging run health title bytes installer-done
-while IFS=$'\t' read -r kind run h t b inst; do
-  printf '%-10s %-4s %8s %8s %8s %14s\n' "$kind" "$run" "$h" "$t" "$b" "$inst"
+fmt='%-10s %-4s %8s %8s %8s %8s %15s  %s\n'
+printf "$fmt" packaging run health title bytes hls installer-done first-film
+while IFS=$'\t' read -r kind run h t b x inst via; do
+  printf "$fmt" "$kind" "$run" "$h" "$t" "$b" "$x" "$inst" "$via"
 done < "$results"
+col() { awk -F'\t' -v k="$1" -v c="$2" '$1 == k && $c != "-" { print $c }' "$results" | median; }
 for kind in program container; do
   grep -q "^$kind" "$results" || continue
-  printf '%-10s %-4s %8s %8s %8s %14s\n' "$kind" med \
-    "$(awk -F'\t' -v k="$kind" '$1 == k { print $3 }' "$results" | median)" \
-    "$(awk -F'\t' -v k="$kind" '$1 == k { print $4 }' "$results" | median)" \
-    "$(awk -F'\t' -v k="$kind" '$1 == k { print $5 }' "$results" | median)" \
-    "$(awk -F'\t' -v k="$kind" '$1 == k && $6 != "-" { print $6 }' "$results" | median)"
+  printf "$fmt" "$kind" med "$(col "$kind" 3)" "$(col "$kind" 4)" "$(col "$kind" 5)" "$(col "$kind" 6)" "$(col "$kind" 7)" ""
 done
 echo
 echo "Download sizes (not timed above)"

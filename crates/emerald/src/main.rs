@@ -45,7 +45,8 @@ OPTIONS:
     --port <PORT>      Port of the web app and API (default 3001; also PORT).
     --bind <ADDRESS>   Address to listen on (default 0.0.0.0: the whole home
                        network; 127.0.0.1 keeps it to this computer).
-    --verbose          Log every service at info level.
+    --verbose          Log every service at info level (default: errors only;
+                       RUST_LOG overrides both).
     --healthcheck      Ask the server already running on --port/PORT whether
                        it is healthy; exit 0 if so (a container HEALTHCHECK
                        that needs no curl in the image).
