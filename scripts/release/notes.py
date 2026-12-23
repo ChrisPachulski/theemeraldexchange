@@ -54,11 +54,10 @@ def main() -> int:
         "",
         "```sh",
         "mkdir emerald && cd emerald",
-        f"curl -fsSL https://github.com/ChrisPachulski/theemeraldexchange/releases/download/{version}/install.sh | sh",
-        "docker compose up -d",
+        f"curl -fsSL https://github.com/ChrisPachulski/theemeraldexchange/releases/download/{version}/install.sh | sh -s -- /path/to/media",
         "```",
         "",
-        f"This bundle is pinned: `docker-compose.yml` names every image of {version} by digest, so the install does not change until you install another release. "
+        f"This bundle is pinned: its compose files name every image of {version} by digest, so the install does not change until you install another release. "
         "Check a download with `sha256sum -c SHA256SUMS`; `release-manifest.json` is signed (`release-manifest.json.sig`, Ed25519, public key `selfhost/release-signing.pub`).",
         "",
     ]

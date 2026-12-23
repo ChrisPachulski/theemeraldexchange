@@ -1,10 +1,14 @@
 //! Container bundle install: a compose file whose every image is pinned by
 //! digest, switched by atomic rename and applied with `docker compose`.
 //!
+//! An install is one of two bundles, told apart by its file name: one container
+//! (`docker-compose.one.yml`) or five (`docker-compose.yml`). An update always
+//! stays on the bundle that is installed.
+//!
 //! ```text
-//! <dir>/docker-compose.yml            live
-//! <dir>/docker-compose.yml.previous   the version to go back to
-//! <dir>/.docker-compose.yml.staged    verified new version; images pre-pulled
+//! <dir>/<file>            live
+//! <dir>/<file>.previous   the version to go back to
+//! <dir>/.<file>.staged    verified new version; images pre-pulled
 //! ```
 //!
 //! Images are pulled while STAGING, against the staged file, so a registry
@@ -21,6 +25,11 @@ use crate::failpoint::FailPoints;
 use crate::fsutil;
 use crate::manifest::{Artifact, Manifest};
 
+/// The five-container bundle: the name `docker compose` looks for by itself.
+const SERVICES_FILE: &str = "docker-compose.yml";
+/// The one-container bundle, the main download.
+const ONE_FILE: &str = "docker-compose.one.yml";
+
 pub struct ComposeDriver {
     dir: PathBuf,
     file_name: String,
@@ -30,11 +39,30 @@ pub struct ComposeDriver {
 }
 
 impl ComposeDriver {
+    /// The driver for the bundle installed in `dir`. Guessing between two would
+    /// start a second, empty server, so an ambiguous folder is an error.
+    pub fn detect(dir: impl Into<PathBuf>) -> Result<Self> {
+        let d = Self::new(dir);
+        let has = |f: &str| d.dir.join(f).is_file();
+        match (has(ONE_FILE), has(SERVICES_FILE)) {
+            (true, false) => Ok(d.with_file(ONE_FILE)),
+            (false, true) => Ok(d),
+            (true, true) => Err(Error::Config(format!(
+                "{} holds both {ONE_FILE} and {SERVICES_FILE}: set driver.file to the installed one",
+                d.dir.display()
+            ))),
+            (false, false) => Err(Error::Config(format!(
+                "{} holds neither {ONE_FILE} nor {SERVICES_FILE}",
+                d.dir.display()
+            ))),
+        }
+    }
+
     /// `dir` holds `docker-compose.yml` and its `.env`.
     pub fn new(dir: impl Into<PathBuf>) -> Self {
         Self {
             dir: dir.into(),
-            file_name: "docker-compose.yml".into(),
+            file_name: SERVICES_FILE.into(),
             compose_cmd: vec!["docker".into(), "compose".into()],
             runner: Arc::new(SystemRunner),
             fp: FailPoints::none(),
@@ -43,6 +71,12 @@ impl ComposeDriver {
 
     pub fn with_runner(mut self, runner: Arc<dyn CommandRunner>) -> Self {
         self.runner = runner;
+        self
+    }
+
+    /// The compose file of the installed bundle.
+    pub fn with_file(mut self, name: impl Into<String>) -> Self {
+        self.file_name = name.into();
         self
     }
 
@@ -74,7 +108,11 @@ impl ComposeDriver {
     }
 
     fn up(&self) -> Result<()> {
-        self.compose(&["up", "-d", "--remove-orphans"])
+        let up = ["up", "-d", "--remove-orphans"];
+        if self.file_name == SERVICES_FILE {
+            return self.compose(&up);
+        }
+        self.compose(&[&["-f", self.file_name.as_str()][..], &up].concat())
     }
 }
 
@@ -110,12 +148,16 @@ impl Driver for ComposeDriver {
     }
 
     fn select<'m>(&self, manifest: &'m Manifest) -> Result<&'m Artifact> {
-        manifest.artifact("compose", None).ok_or_else(|| {
-            Error::BadManifest(format!(
-                "release {} has no compose artifact",
-                manifest.version
-            ))
-        })
+        manifest
+            .artifacts
+            .iter()
+            .find(|a| a.kind == "compose" && a.name == self.file_name)
+            .ok_or_else(|| {
+                Error::BadManifest(format!(
+                    "release {} has no {}",
+                    manifest.version, self.file_name
+                ))
+            })
     }
 
     fn live_sha256(&self) -> Result<Option<String>> {

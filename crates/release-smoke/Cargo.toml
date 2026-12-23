@@ -13,6 +13,5 @@ name = "eex-release-smoke"
 path = "src/main.rs"
 
 [dependencies]
-emerald-contracts = { path = "../emerald-contracts" }
 serde_json.workspace = true
 ureq = { version = "3", default-features = false }

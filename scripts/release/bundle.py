@@ -119,10 +119,10 @@ def main() -> int:
     images = {k: (v["ref"] if isinstance(v, dict) else v) for k, v in raw_images.items()}
     platforms = {k: (v.get("platforms", []) if isinstance(v, dict) else []) for k, v in raw_images.items()}
 
-    # Every compose file install.sh can pick; the first is the updater's default.
+    # Every compose file install.sh can pick. The updater tells them apart by name.
     pinned: dict[str, str] = {}
     used, problems = [], []
-    for path in sorted(template.glob("docker-compose*.yml"), key=lambda p: (p.name != "docker-compose.yml", p.name)):
+    for path in sorted(template.glob("docker-compose*.yml")):
         text, u, p = pin_compose(path.read_text(), images, version)
         pinned[path.name] = text
         used += u
@@ -164,7 +164,7 @@ def main() -> int:
     # the updater swaps in.
     for fname in pinned:
         shutil.copy(bdir / fname, out / fname)
-        add(out / fname, "compose" if fname == "docker-compose.yml" else "compose-alt")
+        add(out / fname, "compose")
     shutil.copy(bdir / "tailscale-serve.json", out / "tailscale-serve.json")
     add(out / "tailscale-serve.json", "config")
     shutil.copy(bdir / ".env.example", out / "env.example")  # release assets cannot start with a dot

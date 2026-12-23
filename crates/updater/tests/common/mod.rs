@@ -66,6 +66,13 @@ pub fn compose_bytes(version: &str, healthy: bool) -> Vec<u8> {
     .into_bytes()
 }
 
+pub const ONE_FILE: &str = "docker-compose.one.yml";
+
+/// The one-container file of the same release: same version, other content.
+pub fn one_container(compose: &[u8]) -> Vec<u8> {
+    [compose, b"# one container\n"].concat()
+}
+
 /// "Is `content` a healthy install of `expected`?" — the fake health rule.
 pub fn content_healthy(content: &str, expected: &Version) -> bool {
     let tag = format!("version={expected}");
@@ -119,6 +126,8 @@ impl Release {
         let bin_name = format!("emerald-{TARGET}");
         fs::write(self.dir.join(&bin_name), binary).unwrap();
         fs::write(self.dir.join("docker-compose.yml"), compose).unwrap();
+        let one = one_container(compose);
+        fs::write(self.dir.join(ONE_FILE), &one).unwrap();
         let manifest = serde_json::json!({
             "schema": 1,
             "product": "emerald",
@@ -128,6 +137,7 @@ impl Release {
             "artifacts": [
                 {"name": bin_name, "kind": "binary", "target": TARGET, "sha256": sha256_hex(binary), "size": binary.len()},
                 {"name": "docker-compose.yml", "kind": "compose", "sha256": sha256_hex(compose), "size": compose.len()},
+                {"name": ONE_FILE, "kind": "compose", "sha256": sha256_hex(&one), "size": one.len()},
             ],
             "images": [],
         });
@@ -283,7 +293,12 @@ impl CommandRunner for FakeDocker {
             return Err(Error::Driver(format!("`{line}` exited with 1 (fake)")));
         }
         if argv.iter().any(|a| a == "up") {
-            let live = fs::read_to_string(cwd.join("docker-compose.yml")).ok();
+            // As `docker compose` does: the -f file, else the default name.
+            let file = argv
+                .iter()
+                .position(|a| a == "-f")
+                .map_or("docker-compose.yml", |i| argv[i + 1].as_str());
+            let live = fs::read_to_string(cwd.join(file)).ok();
             *self.running.lock().unwrap() = live;
         }
         Ok(())
@@ -291,6 +306,7 @@ impl CommandRunner for FakeDocker {
 }
 
 pub struct ComposeInstall {
+    pub file: &'static str,
     pub dir: PathBuf,
     pub state_dir: PathBuf,
     pub docker: Arc<FakeDocker>,
@@ -298,20 +314,27 @@ pub struct ComposeInstall {
 
 impl ComposeInstall {
     pub fn new(root: &Path, version: &str) -> Self {
+        Self::with(root, "docker-compose.yml", compose_bytes(version, true))
+    }
+    /// The one-container install.
+    pub fn one(root: &Path, version: &str) -> Self {
+        Self::with(root, ONE_FILE, one_container(&compose_bytes(version, true)))
+    }
+    fn with(root: &Path, file: &'static str, text: Vec<u8>) -> Self {
         let dir = root.join("bundle");
         fs::create_dir_all(&dir).unwrap();
-        let text = compose_bytes(version, true);
-        fs::write(dir.join("docker-compose.yml"), &text).unwrap();
+        fs::write(dir.join(file), &text).unwrap();
         let docker = Arc::new(FakeDocker::default());
         *docker.running.lock().unwrap() = Some(String::from_utf8(text).unwrap());
         Self {
+            file,
             dir,
             state_dir: root.join("state"),
             docker,
         }
     }
     pub fn live_text(&self) -> String {
-        fs::read_to_string(self.dir.join("docker-compose.yml")).unwrap()
+        fs::read_to_string(self.dir.join(self.file)).unwrap()
     }
 
     pub fn updater(
@@ -325,7 +348,7 @@ impl ComposeInstall {
         cfg.current_version = Some(current.to_string());
         cfg.health_deadline = Duration::from_millis(120);
         cfg.health_interval = Duration::from_millis(15);
-        let driver = ComposeDriver::new(&self.dir)
+        let driver = ComposeDriver::detect(&self.dir)?
             .with_runner(self.docker.clone())
             .with_failpoints(fp.clone());
         let docker = self.docker.clone();

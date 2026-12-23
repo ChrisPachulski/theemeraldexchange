@@ -44,7 +44,8 @@
 #                        existing registry tag points at, without building
 #   --emerald-bin T=PATH prebuilt `emerald` for target triple T (repeatable)
 #   --smoke-helper PATH  prebuilt eex-release-smoke
-#   --smoke-standins F   dry-run only: compose override with local stand-in images
+#   --smoke-image N=REF  dry-run only: local image for theemeraldexchange-N (repeatable)
+#   --smoke-kinds LIST   dry-run only: install only these bundles (one,services)
 #   --skip-ci            do not wait for the GitHub Actions verdict
 #   --allow-dirty        tolerate uncommitted tracked changes (dry-run only)
 #   --keep-going         report every stage even after one fails
@@ -65,7 +66,7 @@ REL="$HERE/release"
 ALL_STAGES=(preflight build binaries bundle sign smoke verify notes publish)
 
 VERSION=""; DRY_RUN=0; REHEARSAL=0; STAGES_ARG=""; OUT=""; IMAGES_FROM=""; DIGESTS_DIR=""
-PIN_FROM_TAG=""; EMERALD_BINS=(); SMOKE_HELPER=""; SMOKE_STANDINS=""; SKIP_CI=0; ALLOW_DIRTY=0; KEEP_GOING=0
+PIN_FROM_TAG=""; EMERALD_BINS=(); SMOKE_HELPER=""; SMOKE_ARGS=(); SKIP_CI=0; ALLOW_DIRTY=0; KEEP_GOING=0
 IMAGE_BASE="${IMAGE_BASE:-ghcr.io/chrispachulski/theemeraldexchange}"
 PLATFORMS="${RELEASE_PLATFORMS:-linux/amd64,linux/arm64}"
 
@@ -80,7 +81,8 @@ while [[ $# -gt 0 ]]; do
     --pin-from-tag) PIN_FROM_TAG="$2"; shift 2 ;;
     --emerald-bin) EMERALD_BINS+=("$2"); shift 2 ;;
     --smoke-helper) SMOKE_HELPER="$2"; shift 2 ;;
-    --smoke-standins) SMOKE_STANDINS="$2"; shift 2 ;;
+    --smoke-image) SMOKE_ARGS+=(--image "$2"); shift 2 ;;
+    --smoke-kinds) SMOKE_ARGS+=(--kinds "$2"); shift 2 ;;
     --skip-ci) SKIP_CI=1; shift ;;
     --allow-dirty) ALLOW_DIRTY=1; shift ;;
     --keep-going) KEEP_GOING=1; shift ;;
@@ -91,8 +93,8 @@ while [[ $# -gt 0 ]]; do
 done
 [[ -n "$VERSION" ]] || { echo "usage: scripts/release.sh vX.Y.Z [--dry-run] (see --help)" >&2; exit 2; }
 if [[ "$DRY_RUN" == 0 ]]; then
-  [[ -z "$PIN_FROM_TAG" && -z "$SMOKE_STANDINS" && "$ALLOW_DIRTY" == 0 ]] || {
-    echo "release: --pin-from-tag, --smoke-standins and --allow-dirty are rehearsal aids; they need --dry-run" >&2; exit 2; }
+  [[ -z "$PIN_FROM_TAG" && ${#SMOKE_ARGS[@]} -eq 0 && "$ALLOW_DIRTY" == 0 ]] || {
+    echo "release: --pin-from-tag, --smoke-image, --smoke-kinds and --allow-dirty are rehearsal aids; they need --dry-run" >&2; exit 2; }
 fi
 [[ -n "$OUT" ]] || OUT="$REPO/.release/$VERSION"
 mkdir -p "$OUT"
@@ -280,7 +282,7 @@ stage_smoke() {
   local mark; mark="$OUT/.smoke-$(uname -m)"
   local args=(--bundle "$tarball" --version "$VERSION" --mark "$mark")
   [[ -n "$SMOKE_HELPER" ]] && args+=(--helper "$SMOKE_HELPER")
-  [[ -n "$SMOKE_STANDINS" ]] && args+=(--standins "$SMOKE_STANDINS")
+  args+=(${SMOKE_ARGS[@]+"${SMOKE_ARGS[@]}"})
   rm -f "$mark"
   "$REL/smoke.sh" "${args[@]}"
 }
@@ -318,7 +320,7 @@ stage_publish() {
   for m in "$OUT"/.smoke-*; do
     [[ -e "$m" ]] || continue
     if [[ "$(cat "$m")" == "real $bundle_sum" ]]; then proven=$((proven + 1))
-    else err "smoke mark $(basename "$m") is not a real-image pass of this bundle: $(cat "$m")"; return 1; fi
+    else err "smoke mark $(basename "$m") is not a pass of both bundles with their pinned images: $(cat "$m")"; return 1; fi
   done
   [[ "$proven" -ge 1 ]] || { err "the bundle was not smoke-tested against its real images"; return 1; }
   [[ "$(cat "$OUT/.verified" 2>/dev/null)" == "$SHA" ]] || { err "the bundle's images were not verified publicly pullable for this commit"; return 1; }

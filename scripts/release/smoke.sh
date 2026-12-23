@@ -1,43 +1,45 @@
 #!/usr/bin/env bash
-# smoke.sh — install the bundle that was just built into a clean directory,
-# start it, and prove it works. The release fails if this fails.
+# smoke.sh — install the bundle that was just built into a clean directory the
+# way a household does, and prove it works. The release fails if this fails.
 #
+# For the one-container bundle (the main download), then the five-container one:
 #   1. unpack the bundle tarball into an empty directory
-#   2. make a tiny sample movie and point MEDIA_PATH at it
-#   3. run the bundle's OWN install.sh (secrets, `docker compose pull`)
-#   4. `docker compose up -d --wait` — every container must start and every
-#      healthcheck must pass (a probe that cannot run, or a container that
-#      crash-loops under its capabilities, fails here)
-#   5. eex-release-smoke: /api/health · /api/version is THIS release · the web
-#      app is served · the sample title was scanned · its stream bytes are the
-#      sample file's bytes
-#   6. tear everything down (containers, volumes, the directory) — always
+#   2. make a tiny sample movie
+#   3. run the bundle's OWN install.sh with the media folder as its only input:
+#      it pulls, starts and waits until every healthcheck passes
+#   4. eex-release-smoke, through the public port only: health · /api/version
+#      is THIS release · the web app is served · the library is shut before the
+#      claim · the claim code makes the owner · the sample title was scanned ·
+#      its stream bytes are the sample file's bytes
+#   5. tear everything down (containers, volumes, the directory) — always
 #
-# The bundle's compose file is used unmodified; a generated override only
-# renames the project/containers, moves the published port to a free one and
-# publishes media-core on loopback so step 5 can ask it directly.
+# The compose files are used unmodified: only the published port and the
+# project name differ from a real install. Their container names are fixed, so
+# this refuses to run beside an install that already uses them.
 #
 # Usage: scripts/release/smoke.sh --bundle FILE.tar.gz|DIR --version vX.Y.Z
-#          [--helper PATH] [--standins FILE] [--workdir DIR] [--timeout SECS]
-#          [--mark FILE] [--keep]
-#   --mark      on success write "real|standins <sha256 of the bundle>" to FILE
-#               (scripts/release.sh publishes only a bundle with a "real" mark)
+#          [--kinds one,services] [--helper PATH] [--image NAME=REF ...]
+#          [--workdir DIR] [--timeout SECS] [--mark FILE] [--keep]
+#   --kinds     which bundles to install (default: one,services)
+#   --mark      on success write "real|partial <sha256 of the bundle>" to FILE;
+#               "real" only when both bundles passed with their pinned images
+#               (scripts/release.sh publishes nothing less)
 #   --helper    prebuilt eex-release-smoke (default: cargo build -p release-smoke)
-#   --standins  REHEARSAL ONLY: an extra compose override that swaps images for
-#               local stand-ins on a machine that cannot pull the real ones.
-#               scripts/release.sh refuses to publish a release smoked this way.
+#   --image     REHEARSAL ONLY: run local image REF where the bundle pins
+#               theemeraldexchange-NAME, on a machine that cannot pull it
 # Exit: 0 passed · 1 failed · 2 usage error
 set -euo pipefail
 
 HERE=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 REPO=$(cd -- "$HERE/../.." && pwd)
-BUNDLE=""; VERSION=""; HELPER=""; STANDINS=""; WORKDIR=""; TIMEOUT=300; KEEP=0; MARK=""
+BUNDLE=""; VERSION=""; HELPER=""; WORKDIR=""; TIMEOUT=300; KEEP=0; MARK=""; KINDS="one,services"; IMAGES=()
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --bundle) BUNDLE="$2"; shift 2 ;;
     --version) VERSION="$2"; shift 2 ;;
+    --kinds) KINDS="$2"; shift 2 ;;
     --helper) HELPER="$2"; shift 2 ;;
-    --standins) STANDINS="$2"; shift 2 ;;
+    --image) IMAGES+=("$2"); shift 2 ;;
     --workdir) WORKDIR="$2"; shift 2 ;;
     --timeout) TIMEOUT="$2"; shift 2 ;;
     --keep) KEEP=1; shift ;;
@@ -47,8 +49,11 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 [[ -n "$BUNDLE" && -n "$VERSION" ]] || { echo "smoke: --bundle and --version are required" >&2; exit 2; }
+IFS=',' read -r -a KIND_LIST <<< "$KINDS"
+for k in "${KIND_LIST[@]}"; do
+  [[ "$k" == one || "$k" == services ]] || { echo "smoke: --kinds takes one and services, not '$k'" >&2; exit 2; }
+done
 BUNDLE=$(cd -- "$(dirname -- "$BUNDLE")" && pwd)/$(basename -- "$BUNDLE")
-[[ -z "$STANDINS" ]] || STANDINS=$(cd -- "$(dirname -- "$STANDINS")" && pwd)/$(basename -- "$STANDINS")
 
 say() { echo "[smoke] $*"; }
 die() { echo "[smoke] FAILED: $*" >&2; exit 1; }
@@ -61,39 +66,44 @@ fi
 [[ -x "$HELPER" ]] || die "smoke client not found at $HELPER"
 
 WORK=$(mktemp -d "${WORKDIR:-${TMPDIR:-/tmp}}/emerald-smoke.XXXXXX")
-ID="emerald-smoke-$(basename "$WORK" | tr -dc 'A-Za-z0-9' | tail -c 7 | tr '[:upper:]' '[:lower:]')"
-INST="$WORK/install"
-started=0
+# The containers' unprivileged user must be able to reach the sample movie.
+chmod 755 "$WORK"
+COMPOSE_PROJECT_NAME="emerald-smoke-$(basename "$WORK" | tr -dc 'A-Za-z0-9' | tail -c 7 | tr '[:upper:]' '[:lower:]')"
+export COMPOSE_PROJECT_NAME
+INST=""; FILE=""   # the install that is up right now, if any
 
+down() { ( cd "$INST" && docker compose -f "$FILE" down -v --remove-orphans --timeout 20 >/dev/null 2>&1 ); INST=""; }
 teardown() {
   local rc=$?
   set +e
-  if [[ "$started" == 1 ]]; then
+  if [[ -n "$INST" ]]; then
     if [[ $rc -ne 0 ]]; then
       echo "[smoke] ── container state at failure ──"
-      ( cd "$INST" && docker compose ps -a 2>&1 | sed 's/^/[smoke]   /' )
-      ( cd "$INST" && docker compose logs --no-color --tail 25 2>&1 | sed 's/^/[smoke]   /' | tail -n 120 )
+      ( cd "$INST" && docker compose -f "$FILE" ps -a 2>&1 | sed 's/^/[smoke]   /' )
+      # The one-time claim code is dead with this install, so logs are safe to print.
+      ( cd "$INST" && docker compose -f "$FILE" logs --no-color --tail 25 2>&1 | sed 's/^/[smoke]   /' | tail -n 120 )
     fi
-    ( cd "$INST" && docker compose down -v --remove-orphans --timeout 5 >/dev/null 2>&1 )
+    down
   fi
   if [[ "$KEEP" == 0 ]]; then rm -rf "$WORK"; else echo "[smoke] kept $WORK"; fi
-  if [[ $rc -eq 0 ]]; then echo "[smoke] PASSED — torn down"; else echo "[smoke] FAILED (exit $rc) — torn down"; fi
+  if [[ $rc -eq 0 ]]; then echo "[smoke] PASSED ($KINDS) — torn down"; else echo "[smoke] FAILED (exit $rc) — torn down"; fi
   exit $rc
 }
 trap teardown EXIT
 
-# 1 ── clean install directory ───────────────────────────────────────────────
-mkdir -p "$INST"
-if [[ -d "$BUNDLE" ]]; then cp -R "$BUNDLE"/. "$INST"/
-else tar -xzf "$BUNDLE" -C "$INST" --strip-components=1
-fi
-[[ -f "$INST/docker-compose.yml" && -f "$INST/install.sh" ]] || die "bundle has no docker-compose.yml / install.sh"
-[[ "$(cat "$INST/VERSION" 2>/dev/null)" == "$VERSION" ]] || die "bundle VERSION is '$(cat "$INST/VERSION" 2>/dev/null)', expected $VERSION"
-unpinned=$(grep -E '^\s*image:' "$INST/docker-compose.yml" | grep -v '@sha256:' || true)
-[[ -z "$unpinned" ]] || die "bundle compose file has an image that is not pinned by digest: $unpinned"
-say "installed bundle $VERSION into a clean directory"
+unpack() { # kind -> a clean install directory in $WORK/<kind>
+  local dir="$WORK/$1" img
+  mkdir -p "$dir"
+  if [[ -d "$BUNDLE" ]]; then cp -R "$BUNDLE"/. "$dir"/
+  else tar -xzf "$BUNDLE" -C "$dir" --strip-components=1
+  fi
+  [[ -f "$dir/$FILE" && -f "$dir/install.sh" ]] || die "bundle has no $FILE / install.sh"
+  [[ "$(cat "$dir/VERSION" 2>/dev/null)" == "$VERSION" ]] || die "bundle VERSION is '$(cat "$dir/VERSION" 2>/dev/null)', expected $VERSION"
+  img=$(grep -E '^\s*image:' "$dir/$FILE" | grep -v '@sha256:' || true)
+  [[ -z "$img" ]] || die "$FILE has an image that is not pinned by digest: $img"
+}
 
-# 2 ── sample title ──────────────────────────────────────────────────────────
+# ── sample title ────────────────────────────────────────────────────────────
 TITLE="Emerald Smoke"
 MOVIE_DIR="$WORK/media/Movies/$TITLE (2020)"
 SAMPLE="$MOVIE_DIR/$TITLE (2020).mp4"
@@ -103,61 +113,51 @@ FF_ARGS=(-hide_banner -loglevel error -f lavfi -i "testsrc=duration=2:size=320x2
 if command -v ffmpeg >/dev/null 2>&1; then
   ffmpeg "${FF_ARGS[@]}" "$SAMPLE" || die "could not generate the sample movie"
 else
-  # No ffmpeg on this host: use the one inside the bundle's transcoder image.
-  timg=$(awk '/^  transcoder:/{f=1} f && /image:/{print $2; exit}' "$INST/docker-compose.yml")
+  # No ffmpeg on this host: use the one inside the one-container image.
+  FILE=docker-compose.one.yml; unpack probe
+  timg=$(awk '/^ *image:/{print $2; exit}' "$WORK/probe/$FILE")
   chmod 777 "$MOVIE_DIR"
   docker run --rm --entrypoint ffmpeg -v "$MOVIE_DIR:/out" "$timg" "${FF_ARGS[@]}" "/out/$TITLE (2020).mp4" \
-    || die "could not generate the sample movie (no host ffmpeg, and the transcoder image could not run it)"
+    || die "could not generate the sample movie (no host ffmpeg, and the bundle's image could not run it)"
 fi
 chmod -R a+rX "$WORK/media"
 say "sample movie: $(stat -c %s "$SAMPLE") bytes"
 
-# 3 ── the bundle's own installer ────────────────────────────────────────────
 free_port() { python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])'; }
-GW_PORT=$(free_port); MC_PORT=$(free_port)
-{
-  echo "name: $ID"
-  echo "services:"
-  for svc in $(awk '/^services:/{f=1; next} /^[a-z]/{f=0} f && /^  [a-z0-9-]+:$/{sub(":",""); print $1}' "$INST/docker-compose.yml"); do
-    echo "  $svc:"
-    echo "    container_name: $ID-$svc"
-    case "$svc" in
-      backend) printf '    ports: !override\n      - "127.0.0.1:%s:3001"\n' "$GW_PORT" ;;
-      media-core) printf '    ports:\n      - "127.0.0.1:%s:8002"\n' "$MC_PORT" ;;
-    esac
+
+smoke_kind() {
+  local kind="$1" dir="$WORK/$1" port svc code_file pull=1 pair taken
+  say "── $kind ──"
+  if [[ "$kind" == one ]]; then FILE=docker-compose.one.yml; svc=emerald; code_file=/data/claim-code
+  else FILE=docker-compose.yml; svc=backend; code_file=/app/data/claim-code
+  fi
+  unpack "$kind"
+  taken=$(comm -12 <(awk '/^ *container_name:/{print $2}' "$dir/$FILE" | tr -d '"' | sort) <(docker ps -a --format '{{.Names}}' | sort))
+  [[ -z "$taken" ]] || die "containers named $(echo $taken) already exist here; run the smoke test on a machine without an install"
+  for pair in ${IMAGES[@]+"${IMAGES[@]}"}; do
+    sed -i -E "s#^( *image: ).*/theemeraldexchange-${pair%%=*}@sha256:.*#\1${pair#*=}#" "$dir/$FILE"
+    pull=0
   done
-} > "$INST/smoke.override.yml"
-export COMPOSE_FILE="docker-compose.yml:smoke.override.yml"
-if [[ -n "$STANDINS" ]]; then
-  cp "$STANDINS" "$INST/smoke.standins.yml"
-  COMPOSE_FILE="$COMPOSE_FILE:smoke.standins.yml"
-  say "REHEARSAL: images replaced by local stand-ins ($STANDINS)"
-fi
-cp "$INST/.env.example" "$INST/.env"
-sed -i "s|^MEDIA_PATH=.*|MEDIA_PATH=$WORK/media|" "$INST/.env"
-grep -q '^MEDIA_PATH=' "$INST/.env" || echo "MEDIA_PATH=$WORK/media" >> "$INST/.env"
-started=1
-say "running the bundle's install.sh"
-( cd "$INST" && sh ./install.sh </dev/null 2>&1 | sed 's/^/[smoke]   install: /' ) \
-  || die "install.sh failed (it pulls every image: one that is missing or private fails here)"
-for key in SESSION_SECRET STREAM_TOKEN_SECRET DEVICE_TOKEN_SECRET INTERNAL_PRINCIPAL_SECRET RECOMMENDER_EVENT_SECRET; do
-  grep -qE "^${key}=.{32,}" "$INST/.env" || die "install.sh did not generate $key"
-done
-
-# 4 ── boot ──────────────────────────────────────────────────────────────────
-say "docker compose up -d --wait (timeout ${TIMEOUT}s)"
-( cd "$INST" && docker compose up -d --wait --wait-timeout "$TIMEOUT" 2>&1 | tail -n 15 | sed 's/^/[smoke]   up: /' ) \
-  || die "the stack did not come up healthy"
-
-# 5 ── it actually works ─────────────────────────────────────────────────────
-"$HELPER" check \
-  --gateway "http://127.0.0.1:$GW_PORT" --media-core "http://127.0.0.1:$MC_PORT" \
-  --env-file "$INST/.env" --sample "$SAMPLE" --title "$TITLE" \
-  --expect-release "$VERSION" --timeout "$TIMEOUT" \
-  || die "the installed bundle does not work"
+  [[ "$pull" == 1 ]] || say "REHEARSAL: local images instead of the pinned ones (${IMAGES[*]})"
+  port=$(free_port)
+  INST="$dir"
+  say "sh install.sh <media folder>"
+  ( cd "$dir" && EMERALD_BUNDLE="$kind" EMERALD_PORT="$port" EMERALD_PULL="$pull" \
+      timeout "$TIMEOUT" sh ./install.sh "$WORK/media" </dev/null > "$WORK/$kind.log" 2>&1 ) \
+    || { sed 's/^/[smoke]   install: /' "$WORK/$kind.log"; die "install.sh failed (an image that is missing or private, or a container that never gets healthy, fails here)"; }
+  local code; code=$(cd "$dir" && docker compose -f "$FILE" exec -T "$svc" cat "$code_file") || die "a fresh install has no claim code"
+  # What the household is told must be the code that works.
+  grep -qF "$code" "$WORK/$kind.log" || die "install.sh did not print the owner's claim code"
+  "$HELPER" check --gateway "http://127.0.0.1:$port" --claim-code "$code" \
+    --sample "$SAMPLE" --title "$TITLE" --expect-release "$VERSION" --timeout "$TIMEOUT" \
+    || die "the installed $kind bundle does not work"
+  down
+}
+for k in "${KIND_LIST[@]}"; do smoke_kind "$k"; done
 
 if [[ -n "$MARK" ]]; then
-  kind=real; [[ -z "$STANDINS" ]] || kind=standins
+  proof=real
+  [[ ${#IMAGES[@]} -eq 0 && ",$KINDS," == *,one,* && ",$KINDS," == *,services,* ]] || proof=partial
   if [[ -f "$BUNDLE" ]]; then sum=$(sha256sum "$BUNDLE" | cut -d' ' -f1); else sum=directory; fi
-  echo "$kind $sum" > "$MARK"
+  echo "$proof $sum" > "$MARK"
 fi

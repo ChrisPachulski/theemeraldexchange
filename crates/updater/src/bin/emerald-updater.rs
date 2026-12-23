@@ -54,6 +54,9 @@ enum DriverConfig {
     },
     Compose {
         dir: PathBuf,
+        /// Which compose file is installed; found by itself unless both are there.
+        #[serde(default)]
+        file: Option<String>,
         #[serde(default)]
         compose_cmd: Option<Vec<String>>,
     },
@@ -123,8 +126,15 @@ fn build(config_path: &Path) -> Result<Updater, Error> {
             }
             Box::new(d)
         }
-        DriverConfig::Compose { dir, compose_cmd } => {
-            let mut d = ComposeDriver::new(dir);
+        DriverConfig::Compose {
+            dir,
+            file,
+            compose_cmd,
+        } => {
+            let mut d = match file {
+                Some(f) => ComposeDriver::new(dir).with_file(f),
+                None => ComposeDriver::detect(dir)?,
+            };
             if let Some(c) = compose_cmd {
                 d = d.with_compose_cmd(c);
             }

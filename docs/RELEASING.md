@@ -53,11 +53,11 @@ machine that cannot build or pull the images:
 
 ```sh
 scripts/release.sh v1.2.3 --dry-run --pin-from-tag main        # bundle/sign/verify/notes against real registry digests
-tests/release-replay/smoke-standins.sh --media-core-bin … --helper … --version v1.2.3 --out standins.yml
-scripts/release.sh v1.2.3 --dry-run --pin-from-tag main --smoke-standins standins.yml   # rehearse the smoke
+scripts/release.sh v1.2.3 --dry-run --pin-from-tag main --smoke-kinds one --smoke-image emerald=emerald:local   # rehearse the smoke with an image you built
 ```
 
-A release smoked with stand-ins is never publishable.
+A release is publishable only when both bundles, one container and five, passed the
+smoke with their own pinned images on each architecture.
 
 ## The gate
 
@@ -83,8 +83,8 @@ commit before each fix must be refused, the fix accepted.
 ## What a release contains
 
 ```
-emerald-selfhost-vX.Y.Z.tar.gz    docker-compose.yml (digests), .env.example, install.sh, tailscale-serve.json, VERSION
-docker-compose.yml  env.example  tailscale-serve.json  install.sh     loose copies (install.sh fetches these)
+emerald-selfhost-vX.Y.Z.tar.gz    docker-compose.one.yml, docker-compose.yml (digests), .env.example, install.sh, tailscale-serve.json, VERSION
+docker-compose.one.yml  docker-compose.yml  env.example  tailscale-serve.json  install.sh   loose copies (install.sh fetches these)
 emerald-vX.Y.Z-<target>.tar.gz    emerald-<target>                     when crates/emerald exists
 release-manifest.json             version, timestamp, sha256 + size of every file, image digests
 release-manifest.json.sig         base64 Ed25519 signature of the manifest bytes
@@ -131,7 +131,8 @@ emerald-updater --config updater.json status
 emerald-updater --config updater.json apply      # exit 3: the new version was sent back
 ```
 
-Drivers: `compose` (pinned `docker-compose.yml`; `docker compose pull` before
+Drivers: `compose` (the pinned compose file in `dir`: `docker-compose.one.yml` or
+`docker-compose.yml`, or the one named by `file` when both are there; `docker compose pull` before
 the switch, `up -d` after; previous file kept) and `binary` (`install_path`,
 `target`, optional `restart_cmd`; atomic rename, previous binary kept). To
 call it from Rust, see the crate docs (`emerald_updater::Updater`).

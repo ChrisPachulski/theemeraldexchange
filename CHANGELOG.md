@@ -41,7 +41,7 @@ per-feature release; the current package version is 0.9.0.
 - `selfhost/install.sh` installs a release bundle (`EMERALD_VERSION=vX.Y.Z`,
   default the latest release) instead of the compose template on `main`.
 - `crates/updater`: signed self-update with automatic go-back for the compose
-  bundle and for a single binary, plus the `emerald-updater` command
+  bundles (it stays on the one installed) and for a single binary, plus the `emerald-updater` command
   (`check`, `apply`, `rollback`, `status`, `run`).
 - Web app-wide Search (`#/search`, a Search entry in the nav and on Home, and
   the `/` key from anywhere): one query reaches the library's movies and TV

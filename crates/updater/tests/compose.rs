@@ -214,3 +214,58 @@ fn operator_rollback_reapplies_previous_file() {
         compose_bytes("1.0.0", true)
     );
 }
+
+#[test]
+fn the_one_container_install_updates_and_goes_back_on_its_own_file() {
+    let tmp = tempfile::tempdir().unwrap();
+    let rel = Release::new(&tmp.path().join("release"));
+    let inst = ComposeInstall::one(tmp.path(), "1.0.0");
+    let one = |v, healthy| one_container(&compose_bytes(v, healthy));
+    let updater = |current| {
+        inst.updater(
+            &rel.manifest_path(),
+            rel.signer.public(),
+            current,
+            FailPoints::none(),
+        )
+        .unwrap()
+    };
+
+    rel.publish("1.1.0", 1000, true);
+    assert!(matches!(
+        updater("1.0.0").apply().unwrap(),
+        Outcome::Updated { .. }
+    ));
+    assert_eq!(inst.live_text().as_bytes(), one("1.1.0", true));
+    assert_eq!(
+        inst.docker.calls()[1],
+        "docker compose -f docker-compose.one.yml up -d --remove-orphans"
+    );
+
+    // An unhealthy release goes back to the same file's previous version.
+    rel.publish("1.2.0", 2000, false);
+    let _ = updater("1.1.0").apply();
+    assert_eq!(inst.live_text().as_bytes(), one("1.1.0", true));
+    assert_eq!(
+        inst.docker.running().unwrap().as_bytes(),
+        one("1.1.0", true)
+    );
+    // The five-container file never appeared beside it: that would be a
+    // second, empty server at the next plain `docker compose up`.
+    assert!(!inst.dir.join("docker-compose.yml").exists());
+}
+
+#[test]
+fn a_folder_with_both_bundles_is_never_guessed_at() {
+    use emerald_updater::driver::compose::ComposeDriver;
+    let tmp = tempfile::tempdir().unwrap();
+    assert!(ComposeDriver::detect(tmp.path()).is_err(), "neither");
+    let inst = ComposeInstall::one(tmp.path(), "1.0.0");
+    fs::write(
+        inst.dir.join("docker-compose.yml"),
+        compose_bytes("1.0.0", true),
+    )
+    .unwrap();
+    let err = ComposeDriver::detect(&inst.dir).err().unwrap();
+    assert!(err.to_string().contains("driver.file"), "{err}");
+}

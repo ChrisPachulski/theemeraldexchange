@@ -1,31 +1,26 @@
 //! `eex-release-smoke` — the client half of `scripts/release/smoke.sh`.
 //!
-//!   eex-release-smoke check --gateway URL --media-core URL --env-file .env
+//!   eex-release-smoke check --gateway URL --claim-code CODE
 //!       --sample FILE --title TEXT [--expect-release vX.Y.Z] [--timeout SECS]
 //!
-//! Against a bundle that was just installed and started it proves, in order:
+//! Against a bundle that was just installed and started it proves, in order,
+//! using nothing but the public port and the claim code a household has:
 //!
 //!   1. the gateway answers `/api/health`;
 //!   2. `/api/version` reports the release that was built — healthy but
 //!      serving another build is a failure, not a pass;
 //!   3. the web app is served same-origin;
-//!   4. media-core SCANNED the sample title (asked the way the gateway asks:
-//!      an internal-principal token minted from the bundle's own secret);
-//!   5. STREAM BYTES come back for it and are the sample file's bytes.
+//!   4. the library is shut before anyone has claimed the server;
+//!   5. the claim code makes the owner, once;
+//!   6. the sample title was SCANNED into the owner's library;
+//!   7. STREAM BYTES come back for it and are the sample file's bytes.
 //!
-//! Exit 0 only if all five hold. Each step prints one line.
-//!
-//!   eex-release-smoke stub --port N [--release R]
-//!
-//! A stand-in service answering the health/version endpoints, used only to
-//! rehearse the smoke harness on machines that cannot pull the real images.
+//! Exit 0 only if all hold. Each step prints one line.
 
-use std::io::{Read, Write};
-use std::net::TcpListener;
 use std::process::ExitCode;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
-use emerald_contracts::internal_principal::{InternalClaims, encrypt_with_secret};
+use std::io::Read;
 
 type Res<T> = Result<T, String>;
 
@@ -74,33 +69,26 @@ fn get(
     Ok((status, body))
 }
 
-fn env_value(path: &str, key: &str) -> Res<String> {
-    let text = std::fs::read_to_string(path).map_err(|e| format!("{path}: {e}"))?;
-    text.lines()
-        .rev()
-        .find_map(|l| l.strip_prefix(&format!("{key}=")))
-        .map(|v| v.trim().trim_matches('"').to_string())
-        .filter(|v| !v.is_empty())
-        .ok_or_else(|| format!("{key} not set in {path}"))
-}
-
-fn principal(secret: &str) -> String {
-    let now = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs() as i64)
-        .unwrap_or(0);
-    let claims = InternalClaims {
-        iss: "eex".into(),
-        sub: "local:release-smoke".into(),
-        role: "admin".into(),
-        auth_mode: "session".into(),
-        server_id: "release-smoke".into(),
-        device_id: None,
-        req_id: format!("release-smoke-{now}"),
-        iat: now,
-        exp: now + 60,
-    };
-    encrypt_with_secret(secret.as_bytes(), &claims)
+/// Claim the server: the session cookie, or the refusal's status.
+fn claim(agent: &ureq::Agent, gateway: &str, code: &str) -> Res<Result<String, u16>> {
+    let body = serde_json::json!({
+        "code": code, "username": "release-smoke", "password": "a throwaway passphrase",
+    });
+    let resp = agent
+        .post(&format!("{gateway}/api/setup/claim"))
+        .header("Origin", gateway)
+        .header("Content-Type", "application/json")
+        .send(body.to_string())
+        .map_err(|e| e.to_string())?;
+    if !resp.status().is_success() {
+        return Ok(Err(resp.status().as_u16()));
+    }
+    resp.headers()
+        .get("set-cookie")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.split(';').next())
+        .map(|c| Ok(c.to_string()))
+        .ok_or_else(|| "the claim set no session cookie".into())
 }
 
 /// Depth-first search for an object with a matching "title"; returns its id.
@@ -133,8 +121,7 @@ fn until<T>(deadline: Instant, what: &str, mut f: impl FnMut() -> Res<T>) -> Res
 
 fn check(args: &Args) -> Res<()> {
     let gateway = args.need("--gateway")?;
-    let media = args.need("--media-core")?;
-    let env_file = args.need("--env-file")?;
+    let code = args.need("--claim-code")?;
     let sample = args.need("--sample")?;
     let title = args.need("--title")?.to_lowercase();
     let expect = args.get("--expect-release");
@@ -178,23 +165,27 @@ fn check(args: &Args) -> Res<()> {
     }
     println!("[smoke] web app     ok");
 
-    let secret = env_value(&env_file, "INTERNAL_PRINCIPAL_SECRET")?;
-    let auth = |s: &str| vec![("Authorization", format!("Bearer {}", principal(s)))];
-    // Ask for a scan (the boot scan may already be running; either is fine).
-    let _ = a
-        .post(&format!("{media}/api/media/scan"))
-        .header("Authorization", &format!("Bearer {}", principal(&secret)))
-        .send_empty();
+    let library = format!("{gateway}/api/media/movies");
+    let (st, _) = get(&a, &library, &[], 65536)?;
+    if st != 503 {
+        return Err(format!(
+            "an unclaimed server answered the library with HTTP {st}, not 503"
+        ));
+    }
+    let cookie = claim(&a, &gateway, &code)?
+        .map_err(|st| format!("the claim code was refused: HTTP {st}"))?;
+    if let Err(410) = claim(&a, &gateway, &code)? {
+    } else {
+        return Err("the server could be claimed a second time".into());
+    }
+    println!("[smoke] claim       ok   shut before, one owner after");
+    let auth = [("Cookie", cookie)];
+
     let id = until(
         deadline,
         "sample title never appeared in the library",
         || {
-            let (st, body) = get(
-                &a,
-                &format!("{media}/api/media/movies"),
-                &auth(&secret),
-                8 << 20,
-            )?;
+            let (st, body) = get(&a, &library, &auth, 8 << 20)?;
             if st != 200 {
                 return Err(format!(
                     "/api/media/movies HTTP {st}: {}",
@@ -209,11 +200,11 @@ fn check(args: &Args) -> Res<()> {
 
     let want = std::fs::read(&sample).map_err(|e| format!("{sample}: {e}"))?;
     let n = want.len().min(65536);
-    let mut headers = auth(&secret);
+    let mut headers = auth.to_vec();
     headers.push(("Range", format!("bytes=0-{}", n - 1)));
     let (st, got) = get(
         &a,
-        &format!("{media}/api/media/stream/movie/{id}"),
+        &format!("{gateway}/api/media/stream/movie/{id}?containers=mp4,mov&video_codecs=h264"),
         &headers,
         n as u64,
     )?;
@@ -233,53 +224,12 @@ fn check(args: &Args) -> Res<()> {
     Ok(())
 }
 
-/// Stand-in service for rehearsals: 200 JSON on every GET; `/api/version`
-/// reports `--release`; `/` is a minimal HTML page.
-fn stub(args: &Args) -> Res<()> {
-    let port: u16 = args
-        .need("--port")?
-        .parse()
-        .map_err(|_| "bad --port".to_string())?;
-    let release = args
-        .get("--release")
-        .or_else(|| std::env::var("EEX_RELEASE").ok())
-        .unwrap_or_else(|| "dev".into());
-    let listener = TcpListener::bind(("0.0.0.0", port)).map_err(|e| e.to_string())?;
-    for stream in listener.incoming() {
-        let Ok(mut s) = stream else { continue };
-        let release = release.clone();
-        std::thread::spawn(move || {
-            let mut buf = [0u8; 2048];
-            let n = s.read(&mut buf).unwrap_or(0);
-            let line = String::from_utf8_lossy(&buf[..n]);
-            let path = line.split_whitespace().nth(1).unwrap_or("/");
-            let (ctype, body) = if path == "/" {
-                (
-                    "text/html",
-                    "<!doctype html><title>stub</title>".to_string(),
-                )
-            } else if path.starts_with("/api/version") {
-                ("application/json", format!("{{\"release\":\"{release}\"}}"))
-            } else {
-                ("application/json", "{\"ok\":true}".to_string())
-            };
-            let _ = write!(
-                s,
-                "HTTP/1.1 200 OK\r\nContent-Type: {ctype}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                body.len()
-            );
-        });
-    }
-    Ok(())
-}
-
 fn main() -> ExitCode {
     let argv: Vec<String> = std::env::args().skip(1).collect();
     let args = Args(argv.clone());
     let res = match argv.first().map(String::as_str) {
         Some("check") => check(&args),
-        Some("stub") => stub(&args),
-        _ => Err("usage: eex-release-smoke check|stub …  (see the header of crates/release-smoke/src/main.rs)".into()),
+        _ => Err("usage: eex-release-smoke check …  (see the header of crates/release-smoke/src/main.rs)".into()),
     };
     match res {
         Ok(()) => ExitCode::SUCCESS,
