@@ -700,9 +700,10 @@ impl Index {
     }
 }
 
-/// How good a typo'd title match is: (off-year, edits, fewer votes), the
-/// smallest wins.
-type FuzzyRank = (bool, usize, std::cmp::Reverse<u32>);
+/// How good a typo'd title match is: (off-year, edits, change in length,
+/// fewer votes), the smallest wins. Same length first: swapped or mistyped
+/// letters are likelier than a dropped one ("aliesn" is Aliens, not Alien).
+type FuzzyRank = (bool, usize, usize, std::cmp::Reverse<u32>);
 
 impl Catalog for Index {
     fn title(&self, key: &str) -> Option<TitleRef> {
@@ -730,20 +731,24 @@ impl Catalog for Index {
         for h in hashes {
             for doc in lookup(&self.title_fuzzy, h) {
                 let d = &self.docs[doc as usize];
-                let Some(dist) =
-                    text::edit_distance(&text::squash(self.title_of(doc)), key, budget)
-                else {
+                let have = text::squash(self.title_of(doc));
+                let Some(dist) = text::edit_distance(&have, key, budget) else {
                     continue;
                 };
                 let off_year = year.is_some_and(|y| (i32::from(d.year) - y).abs() > 1);
-                let rank = (off_year, dist, std::cmp::Reverse(d.votes));
+                let rank = (
+                    off_year,
+                    dist,
+                    have.len().abs_diff(key.len()),
+                    std::cmp::Reverse(d.votes),
+                );
                 if best.is_none_or(|(have, _)| rank < have) {
                     best = Some((rank, doc));
                 }
             }
         }
         // A year that matches nothing means this is not the title meant.
-        best.filter(|((off_year, _, _), _)| !off_year)
+        best.filter(|((off_year, _, _, _), _)| !off_year)
             .map(|(_, doc)| self.title_ref(doc, false))
     }
 

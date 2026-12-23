@@ -119,6 +119,11 @@ pub struct Parsed {
     /// Words after a negation that are not in the lexicon ("no clowns").
     pub avoid_terms: Vec<String>,
     pub prior: Prior,
+    /// Words that usually state a limit ("minutes", "own", "before",
+    /// "rated") and that no rule consumed. The limit they were part of was
+    /// not applied; the caller should say so rather than let the member
+    /// believe it was.
+    pub unread: Vec<String>,
 }
 
 impl Parsed {
@@ -235,6 +240,9 @@ impl Parsed {
         if !self.avoid_terms.is_empty() {
             put("avoid", json!(self.avoid_terms));
         }
+        if !self.unread.is_empty() {
+            put("not_understood", json!(self.unread));
+        }
         match self.prior {
             Prior::Default => {}
             Prior::Acclaim => put("prior", json!("acclaimed")),
@@ -283,14 +291,6 @@ const YEAR_OR_EARLIER: &[&str] = &[
     "or sooner",
     "and back",
     "and backwards",
-    "or less",
-    "max",
-    "tops",
-    "at most",
-    "and under",
-    "or under",
-    "and below",
-    "or below",
     "backwards",
     "and further back",
 ];
@@ -308,10 +308,7 @@ const YEAR_OR_LATER: &[&str] = &[
     "and beyond",
     "or more recent",
     "and more recent",
-    "or more",
-    "at least",
     "at the earliest",
-    "on",
     "and upwards",
     "upwards",
     "plus",
@@ -326,9 +323,94 @@ const YEAR_OR_LATER: &[&str] = &[
     "forward",
     "and forward",
     "going forward",
-    "and above",
-    "or above",
 ];
+
+/// Every word this grammar and the lexicon are written in: the words inside
+/// the string literals of their own source. Collected that way so a phrase
+/// added to any table is covered by typo repair without anyone remembering
+/// to list it twice.
+fn vocabulary() -> &'static std::collections::HashSet<&'static str> {
+    static WORDS: OnceLock<std::collections::HashSet<&'static str>> = OnceLock::new();
+    WORDS.get_or_init(|| {
+        let mut words = std::collections::HashSet::new();
+        for source in [include_str!("parse.rs"), include_str!("lexicon.rs")] {
+            for line in source.lines() {
+                if line.trim_start().starts_with("//") {
+                    continue;
+                }
+                // The string literals of the line: quotes toggle, except an
+                // escaped one and the char literal of a quote.
+                let bytes = line.as_bytes();
+                let (mut open, mut i) = (None, 0);
+                while i < bytes.len() {
+                    match bytes[i] {
+                        b'\\' if open.is_some() => i += 1,
+                        b'"' if i > 0
+                            && bytes[i - 1] == b'\''
+                            && bytes.get(i + 1) == Some(&b'\'') => {}
+                        b'"' => match open.take() {
+                            Some(start) => {
+                                for w in line[start..i].split(|c: char| !c.is_ascii_lowercase()) {
+                                    if w.len() >= 4 {
+                                        words.insert(w);
+                                    }
+                                }
+                            }
+                            None => open = Some(i + 1),
+                        },
+                        _ => {}
+                    }
+                    i += 1;
+                }
+            }
+        }
+        words
+    })
+}
+
+/// The grammar word `t` is a typo of, if it is one: a word of five letters
+/// or more that neither the grammar nor the catalog knows (or that the
+/// catalog knows only because the stemmer folds it onto its correction),
+/// exactly one edit from a grammar word.
+fn repair(t: &str, cat: &dyn Catalog) -> Option<&'static str> {
+    if t.len() < 5 || !t.chars().all(|c| c.is_ascii_lowercase()) {
+        return None;
+    }
+    let vocab = vocabulary();
+    if vocab.contains(t) || FILLER.contains(&t) {
+        return None;
+    }
+    let known = cat.word_df(t) > 0;
+    let mut best: Option<(u8, &'static str)> = None;
+    for &w in vocab {
+        if w.len().abs_diff(t.len()) > 1 || text::edit_distance(t, w, 1).is_none() {
+            continue;
+        }
+        if known && text::stem(t) != text::stem(w) {
+            continue;
+        }
+        // Only the slips fingers make: two letters swapped, a letter
+        // doubled, or (in a long word) one dropped. A changed or added
+        // letter turns too many real words and names into grammar words
+        // ("smith" is not "smth").
+        let (a, b): (Vec<char>, Vec<char>) = (t.chars().collect(), w.chars().collect());
+        let class = match a.len().cmp(&b.len()) {
+            std::cmp::Ordering::Equal if a.iter().zip(&b).filter(|(x, y)| x != y).count() == 2 => 0,
+            std::cmp::Ordering::Greater
+                if (1..a.len())
+                    .any(|i| a[i] == a[i - 1] && a[..i].iter().chain(&a[i + 1..]).eq(b.iter())) =>
+            {
+                1
+            }
+            std::cmp::Ordering::Less if t.len() >= 6 => 2,
+            _ => continue,
+        };
+        if best.is_none_or(|(c, b)| (class, w) < (c, b)) {
+            best = Some((class, w));
+        }
+    }
+    best.map(|(_, w)| w)
+}
 
 enum Entry {
     Concept(&'static Concept),
@@ -403,6 +485,10 @@ struct Parser<'a> {
     toks: Vec<String>,
     /// No separator between this token and the one before ("90" + "s").
     glued: Vec<bool>,
+    /// A clause boundary (comma, bracket, lone dash, sentence end) between
+    /// this token and the one before. Phrases do not reach across one, and
+    /// neither does a negation.
+    brk: Vec<bool>,
     used: Vec<bool>,
     /// Tone words: understood, but left in the soft text.
     seen: Vec<bool>,
@@ -437,8 +523,19 @@ pub fn parse(query: &str, cat: &dyn Catalog, ctx: &Context) -> Parsed {
     let words = text::words(query);
     let mut p = Parser::new(query, cat, ctx);
     p.run();
+    // The request as the parser read it, typos repaired ("scary omvie").
+    let read = p.toks;
     let out = p.out;
-    if words.len() > DESCRIPTIVE_WORDS {
+    // Prose, not a list of limits: long, and in sentences. A long request
+    // that is one run of clauses ("pg-13 or under, neither kid nor sam has
+    // seen, italian, shorter than ...") keeps every limit.
+    let sentences = query
+        .split(". ")
+        .flat_map(|s| s.split("? "))
+        .flat_map(|s| s.split("! "))
+        .filter(|s| s.split_whitespace().count() >= 3)
+        .count();
+    if words.len() > DESCRIPTIVE_WORDS && (sentences >= 2 || words.len() > DESCRIPTIVE_WORDS * 2) {
         return describe(query, cat, out);
     }
     // Limits no title is made of ("we own", "under 90 minutes", "not seen")
@@ -453,10 +550,31 @@ pub fn parse(query: &str, cat: &dyn Catalog, ctx: &Context) -> Parsed {
         || !out.langs_not.is_empty()
         || !out.genres_not.is_empty()
         || out.year_min != out.year_max;
+    // The whole request, word for word (give or take a slip), is a known
+    // title of several words: that is no coincidence, whatever limits its
+    // words spell ("No Country for Old Men").
+    let whole = text::squash(&read.join(" "));
+    let spelled_out = (read.len() >= 2 && whole.len() >= 8 && words.len() <= 12)
+        .then(|| {
+            cat.title(&whole)
+                .filter(|t| t.votes >= 150)
+                .or_else(|| cat.title_fuzzy(&whole, None).filter(|t| t.votes >= 1000))
+        })
+        .flatten()
+        .filter(|_| out.like.is_empty() && out.people.is_empty());
+    if let Some(title) = spelled_out {
+        let soft = read.join(" ");
+        return Parsed {
+            title: Some(title),
+            words: soft.clone(),
+            soft,
+            ..Parsed::default()
+        };
+    }
     if out.like.is_empty()
         && out.people.is_empty()
         && !limited
-        && let Some((title, soft)) = named_title(&words, cat, &out)
+        && let Some((title, soft)) = named_title(&read, cat, &out)
     {
         // The request is a catalog title, maybe with "find ..." around it or
         // a year after it. A title query has no filters: "Scary Movie" and
@@ -581,9 +699,13 @@ fn named_title(
             && general.watched.is_none()
             && general.langs.is_empty()
             && general.langs_not.is_empty());
-    if firm || !general.lean.is_empty() {
+    if firm {
         return None;
     }
+    // A request the lexicon also reads ("intersteller" is one edit from the
+    // space word and from the film) names the title only if it is a
+    // well-known one.
+    let read_otherwise = !general.lean.is_empty() || !general.genres.is_empty();
     for &(a, b) in spans.iter().take(4) {
         let (end, year) = match dated(a, b) {
             Some((end, y)) => (end, Some(y)),
@@ -591,12 +713,28 @@ fn named_title(
         };
         let span = &words[a..end];
         let key = text::squash(&span.join(" "));
+        // A real title spelled exactly this way was already considered.
+        if cat.title(&key).is_some() {
+            continue;
+        }
         let unknown = span.iter().any(|w| cat.word_df(w) == 0);
+        // "tlhe matrix": a slip in the article is still an article.
+        let key = match span.split_first() {
+            Some((first, rest))
+                if !rest.is_empty()
+                    && first != "the"
+                    && text::edit_distance(first, "the", 1).is_some() =>
+            {
+                text::squash(&rest.join(" "))
+            }
+            _ => key,
+        };
         if key.len() >= 5
             && (unknown || year.is_some() || span.len() >= 2)
             && let Some(t) = cat.title_fuzzy(&key, year)
             // A typo'd title still has to look like the request.
             && (year.is_some() || unknown)
+            && (!read_otherwise || t.votes >= 2000)
         {
             return Some((t, span.join(" ")));
         }
@@ -801,10 +939,20 @@ impl<'a> Parser<'a> {
         folded = spelled;
         let mut toks: Vec<String> = Vec::new();
         let mut glued = Vec::new();
+        let mut brk = Vec::new();
+        // A clause boundary seen since the last token: a comma, a bracket, a
+        // dash standing on its own, the end of a sentence.
+        let mut boundary = false;
         // 0 separator, 1 letters, 2 digits.
         let mut prev = 0u8;
         let chars: Vec<char> = folded.chars().collect();
         for (i, &c) in chars.iter().enumerate() {
+            let spaced = |at: Option<&char>| at.is_none_or(|n| n.is_whitespace());
+            boundary |= matches!(c, ',' | ';' | '(' | ')' | '[' | ']' | '!' | '?' | '–' | '—')
+                || (matches!(c, '.' | ':') && spaced(chars.get(i + 1)))
+                || (c == '-'
+                    && spaced(chars.get(i + 1))
+                    && (i == 0 || chars[i - 1].is_whitespace()));
             let decimal_point =
                 c == '.' && prev == 2 && chars.get(i + 1).is_some_and(|n| n.is_ascii_digit());
             let class = if c.is_ascii_digit() || decimal_point {
@@ -820,54 +968,34 @@ impl<'a> Parser<'a> {
                 } else {
                     toks.push(c.to_string());
                     glued.push(prev != 0);
+                    brk.push(boundary);
+                    boundary = false;
                 }
             }
             prev = class;
         }
-        // "moovie", "soomething", "filsm": a word the catalog has never seen,
-        // one edit from a word every request uses, is that word.
-        const CORE: &[&str] = &[
-            "something",
-            "anything",
-            "movie",
-            "movies",
-            "films",
-            "flick",
-            "looking",
-            "stuff",
-            "watch",
-            "series",
-            "minutes",
-            "hours",
-            "under",
-            "about",
-            "before",
-            "after",
-            "similar",
-            "night",
-            "tonight",
-            "library",
-            "watched",
-            "between",
-            "rated",
-            "recommend",
-        ];
-        for t in &mut toks {
-            if t.len() >= 5
-                && t.chars().all(|c| c.is_ascii_lowercase())
-                && !CORE.contains(&t.as_str())
-                && let Some(fixed) = CORE.iter().find(|w| text::edit_distance(t, w, 1).is_some())
-                // Unknown to the catalog, or known only because the stemmer
-                // folds the typo onto the very word it is a typo of.
-                && (cat.word_df(t) == 0 || text::stem(t) == text::stem(fixed))
-            {
-                *t = fixed.to_string();
+        // "moovie", "wiithout", "shlef": a word the catalog has never seen,
+        // one edit from a word this grammar reads, is that word.
+        // Never a word of somebody's name: "hanks" is not "thanks".
+        for i in 0..toks.len() {
+            let named = |a: usize, b: usize| {
+                b < toks.len()
+                    && cat
+                        .person(&format!("{}{}", toks[a], toks[b]), true)
+                        .is_some()
+            };
+            if (i > 0 && named(i - 1, i)) || named(i, i + 1) || cat.surname(&toks[i]).is_some() {
+                continue;
+            }
+            if let Some(fixed) = repair(&toks[i], cat) {
+                toks[i] = fixed.to_string();
             }
         }
         let n = toks.len();
         Parser {
             toks,
             glued,
+            brk,
             used: vec![false; n],
             seen: vec![false; n],
             mood: vec![false; n],
@@ -898,10 +1026,12 @@ impl<'a> Parser<'a> {
         self.anchors();
         self.membership();
         self.ownership();
-        self.certification();
+        // Durations before ratings: "PG max 95 minutes" and "2 hours max
+        // rated PG" both give the "max" to the minutes.
         self.decades();
         self.runtime();
         self.runtime_leftovers();
+        self.certification();
         self.years();
         self.recency();
         self.people();
@@ -925,7 +1055,7 @@ impl<'a> Parser<'a> {
     fn at(&self, i: usize, phrase: &str) -> Option<usize> {
         let mut n = 0;
         for (k, w) in phrase.split(' ').enumerate() {
-            if !self.free(i + k) || self.toks[i + k] != w {
+            if !self.free(i + k) || self.toks[i + k] != w || (k > 0 && self.brk[i + k]) {
                 return None;
             }
             n = k + 1;
@@ -940,6 +1070,10 @@ impl<'a> Parser<'a> {
 
     /// The longest of `phrases` ending just before `end`.
     fn before_any(&self, end: usize, phrases: &[&str]) -> Option<usize> {
+        // Never across a clause boundary: "2 hours max, rated PG".
+        if self.brk.get(end) == Some(&true) {
+            return None;
+        }
         phrases
             .iter()
             .filter_map(|p| {
@@ -1248,7 +1382,17 @@ impl<'a> Parser<'a> {
                     continue;
                 }
                 let mut end = j + 1;
-                while matches!(self.tok(end), "yet" | "before" | "already") {
+                // "haven't seen before", but not "haven't seen, before 1960".
+                while matches!(self.tok(end), "yet" | "before" | "already")
+                    && !self.brk[end]
+                    && !(self.tok(end) == "before"
+                        && (self.tok(end + 1) == "the"
+                            || self
+                                .tok(end + 1)
+                                .as_bytes()
+                                .first()
+                                .is_some_and(u8::is_ascii_digit)))
+                {
                     end += 1;
                 }
                 self.take(i, end - i);
@@ -1295,10 +1439,40 @@ impl<'a> Parser<'a> {
                     "not", "isnt", "arent", "never", "nothing", "absent", "missing", "new", "no",
                     "without", "outside", "beyond", "dont", "doesnt", "wasnt", "non",
                 ];
-                let denied = (i.saturating_sub(4)..i)
-                    .rev()
-                    .take_while(|&k| self.free(k))
-                    .find(|&k| DENIAL.contains(&self.tok(k)));
+                const BETWEEN: &[&str] = &[
+                    "already",
+                    "yet",
+                    "currently",
+                    "something",
+                    "one",
+                    "ones",
+                    "a",
+                    "that",
+                    "thats",
+                    "is",
+                    "its",
+                    "really",
+                    "actually",
+                    "still",
+                    "even",
+                    "to",
+                    "be",
+                ];
+                // Only through function words: "no horror in our library"
+                // denies the horror, not the library.
+                let mut k = i;
+                let mut denied = None;
+                while k > 0 && i - k < 4 && self.free(k - 1) {
+                    let w = self.tok(k - 1);
+                    if DENIAL.contains(&w) {
+                        denied = Some(k - 1);
+                        break;
+                    }
+                    if !BETWEEN.contains(&w) {
+                        break;
+                    }
+                    k -= 1;
+                }
                 let (i, n, value) = match denied {
                     Some(k) if value => (k, i + n - k, false),
                     _ => (i, n, value),
@@ -1324,6 +1498,32 @@ impl<'a> Parser<'a> {
             let t = self.tok(k - 1).to_string();
             let member = self.members.contains(&t);
             if !member && !subject.contains(&t.as_str()) {
+                break;
+            }
+            // "sam has | not seen": the auxiliary only right at the phrase.
+            if matches!(t.as_str(), "has" | "have" | "had")
+                && !(k == i && matches!(self.tok(i), "not" | "never" | "seen" | "watched"))
+            {
+                break;
+            }
+            // A clause boundary ends the subject: "we own, sam hasn't seen".
+            if self.brk[k] && k != i {
+                break;
+            }
+            // "for the kids we haven't seen": the kids are the audience
+            // there, not the ones who have not seen it.
+            let audience = |at: usize| matches!(self.tok(at), "kids" | "family");
+            if (audience(k - 1)
+                && k >= 2
+                && (matches!(self.tok(k - 2), "for" | "with")
+                    || (k >= 3
+                        && matches!(self.tok(k - 2), "the" | "my" | "our")
+                        && matches!(self.tok(k - 3), "for" | "with"))))
+                || (matches!(t.as_str(), "the" | "my" | "our")
+                    && k >= 2
+                    && matches!(self.tok(k - 2), "for" | "with")
+                    && audience(k))
+            {
                 break;
             }
             if member && !self.out.watchers.contains(&t) {
@@ -1424,26 +1624,46 @@ impl<'a> Parser<'a> {
                 if lo == 0 {
                     self.out.cert_min = None;
                 }
-            } else if let Some(k) = self.at_any(end, CEIL_AFTER) {
-                end += k;
-                self.out.cert_max = Some(self.out.cert_max.map_or(sev, |m| m.min(sev)));
-            } else if let Some(k) = self.at_any(end, FLOOR_AFTER) {
-                end += k;
-                self.out.cert_min = Some(sev);
-            } else if let Some(k) = self.before_any(start, CEIL_BEFORE) {
-                start -= k;
-                self.out.cert_max = Some(self.out.cert_max.map_or(sev, |m| m.min(sev)));
-            } else if let Some(k) = self.before_any(start, EXCLUDE_BEFORE) {
-                start -= k;
-                // "nothing R-rated": everything milder.
-                if sev > 0 {
-                    let below = sev - 1;
-                    self.out.cert_max = Some(self.out.cert_max.map_or(below, |m| m.min(below)));
-                }
             } else {
-                // "a PG-13 action movie" means that rating; the stricter reading.
-                self.out.cert_min = Some(sev);
-                self.out.cert_max = Some(self.out.cert_max.map_or(sev, |m| m.min(sev)));
+                // A bound can sit before the rating, after it, or both
+                // ("nothing above PG-13 at most"); a suffix that is really
+                // the start of a duration ("PG max 95 minutes") is not ours.
+                let numbered = |at: usize| self.duration_at(at).is_some();
+                let ceil_after = self.at_any(end, CEIL_AFTER).filter(|&k| !numbered(end + k));
+                let floor_after = self
+                    .at_any(end, FLOOR_AFTER)
+                    .filter(|&k| !numbered(end + k));
+                let ceil_before = self.before_any(start, CEIL_BEFORE);
+                let exclude_before = self.before_any(start, EXCLUDE_BEFORE);
+                let cap = |max: &mut Option<u8>, v: u8| *max = Some(max.map_or(v, |m| m.min(v)));
+                let mut bounded = false;
+                if let Some(k) = ceil_after {
+                    end += k;
+                    cap(&mut self.out.cert_max, sev);
+                    bounded = true;
+                } else if let Some(k) = floor_after {
+                    end += k;
+                    self.out.cert_min = Some(sev);
+                    bounded = true;
+                }
+                if let Some(k) = ceil_before {
+                    start -= k;
+                    cap(&mut self.out.cert_max, sev);
+                    bounded = true;
+                } else if let Some(k) = exclude_before {
+                    start -= k;
+                    // "nothing R-rated": everything milder. With "or under"
+                    // after it the rating itself was already allowed.
+                    if !bounded && sev > 0 {
+                        cap(&mut self.out.cert_max, sev - 1);
+                    }
+                    bounded = true;
+                }
+                if !bounded {
+                    // "a PG-13 action movie" means that rating; the stricter reading.
+                    self.out.cert_min = Some(sev);
+                    cap(&mut self.out.cert_max, sev);
+                }
             }
             self.take(start, end - start);
             i = end;
@@ -1556,15 +1776,28 @@ impl<'a> Parser<'a> {
             let after = if let Some(k) = self.at_any(end, YEAR_OR_EARLIER) {
                 end += k;
                 Some(Cmp::Max)
-            } else if let Some(k) = self.at_any(end, YEAR_OR_LATER) {
+            } else if let Some(k) = self
+                .at_any(end, YEAR_OR_LATER)
+                // "the 80s and up to PG": the "up" is the rating's.
+                .filter(|&k| self.tok(end + k) != "to")
+                .or_else(|| {
+                    // "from the 90s on", but not "90s on the shelf".
+                    self.at(end, "on")
+                        .filter(|_| !self.free(end + 1) || self.brk[end + 1])
+                })
+            {
                 end += k;
                 Some(Cmp::Min)
             } else {
                 None
             };
-            let bound = self
-                .bound_before(start)
-                .filter(|&(k, _)| !(k == 1 && self.tok(start - 1) == "from"));
+            let bound = self.bound_before(start).filter(|&(k, _)| {
+                !(k == 1
+                    && matches!(
+                        self.tok(start - 1),
+                        "from" | "under" | "below" | "over" | "above" | "past" | "by"
+                    ))
+            });
             let (lo, hi) = match bound {
                 Some((k, Cmp::Below)) => {
                     start -= k;
@@ -1626,6 +1859,9 @@ impl<'a> Parser<'a> {
 
     /// A comparison word before a year or decade.
     fn bound_before(&self, start: usize) -> Option<(usize, Cmp)> {
+        if self.brk.get(start) == Some(&true) {
+            return None;
+        }
         #[rustfmt::skip]
         const TABLE: &[(&str, Cmp)] = &[
             ("before", Cmp::Below), ("pre", Cmp::Below), ("prior to", Cmp::Below),
@@ -1646,7 +1882,7 @@ impl<'a> Parser<'a> {
             ("out before", Cmp::Below), ("from before", Cmp::Below), ("dated before", Cmp::Below),
             ("anything before", Cmp::Below), ("something before", Cmp::Below),
             ("no newer than", Cmp::Max), ("not newer than", Cmp::Max), ("at most", Cmp::Max),
-            ("max", Cmp::Max), ("no more recent than", Cmp::Max), ("not later than", Cmp::Max),
+            ("no more recent than", Cmp::Max), ("not later than", Cmp::Max),
             ("nothing later than", Cmp::Max), ("nothing past", Cmp::Max), ("not past", Cmp::Max),
             ("til", Cmp::Max), ("till", Cmp::Max), ("ending", Cmp::Max), ("ending in", Cmp::Max),
             ("by", Cmp::Max), ("as late as", Cmp::Max), ("stopping at", Cmp::Max),
@@ -1655,7 +1891,7 @@ impl<'a> Parser<'a> {
             ("something after", Cmp::Above), ("more recent than", Cmp::Above),
             ("aftr", Cmp::Above), ("afer", Cmp::Above), ("following", Cmp::Above),
             ("not older than", Cmp::Min), ("no older than", Cmp::Min), ("at least", Cmp::Min),
-            ("min", Cmp::Min), ("sinse", Cmp::Min), ("sicne", Cmp::Min), ("beginning", Cmp::Min),
+            ("sinse", Cmp::Min), ("sicne", Cmp::Min), ("beginning", Cmp::Min),
             ("beginning in", Cmp::Min), ("starting in", Cmp::Min), ("starting with", Cmp::Min),
             ("as early as", Cmp::Min), ("made from", Cmp::Min), ("dating from", Cmp::Min),
             ("as of", Cmp::Min), ("nothing earlier than", Cmp::Min), ("came out after", Cmp::Above),
@@ -1766,7 +2002,11 @@ impl<'a> Parser<'a> {
                     None => (Some(y), Some(y)),
                 };
                 let (mut lo, mut hi) = (lo, hi);
-                if let Some(k) = self.at_any(end, YEAR_OR_LATER) {
+                if let Some(k) = self.at_any(end, YEAR_OR_LATER).or_else(|| {
+                    // "from 2010 on", but not "2010 on the shelf".
+                    self.at(end, "on")
+                        .filter(|_| !self.free(end + 1) || self.brk[end + 1])
+                }) {
                     end += k;
                     (lo, hi) = (Some(y), None);
                 } else if let Some(k) = self.at_any(end, YEAR_OR_EARLIER) {
@@ -2197,7 +2437,8 @@ impl<'a> Parser<'a> {
                 .iter()
                 .filter_map(|&(p, c)| {
                     let len = p.split(' ').count();
-                    (len <= start && self.at(start - len, p).is_some()).then_some((len, c))
+                    (len <= start && !self.brk[start] && self.at(start - len, p).is_some())
+                        .then_some((len, c))
                 })
                 .max_by_key(|&(len, _)| len);
             let after = AFTER
@@ -2293,6 +2534,19 @@ impl<'a> Parser<'a> {
                     self.out.runtime_max = Some(SHORT_MAX);
                 }
             } else if let Some(n) = self.at_any(i, LONG) {
+                // "isn't very long" is the wish for the opposite.
+                if (i.saturating_sub(2)..i).any(|k| {
+                    matches!(
+                        self.tok(k),
+                        "not" | "isnt" | "arent" | "nothing" | "no" | "never"
+                    )
+                }) {
+                    self.take(i, n);
+                    if !explicit {
+                        self.out.runtime_max = Some(NOT_LONG_MAX);
+                    }
+                    continue;
+                }
                 // Keep the noun for the kind phase.
                 let n = if matches!(self.tok(i + n - 1), "movie" | "film" | "movies" | "films") {
                     n - 1
@@ -2359,6 +2613,7 @@ impl<'a> Parser<'a> {
                     continue;
                 };
                 if !self.free(j)
+                    || self.brk[j]
                     || !(30..=300).contains(&v)
                     || NOT_MINUTES.contains(&self.tok(j + 1))
                 {
@@ -2386,7 +2641,29 @@ impl<'a> Parser<'a> {
             "goodbye", "kiss", "journey", "trip", "run", "game", "arm", "hair", "john", "beach",
         ];
         for i in 0..self.toks.len() {
+            // "isn't very long" is the opposite wish: leave it unread
+            // rather than read it backwards.
+            let denied = (i.saturating_sub(3)..i).any(|k| {
+                matches!(
+                    self.tok(k),
+                    "not"
+                        | "isnt"
+                        | "arent"
+                        | "nothing"
+                        | "no"
+                        | "without"
+                        | "too"
+                        | "less"
+                        | "never"
+                        | "dont"
+                        | "doesnt"
+                        | "wont"
+                        | "shouldnt"
+                        | "cant"
+                )
+            });
             if self.free(i)
+                && !denied
                 && matches!(self.tok(i), "long" | "longish" | "longer")
                 && !LONG_IDIOMS.contains(&self.tok(i + 1))
                 && !(i > 0
@@ -2442,67 +2719,16 @@ impl<'a> Parser<'a> {
             "ripping", "rent", "renting", "expand", "expanding", "grow", "growing", "fill",
             "filling", "round", "rounding",
         ];
-        const SUBJECT: &[&str] = &[
-            "we",
-            "i",
-            "weve",
-            "ive",
-            "that",
-            "which",
-            "what",
-            "whatever",
-            "stuff",
-            "things",
-            "ones",
-            "one",
-            "something",
-            "anything",
-            "already",
-            "currently",
-            "do",
-            "actually",
-            "still",
-            "the",
-            "of",
-            "from",
-            "out",
-            "only",
-            "just",
-            "titles",
-            "movies",
-            "films",
-            "shows",
-            "is",
-            "are",
-            "its",
-            "thats",
-            "to",
-            "our",
-            "my",
-            "in",
-            "on",
-            "new",
-            "for",
-            "into",
-            "worth",
-            "should",
-            "could",
-            "lets",
-            "wanna",
-            "want",
-            "need",
-            "gonna",
-            "can",
-            "might",
-            "must",
-            "it",
-            "them",
-            "some",
-            "any",
-            "yet",
-            "be",
-            "been",
-            "already",
+        // Words that may stand between a negation or an acquiring verb and
+        // the cue. Function words only: a noun here ("movies", "horror")
+        // belongs to another limit and ends the reach.
+        #[rustfmt::skip]
+        const LINK: &[&str] = &[
+            "we", "i", "weve", "ive", "that", "which", "what", "whatever", "already",
+            "currently", "do", "actually", "still", "the", "our", "my", "in", "on", "from", "out",
+            "of", "is", "are", "its", "thats", "it", "them", "yet", "be", "been", "to", "into",
+            "stuff", "things", "ones", "one", "something", "anything", "should", "could", "lets",
+            "wanna", "want", "need", "gonna", "can", "might", "must", "worth", "a", "yet",
         ];
         let mut i = 0;
         while i < self.toks.len() {
@@ -2516,17 +2742,26 @@ impl<'a> Parser<'a> {
             } else {
                 String::new()
             };
-            // The words leading up to the cue, back to the previous clause.
-            let from = (0..i)
-                .rev()
-                .take(6)
-                .take_while(|&k| self.free(k) || self.used[k])
-                .last()
-                .unwrap_or(i);
-            let before: Vec<&str> = (from..i)
-                .filter(|&k| self.free(k))
-                .map(|k| self.tok(k))
-                .collect();
+            // The run of function words, negations and acquiring verbs that
+            // leads straight up to the cue. A negation further back, past a
+            // content word, is about something else ("no horror, in our
+            // library").
+            let mut from = i;
+            while from > 0 && i - from < 7 && self.free(from - 1) && !self.brk[from] {
+                let w = self.tok(from - 1);
+                let new_to = w == "new" && matches!(self.tok(from), "to" | "for");
+                let for_it = w == "for" && matches!(self.tok(from), "the" | "our" | "my");
+                if !(LINK.contains(&w)
+                    || NEGATION.contains(&w)
+                    || ACQUIRE.contains(&w)
+                    || new_to
+                    || for_it)
+                {
+                    break;
+                }
+                from -= 1;
+            }
+            let before: Vec<&str> = (from..i).map(|k| self.tok(k)).collect();
             let negated = before.iter().any(|w| NEGATION.contains(w));
             let acquiring = before.iter().any(|w| ACQUIRE.contains(w));
             let verdict: Option<bool> = if LIBRARY.contains(&t.as_str()) {
@@ -2609,6 +2844,7 @@ impl<'a> Parser<'a> {
                 } else if question || other_object {
                     None
                 } else {
+                    // "comedies we have", "that we have", "what we've got".
                     let pointed = before.iter().any(|w| {
                         matches!(
                             *w,
@@ -2622,13 +2858,20 @@ impl<'a> Parser<'a> {
                                 | "something"
                                 | "anything"
                                 | "already"
-                                | "movies"
-                                | "films"
-                                | "shows"
-                                | "titles"
-                                | "things"
                         )
-                    });
+                    }) || (from > 0
+                        && self.free(from - 1)
+                        && !matches!(
+                            self.tok(from - 1),
+                            "if" | "when"
+                                | "because"
+                                | "since"
+                                | "tonight"
+                                | "today"
+                                | "and"
+                                | "so"
+                                | "but"
+                        ));
                     let closing = !self.free(i + 1)
                         || matches!(
                             next,
@@ -2657,16 +2900,8 @@ impl<'a> Parser<'a> {
                 None
             };
             if let Some(owned) = verdict {
-                // Take the cue with the words that belong to it.
-                let mut start = i;
-                while start > from
-                    && self.free(start - 1)
-                    && (SUBJECT.contains(&self.tok(start - 1))
-                        || NEGATION.contains(&self.tok(start - 1))
-                        || ACQUIRE.contains(&self.tok(start - 1)))
-                {
-                    start -= 1;
-                }
+                // Take the cue with the run that belongs to it.
+                let start = from;
                 let mut end = i + 1;
                 while matches!(
                     self.tok(end),
@@ -2860,15 +3095,21 @@ impl<'a> Parser<'a> {
         let mut neg: Option<Neg> = None;
         // Has the running negation excluded anything yet?
         let mut neg_applied = false;
+        // Did "or" / "nor" just extend it to one more target?
+        let mut neg_listed = false;
         let mut i = 0;
         while i < self.toks.len() {
+            // A consumed phrase ends a negation's reach, and so does a
+            // clause boundary once the negation has had its target.
             if !self.free(i) {
-                // A consumed phrase ends a negation's reach.
                 if self.used[i] {
                     neg = None;
                 }
                 i += 1;
                 continue;
+            }
+            if self.brk[i] && neg_applied {
+                neg = None;
             }
             if let Some(n) = self.at_any(i, FOREIGN) {
                 self.take(i, n);
@@ -2905,7 +3146,20 @@ impl<'a> Parser<'a> {
             let entry = self.entry_at(i);
             let Some((n, entry)) = entry else {
                 let t = self.tok(i).to_string();
-                if neg.is_some() && CARRY.contains(&t.as_str()) {
+                // Before its first target a negation reaches across small
+                // words ("nothing too scary"); after one, only across a
+                // list: "no horror or musicals", and the nouns that trail a
+                // genre ("no fantasy stuff").
+                let carries = if neg_applied {
+                    matches!(
+                        t.as_str(),
+                        "or" | "nor" | "stuff" | "things" | "movies" | "films" | "shows" | "flicks"
+                    )
+                } else {
+                    CARRY.contains(&t.as_str())
+                };
+                if neg.is_some() && carries {
+                    neg_listed = matches!(t.as_str(), "or" | "nor");
                     self.take(i, 1);
                 } else {
                     if neg == Some(Neg::Hard)
@@ -2958,16 +3212,25 @@ impl<'a> Parser<'a> {
                         i += n;
                         continue;
                     }
+                    // A negation ends with its target unless a list goes on:
+                    // "no westerns, sci-fi" asks for sci-fi.
+                    if neg.is_some() && neg_applied && !neg_listed {
+                        neg = None;
+                    }
                     self.apply(c, neg);
                     neg_applied = neg.is_some();
+                    neg_listed = false;
                     // "war movie", "family film": the noun still says what
                     // kind, so leave it for its own match.
+                    // Under a negation only a singular noun is: "not a horror
+                    // movie" still wants a movie, "no horror movies" just
+                    // wants no horror.
                     let n = if n > 1
-                        && neg.is_none()
-                        && matches!(
-                            self.tok(i + n - 1),
-                            "movie" | "movies" | "film" | "films" | "show" | "shows" | "series"
-                        ) {
+                        && match self.tok(i + n - 1) {
+                            "movie" | "film" | "show" | "series" => true,
+                            "movies" | "films" | "shows" => neg.is_none(),
+                            _ => false,
+                        } {
                         n - 1
                     } else {
                         n
@@ -3116,11 +3379,9 @@ impl<'a> Parser<'a> {
     fn entry_at(&self, i: usize) -> Option<(usize, &'static Entry)> {
         if let Some(candidates) = phrase_table().get(self.tok(i)) {
             for (toks, entry) in candidates {
-                if toks
-                    .iter()
-                    .enumerate()
-                    .all(|(k, w)| self.free(i + k) && self.tok(i + k) == *w)
-                {
+                if toks.iter().enumerate().all(|(k, w)| {
+                    self.free(i + k) && self.tok(i + k) == *w && !(k > 0 && self.brk[i + k])
+                }) {
                     return Some((toks.len(), entry));
                 }
             }
@@ -3249,6 +3510,20 @@ impl<'a> Parser<'a> {
                 .collect();
             words.join(" ")
         };
+        #[rustfmt::skip]
+        const LIMIT_WORDS: &[&str] = &[
+            "minutes", "minute", "mins", "hours", "hour", "hrs", "runtime", "own", "owned",
+            "library", "collection", "seen", "watched", "unwatched", "before", "after", "since",
+            "until", "between", "rated", "rating", "without", "except", "under", "over",
+            "least", "shorter", "longer", "older", "newer", "earlier", "later", "max", "minimum",
+            "maximum", "decade", "century",
+        ];
+        for &i in &kept {
+            let t = self.toks[i].as_str();
+            if !self.seen[i] && LIMIT_WORDS.contains(&t) && !o.unread.iter().any(|u| u == t) {
+                o.unread.push(t.to_string());
+            }
+        }
         o.soft = join(&|_| true);
         o.words = join(&|i| !self.mood[i]);
         // The leftover may itself name a title: "jurasic park we own".
