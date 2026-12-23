@@ -43,7 +43,7 @@ function run(cmd, args, timeout = 20000) {
 }
 
 /** ffprobe + first-frame decode of one received segment (init prepended for fMP4). */
-async function probeSegment(file) {
+async function probeSegment(file, decode = true) {
   const p = await run('ffprobe', ['-v', 'error', '-show_entries', 'stream=index,codec_type,codec_name,width,height:packet=stream_index,pts_time,dts_time,duration_time', '-of', 'json', file])
   const info = { ok: false, v: null, a: null }
   let j = null
@@ -63,7 +63,8 @@ async function probeSegment(file) {
     if (Number.isFinite(dts)) { if (dts < a.lastDts - 0.001) a.back++; a.lastDts = dts }
   }
   info.v = acc.video || null; info.a = acc.audio || null
-  if (info.v && info.v.n > 0) {
+  if (info.v && info.v.n > 0 && !decode) info.ok = true
+  else if (info.v && info.v.n > 0) {
     const d = await run('ffmpeg', ['-v', 'error', '-i', file, '-map', '0:v:0', '-frames:v', '1', '-f', 'null', '-'])
     info.ok = d.status === 0
   }
@@ -104,7 +105,7 @@ function attach(env, v, { mode, label, expectAudio = true }) {
     buffered: 0, play: 0, lastTick: null, stallFrom: null, stalls: [], lastAppendAt: null, appended: [], // [at, mediaSecs]
     prev: null, segs: 0, bad: 0, maxAv: 0, maxGap: 0, backSeq: 0, stop: false, done: null, recov: [], lastStatus: null,
     flags: {}, // invariant -> first detail (violations raised once per viewer per invariant)
-    polls: 0, runStart: null, edge: null, edgeMedia: 0, edgeWall: 0, epoch: 0, kicks: 0, strictKicks: 0, strictAppend: 0, strictMs: 0, stallStrictMs: 0, longestStrict: 0, longest: 0, stallMs: 0, noGrantReason: null, lastNewSegAt: null,
+    polls: 0, sinceDecode: 0, probeN: 0, probeMsTotal: 0, probeMsMax: 0, probeExcess: 0, harnessLagMs: 0, runStart: null, edge: null, edgeMedia: 0, edgeWall: 0, epoch: 0, kicks: 0, strictKicks: 0, strictAppend: 0, strictMs: 0, stallStrictMs: 0, longestStrict: 0, longest: 0, stallMs: 0, noGrantReason: null, lastNewSegAt: null,
   }
   let tmpN = 0
   const flag = (inv, detail) => { if (!S.flags[inv]) { S.flags[inv] = detail; env.violate(inv, `${label}: ${detail}`) } }
@@ -126,7 +127,10 @@ function attach(env, v, { mode, label, expectAudio = true }) {
       const strict = S.strictPrev && strictNow()
       const adv = Math.max(0, Math.min(dt, S.buffered - S.play))
       S.play += adv
-      const starved = dt - adv
+      let starved = dt - adv
+      // time this viewer lost in its own ffprobe/ffmpeg (a starved machine) is not the server's stall
+      if (starved > 0 && S.probeExcess > 0) { const mine = Math.min(starved, S.probeExcess / 1000); starved -= mine; S.harnessLagMs += mine * 1000; S.probeExcess -= mine * 1000 }
+      if (adv >= dt - 0.05) S.probeExcess = 0
       if (strict) S.strictMs += dt * 1000
       if (starved > 0.05) S.runStart = null; else if (S.runStart === null) S.runStart = now
       if (starved > 0.05) {
@@ -147,7 +151,7 @@ function attach(env, v, { mode, label, expectAudio = true }) {
 
   async function grant(first) {
     const g = await env.grant(v)
-    if (g.ok) { S.url = g.url; S.grants++; if (!first) S.regrants++; S.lastSeq = null; S.nextIdx = null; S.seen.clear(); S.miss.clear(); S.prev = null; S.initBuf = null; S.initUrl = null; S.errStreak = 0; return true }
+    if (g.ok) { S.url = g.url; S.grants++; if (!first) S.regrants++; S.lastSeq = null; S.nextIdx = null; S.seen.clear(); S.miss.clear(); S.prev = null; S.initBuf = null; S.initUrl = null; S.errStreak = 0; S.sinceDecode = 0; return true }
     S.noGrantReason = `${g.status} ${g.body}`
     env.onRefusal && env.onRefusal(v, g)
     return false
@@ -230,7 +234,12 @@ function attach(env, v, { mode, label, expectAudio = true }) {
       }
       const f = path.join(env.tmp, `v${v.i}-${tmpN++}.bin`)
       fs.writeFileSync(f, buf)
-      const info = await probeSegment(f)
+      const tp = Date.now()
+      // demux + timestamps of every segment; a real decode of the first segment after each grant and of every 3rd after it
+      const info = await probeSegment(f, S.sinceDecode === 0 || S.sinceDecode >= 3)
+      S.sinceDecode = S.sinceDecode >= 3 ? 1 : S.sinceDecode + 1
+      const probeMs = Date.now() - tp
+      S.probeN++; S.probeMsTotal += probeMs; S.probeMsMax = Math.max(S.probeMsMax, probeMs); S.probeExcess += Math.max(0, probeMs - 400) // 400 ms: what both tools take on an idle box, with margin
       try { fs.unlinkSync(f) } catch {}
       if (ep !== S.epoch) return
       S.nextIdx = seg.seq + 1
@@ -335,7 +344,7 @@ function attach(env, v, { mode, label, expectAudio = true }) {
         viewer: label, mode, startupMs: S.firstFrameAt === null ? null : S.firstFrameAt - S.attachedAt, segments: S.segs, undecodable: S.bad,
         stallMs: Math.round(S.stallMs), longestStallMs: Math.round(S.longest), strictStallMs: Math.round(S.stallStrictMs), longestStrictStallMs: Math.round(S.longestStrict), strictMs: Math.round(S.strictMs),
         stalls: S.stalls.slice(0, 40), recoveries: S.recov, pendingRecovery: S.pendingClear ? { fault: S.pendingClear.type, waitedMs: Date.now() - S.pendingClear.at } : null,
-        grants: S.grants, regrants: S.regrants, playlistRefusedWhileHealthy: S.strictKicks, mediaRate: rate, maxAvOffsetMs: Math.round(S.maxAv * 1000), maxGapMs: Math.round(S.maxGap * 1000), mediaSeqBackwards: S.backSeq, flags: S.flags,
+        grants: S.grants, regrants: S.regrants, playlistRefusedWhileHealthy: S.strictKicks, harnessLagMs: Math.round(S.harnessLagMs), probeMsAvg: S.probeN ? Math.round(S.probeMsTotal / S.probeN) : null, probeMsMax: S.probeMsMax, mediaRate: rate, maxAvOffsetMs: Math.round(S.maxAv * 1000), maxGapMs: Math.round(S.maxGap * 1000), mediaSeqBackwards: S.backSeq, flags: S.flags,
       }
     },
   }

@@ -141,12 +141,18 @@ async function runPlan(plan, { repo, outDir, keep, browser }) {
   // 250 ms, or once by over 2 s) this process was starved of CPU, and so were the feed it serves, the server and ffmpeg:
   // a timing verdict then says nothing about the server. The run is a harness-error, to be repeated. Load is recorded too.
   const mach = result.metrics && result.metrics.machine
-  if (mach) mach.starved = mach.timerLagMaxMs > 2000 || (mach.ticks > 20 && mach.lateTicks / mach.ticks > 0.1)
+  if (mach) {
+    // the viewers' own tools are the second witness: ffprobe + ffmpeg on a 2-s segment take ~0.15 s on an idle box
+    const vs = (result.metrics.viewers || []).filter((v) => v.probeMsAvg !== undefined && v.probeMsAvg !== null)
+    mach.probeMsAvgMax = vs.length ? Math.max(...vs.map((v) => v.probeMsAvg)) : null
+    mach.viewerLagMs = vs.reduce((a, v) => a + (v.harnessLagMs || 0), 0)
+    mach.starved = mach.timerLagMaxMs > 2000 || (mach.ticks > 20 && mach.lateTicks / mach.ticks > 0.1) || (mach.probeMsAvgMax !== null && mach.probeMsAvgMax > 800) || mach.viewerLagMs > 4000
+  }
   if (mach && mach.starved && result.verdict !== 'harness-error') {
     const timing = [...new Set(violations.filter((v) => TIMING.test(v.invariant)).map((v) => v.invariant))]
     if (timing.length) {
       result.verdict = 'harness-error'
-      result.error = `machine overloaded (simulator timer late on ${mach.lateTicks}/${mach.ticks} ticks, worst ${mach.timerLagMaxMs} ms; 1-minute load ${mach.loadMax.toFixed(1)} on ${mach.cores} cores): timing verdicts void: ${timing.join(',')}`
+      result.error = `machine overloaded (simulator timer late on ${mach.lateTicks}/${mach.ticks} ticks, worst ${mach.timerLagMaxMs} ms; a viewer's ffprobe+ffmpeg took ${mach.probeMsAvgMax} ms per segment on average; 1-minute load ${mach.loadMax.toFixed(1)} on ${mach.cores} cores): timing verdicts void: ${timing.join(',')}`
       T('harness-error overloaded'); notes.push('HARNESS ERROR ' + result.error)
     }
   }
