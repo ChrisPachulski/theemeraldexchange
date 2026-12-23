@@ -12,9 +12,23 @@ publish = false
 name = "media-core"
 path = "src/main.rs"
 
+# Scores skip-marker detection against a directory of episode files and an
+# optional reference export; needs no server and no database.
+[[bin]]
+name = "marker-eval"
+path = "src/bin/marker_eval.rs"
+
 [lib]
 name = "media_core"
 path = "src/lib.rs"
+
+[features]
+# OFF by default so `cargo test` stays hermetic (no ffmpeg required). When
+# enabled, `tests/marker_real_ffmpeg.rs` synthesizes a small season with a
+# REAL ffmpeg (lavfi sources, several codecs and bitrates) and runs the
+# skip-marker pass and the marker-eval binary over it:
+#   cargo test -p media-core --features requires-ffmpeg --test marker_real_ffmpeg
+requires-ffmpeg = []
 
 [dependencies]
 emerald-contracts = { path = "../emerald-contracts" }
