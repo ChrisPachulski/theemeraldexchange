@@ -197,6 +197,20 @@ fn is_live_media_kind(kind: &str) -> bool {
     )
 }
 
+/// Audio filter on every AAC re-encode: start the encoded track at output
+/// time 0, padding silence up to the source track's first packet.
+///
+/// A track that begins after the video (a commentary or dub that starts 3 s
+/// in) otherwise leaves the first HLS segments with video packets only.
+/// hls.js sizes its MediaSource from the first segment, builds a video-only
+/// SourceBuffer, and dies with a fatal `bufferAppendError` when audio turns
+/// up in a later segment. `first_pts=0` makes libswresample insert the missing
+/// lead-in (and trim anything before 0); with no `async` it does nothing after
+/// the first frame, so a track that already starts at 0 is untouched. After
+/// an input `-ss` ffmpeg rebases timestamps to 0, so a resume needs no other
+/// value. Stream copies cannot be padded and are not covered.
+pub const AUDIO_START_PAD_FILTER: &str = "aresample=first_pts=0";
+
 /// Everything [`ffmpeg_args_for`] needs to assemble one ffmpeg invocation.
 #[derive(Clone, Copy)]
 /// Bundled as a struct so the session manager's growing per-session knobs
@@ -748,6 +762,8 @@ pub fn ffmpeg_args_for(spec: &ArgSpec<'_>) -> Vec<String> {
                 push(&mut a, "2");
                 push(&mut a, "-b:a");
                 a.push(format!("{bitrate_kbps}k"));
+                push(&mut a, "-af");
+                push(&mut a, AUDIO_START_PAD_FILTER);
             }
         }
     } else {
@@ -774,6 +790,8 @@ pub fn ffmpeg_args_for(spec: &ArgSpec<'_>) -> Vec<String> {
                     push(&mut a, "2");
                     a.push(format!("-b:a:{i}"));
                     a.push(format!("{bitrate_kbps}k"));
+                    a.push(format!("-filter:a:{i}"));
+                    push(&mut a, AUDIO_START_PAD_FILTER);
                 }
             }
         }
@@ -1461,6 +1479,46 @@ mod tests {
         assert_eq!(args[ac + 1], "2", "downmix to stereo");
         let j = args.join(" ");
         assert!(j.contains("-c:a aac -ac 2 -b:a 192k"), "{j}");
+    }
+
+    #[test]
+    fn reencoded_audio_is_padded_back_to_the_start() {
+        // Rig case a-audio-starts-late-mkv: AC-3 whose first packet is at 3 s
+        // left segment 0 video-only, so hls.js built a video-only SourceBuffer
+        // and died on the first segment that had audio. Every AAC re-encode
+        // pads its lead-in; a stream copy cannot take a filter and gets none.
+        let plan = transcode(
+            VideoOp::Copy,
+            AudioOp::EncodeAac { bitrate_kbps: 192 },
+            SubtitleOp::None,
+        );
+        let j = ffmpeg_args(&plan, "/in.mkv", "/tmp/s", 0, HwEncoder::Cpu).join(" ");
+        assert!(
+            j.contains("-c:a aac -ac 2 -b:a 192k -af aresample=first_pts=0 "),
+            "{j}"
+        );
+
+        let copy = transcode(VideoOp::Copy, AudioOp::Copy, SubtitleOp::None);
+        let j = ffmpeg_args(&copy, "/in.mkv", "/tmp/s", 0, HwEncoder::Cpu).join(" ");
+        assert!(!j.contains("aresample"), "{j}");
+    }
+
+    #[test]
+    fn each_reencoded_in_band_track_is_padded_on_its_own_stream() {
+        // Native multi-track output: the filter is per OUTPUT audio stream, so
+        // a copied track beside a re-encoded one is left alone.
+        let mut plan = transcode(VideoOp::Copy, AudioOp::Copy, SubtitleOp::None);
+        if let TranscodePlan::Transcode { extra_audio, .. } = &mut plan {
+            extra_audio.push((1, AudioOp::EncodeAac { bitrate_kbps: 256 }));
+        }
+        let j = ffmpeg_args(&plan, "/in.mkv", "/tmp/s", 0, HwEncoder::Cpu).join(" ");
+        assert!(
+            j.contains(
+                "-c:a:0 copy -c:a:1 aac -ac:a:1 2 -b:a:1 256k -filter:a:1 aresample=first_pts=0 "
+            ),
+            "{j}"
+        );
+        assert!(!j.contains("-filter:a:0"), "{j}");
     }
 
     #[test]

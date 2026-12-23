@@ -459,6 +459,10 @@ pub(crate) fn audio_renditions_args(
                 a.push("2".into());
                 a.push("-b:a".into());
                 a.push(format!("{bitrate_kbps}k"));
+                // Same lead-in padding as the main pipeline, so a rendition
+                // that starts late still has audio in its first segment.
+                a.push("-af".into());
+                a.push(crate::args::AUDIO_START_PAD_FILTER.into());
             }
         }
         if ts_offset_secs > 0 {
@@ -930,7 +934,10 @@ mod tests {
             "{j}"
         );
         assert!(
-            j.contains("-map 0:a:2? -vn -sn -c:a aac -ac 2 -b:a 256k -output_ts_offset 30"),
+            j.contains(
+                "-map 0:a:2? -vn -sn -c:a aac -ac 2 -b:a 256k -af aresample=first_pts=0 \
+                 -output_ts_offset 30"
+            ),
             "{j}"
         );
         assert!(j.contains("/s/audio_0_%05d.ts /s/audio_0.m3u8"), "{j}");
