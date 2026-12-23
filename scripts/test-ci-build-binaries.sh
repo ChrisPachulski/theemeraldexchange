@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Tests how scripts/ci-build-binaries.sh plans a run, with a stand-in for
 # docker that writes fake binaries: it fans out only when the copies fit on the
-# disk, starts over when the cache has grown too large, and stages five files.
+# disk, starts over when the cache has grown too large, uses the builder image's
+# own Rust, and stages five files.
 set -euo pipefail
 
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -13,6 +14,8 @@ g() { git -c user.email=t@example.invalid -c user.name=t "$@"; }
 mkdir -p "$work/bin" "$work/repo/scripts"
 cat > "$work/bin/docker" <<'STUB'
 #!/usr/bin/env bash
+# A build that would obey rust-toolchain.toml is refused.
+case "$*" in *'export RUSTUP_TOOLCHAIN="${RUST_VERSION:?'*) ;; *) echo "not the image's own Rust: $*"; exit 1 ;; esac
 case "$*" in *"cargo fetch"*) exit 0 ;; esac
 for a in "$@"; do case "$a" in *:/cache) c="${a%:/cache}" ;; esac; done
 mkdir -p "$c/target/release"
