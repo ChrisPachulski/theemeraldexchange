@@ -227,6 +227,41 @@ fn sound_that_changes_codec_or_pid_gets_a_new_ffmpeg() {
     assert!(play(&mut playing(Some(0x101)), &ac3, 1000).1.is_none());
 }
 
+/// Until FFmpeg's log has said what it plays, or if it never does, every feed
+/// passes as it came and the running ffmpeg is kept.
+#[test]
+fn no_feed_is_touched_when_what_ffmpeg_plays_is_unknown() {
+    for bytes in [
+        dropping(0, 40_000, |ms| !(9000..17_400).contains(&ms)),
+        dropping(0, 30_000, |ms| ms >= 20_000),
+        feed(0, 30_000, |ms| (ms >= 20_000).then_some(AAC)),
+        feed(0, 30_000, |ms| {
+            Some(if ms < 9000 { AAC } else { (0x81, 0x101) })
+        }),
+        feed(0, 30_000, |ms| {
+            Some(if ms < 9000 { AAC } else { (0x0F, 0x12C) })
+        }),
+    ] {
+        let (out, cut) = play(&mut Scan::default(), &bytes, 1000);
+        assert!(out == bytes && cut.is_none());
+    }
+}
+
+#[test]
+fn a_damaged_programme_table_is_passed_on_and_not_believed() {
+    for len in 0..=255 {
+        let mut bytes = feed(0, 4000, |_| Some(AAC));
+        // The table's own length, in the second packet.
+        let at = PACKET * 2
+            - (tables(&[AAC])[PACKET..].iter().rev())
+                .position(|b| *b == 0xFF)
+                .unwrap();
+        bytes[at + 3] = len;
+        let (out, _) = play(&mut playing(Some(AAC.1)), &bytes, 1000);
+        assert!(out == bytes, "{len}");
+    }
+}
+
 #[test]
 fn chunked_framing_comes_off_whatever_the_pieces() {
     let body = b"4\r\nWiki\r\nb;x=y\r\npedia in\r\nc\r\n0\r\n\r\n";

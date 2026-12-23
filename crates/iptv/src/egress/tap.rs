@@ -516,7 +516,9 @@ impl Scan {
         for t in self.audio.iter_mut().filter(|t| t.table == table) {
             t.now = None;
         }
-        let mut at = 12 + (u16::from_be_bytes([s[10] & 15, s[11]]) as usize);
+        // Its own length can say it ends before this.
+        let Some(about) = s.get(10..12) else { return };
+        let mut at = 12 + (u16::from_be_bytes([about[0] & 15, about[1]]) as usize);
         while let Some(e) = s.get(at..at + 5) {
             let pid = u16::from_be_bytes([e[1] & 31, e[2]]);
             let len = u16::from_be_bytes([e[3] & 15, e[4]]) as usize;
@@ -615,6 +617,39 @@ fn is_key(p: &[u8], h264: bool) -> bool {
             .skip(6)
             .any(|w| w[..3] == [0, 0, 1] && matches!(w[3] & 0x1F, 5 | 7))
     })
+}
+
+/// Fuzz entry: a provider's answer and body, in pieces, against each thing
+/// ffmpeg can be playing.
+#[doc(hidden)]
+pub fn fuzz(data: &[u8]) {
+    let (lead, body) = data.split_at(data.len().min(1));
+    let piece = lead.first().map_or(1, |b| *b as usize * 7 + 1);
+    if let Some(mut frame) = Unframe::of(body) {
+        let mut out = Vec::new();
+        for c in body.chunks(piece) {
+            frame.push(c, &mut out);
+        }
+        assert!(out.len() <= body.len());
+    }
+    for plays in [None, Some(None), Some(Some(0x101))] {
+        let mut scan = Scan {
+            plays,
+            ..Default::default()
+        };
+        let mut out = Vec::new();
+        let mut cut = false;
+        for c in body.chunks(piece) {
+            if let Some(rest) = scan.push(c, &mut out) {
+                cut = true;
+                assert!(rest.len() <= body.len() * 2 + PACKET);
+                break;
+            }
+        }
+        out.extend_from_slice(&scan.carry);
+        assert!(plays.is_some() || (!cut && out == body), "changed the feed");
+        assert!(out.len() <= body.len());
+    }
 }
 
 #[cfg(test)]

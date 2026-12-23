@@ -786,6 +786,11 @@ pub(crate) async fn release_session(
 
 // ---- grants ------------------------------------------------------------------------
 
+/// `&v=`: the place in the tracker a playlist URL polls for.
+fn viewer_query(session_id: &str) -> String {
+    format!("&v={}", encode_uri_component(session_id))
+}
+
 pub(crate) async fn live_grant(
     State(s): State<AppState>,
     claims: Claims,
@@ -839,10 +844,7 @@ pub(crate) async fn live_grant(
     let (url, delivery) = if remux {
         let t = playlist::sign(secret, StreamKind::Remux, &id, &sub, ttl, None);
         // Which of the member's players this is, so each keeps its own place.
-        let viewer = session_id
-            .as_deref()
-            .map(|sid| format!("&v={}", encode_uri_component(sid)))
-            .unwrap_or_default();
+        let viewer = session_id.as_deref().map(viewer_query).unwrap_or_default();
         (
             format!("/api/iptv/stream/live/{id}/remux/index.m3u8?t={t}{viewer}"),
             "hls",
@@ -1788,6 +1790,14 @@ pub fn fuzz_decoders(data: &[u8]) {
         enc.bytes()
             .all(|b| b.is_ascii_alphanumeric() || b"-_.!~*'()%".contains(&b))
     );
+    // A viewer's place survives its URL, and adds no parameter of its own.
+    let uri = format!("/x?t=1{}", viewer_query(&text));
+    // Longer than a request line may be.
+    if let Ok(uri) = uri.parse::<axum::http::Uri>() {
+        let Query(q) = Query::<Vec<(String, String)>>::try_from_uri(&uri).unwrap();
+        assert_eq!(q.len(), 2);
+        assert_eq!(param(&q, "v"), Some(&*text));
+    }
     let _ = is_digits(&text);
     let _ = mime(&text, data.len().is_multiple_of(2));
     let mut headers = HeaderMap::new();

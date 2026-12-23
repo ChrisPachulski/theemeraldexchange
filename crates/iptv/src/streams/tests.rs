@@ -2497,6 +2497,44 @@ async fn two_devices_of_one_member_share_a_channel_and_close_apart() {
 }
 
 #[tokio::test]
+async fn a_playlist_urls_viewer_opens_nobody_elses_place() {
+    let (t, fake) = remux_setup(&format!("{SEGS}{LIVE}")).await;
+    t.seed("theirs", "plex:43", Kind::Remux, "10", None, None);
+    t.seed("raw", "plex:42", Kind::Live, "10", None, None);
+    t.seed("elsewhere", "plex:42", Kind::Remux, "20", None, None);
+    t.seed("mine", "plex:42", Kind::Remux, "10", None, None);
+    let uri = manifest_uri("10", "plex:42");
+    let long = "a".repeat(5000);
+    for v in [
+        "theirs",
+        "raw",
+        "elsewhere",
+        "",
+        "%00",
+        "mine%00",
+        "%2e%2e%2fmine",
+        "mine&v=x%0d%0a",
+        &long,
+    ] {
+        let r = t.get(&format!("{uri}&v={v}")).await;
+        // The first `v` counts, whatever follows it.
+        let want = if v.starts_with("mine&") {
+            StatusCode::OK
+        } else {
+            StatusCode::GONE
+        };
+        assert_eq!(r.status, want, "{v:.40}");
+        assert!(!r.text().contains("theirs"));
+    }
+    // Nor does the place stand in for the token.
+    let r = t
+        .get("/api/iptv/stream/live/10/remux/index.m3u8?v=mine")
+        .await;
+    assert_eq!(r.status, StatusCode::UNAUTHORIZED);
+    assert_eq!(fake.pids().len(), 1);
+}
+
+#[tokio::test]
 async fn a_second_device_does_not_break_the_firsts_wait_for_its_picture() {
     let (t, fake) = remux_setup(&format!("sleep 1\n{SEGS}{LIVE}")).await;
     let second = async {
