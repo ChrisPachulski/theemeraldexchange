@@ -312,6 +312,16 @@ struct FakeRecorder {
     stopped: Arc<Mutex<Vec<String>>>,
     run: Arc<Mutex<HashSet<String>>>,
     throw_on_start: bool,
+    /// The file `start` reports instead of `/rec/<id>.ts`.
+    file: Option<String>,
+}
+
+/// A file with a few bytes in it, and its path.
+fn media_file() -> (tempfile::TempDir, String) {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("a.ts");
+    std::fs::write(&file, "media").unwrap();
+    (dir, file.to_string_lossy().into_owned())
 }
 
 impl FakeRecorder {
@@ -330,7 +340,11 @@ impl Recorder for FakeRecorder {
         }
         self.started.lock().unwrap().push(rec.id.clone());
         self.run.lock().unwrap().insert(rec.id.clone());
-        Ok(Some(format!("/rec/{}.ts", rec.id)))
+        Ok(Some(
+            self.file
+                .clone()
+                .unwrap_or_else(|| format!("/rec/{}.ts", rec.id)),
+        ))
     }
     fn stop(&self, id: &str) -> impl Future<Output = ()> + Send {
         self.stopped.lock().unwrap().push(id.into());
@@ -366,7 +380,8 @@ async fn tick_starts_due_stops_finished_marks_missed() {
         "2026-06-17T11:30:00.000Z",
     )
     .await;
-    mark_status(&pool, &b.id, "recording", None, None, t(NOW))
+    let (_f, file) = media_file();
+    mark_status(&pool, &b.id, "recording", Some(&file), None, t(NOW))
         .await
         .unwrap();
     let c = sched(
@@ -408,13 +423,39 @@ async fn tick_resumes_an_orphan_then_completes_it_when_the_window_closes() {
         .await
         .unwrap();
     // A fresh recorder (running() empty) is what a restart leaves.
-    let rec = FakeRecorder::default();
+    let (_f, file) = media_file();
+    let rec = FakeRecorder {
+        file: Some(file),
+        ..Default::default()
+    };
     tick(&pool, &rec, t(NOW)).await.unwrap();
     assert_eq!(rec.started(), vec![a.id.clone()]);
     assert_eq!(status(&pool, &a.id).await.status, "recording");
     tick(&pool, &rec, t(AFTER_WINDOW)).await.unwrap();
     assert_eq!(rec.stopped(), vec![a.id.clone()]);
     assert_eq!(status(&pool, &a.id).await.status, "completed");
+}
+
+#[tokio::test]
+async fn tick_fails_an_orphan_whose_window_closed_over_no_file() {
+    // Missing, empty, and never given a path at all.
+    let dir = tempfile::tempdir().unwrap();
+    let empty = dir.path().join("empty.ts");
+    std::fs::write(&empty, "").unwrap();
+    let gone = dir.path().join("gone.ts");
+    for path in [gone.to_str(), empty.to_str(), None] {
+        let (pool, _d) = pool().await;
+        let a = sched(&pool, 1, S11, S13).await;
+        mark_status(&pool, &a.id, "recording", path, None, t(NOW))
+            .await
+            .unwrap();
+        tick(&pool, &FakeRecorder::default(), t(AFTER_WINDOW))
+            .await
+            .unwrap();
+        let got = status(&pool, &a.id).await;
+        assert_eq!(got.status, "failed", "{path:?}");
+        assert_eq!(got.error.as_deref(), Some(NO_MEDIA), "{path:?}");
+    }
 }
 
 #[tokio::test]
@@ -480,7 +521,8 @@ struct Stub {
 }
 
 impl Stub {
-    /// `run` is sourced with `$out` set to the output file (the last arg).
+    /// `run` is sourced with `$out` set to the output file (the last arg),
+    /// which already holds a few bytes, as after ffmpeg's first write.
     fn new(run: &str) -> Stub {
         let dir = tempfile::tempdir().unwrap();
         let ctl = dir.path().join("ctl");
@@ -492,7 +534,8 @@ impl Stub {
             format!(
                 "#!/bin/sh\n[ \"$1\" = --probe ] && exit 0\nc='{}'\n\
                  for a in \"$@\"; do printf '%s\\n' \"$a\"; done > \"$c/argv\"\n\
-                 echo $$ > \"$c/pid\"\neval \"out=\\${{$#}}\"\n. \"$c/run\"\n",
+                 echo $$ > \"$c/pid\"\neval \"out=\\${{$#}}\"\n\
+                 echo media > \"$out\"\n. \"$c/run\"\n",
                 ctl.display()
             ),
         )
@@ -554,6 +597,16 @@ struct Rig {
 /// A recorder on the stub at a fixed clock (`AppState` supplies the tracker,
 /// remux and egress proxy, as in prod).
 async fn rig(run: &str, now: &'static str, extra: &[(&str, &str)]) -> Rig {
+    rig_first_bytes(run, now, extra, Duration::from_secs(60)).await
+}
+
+/// `rig` with the no-first-byte deadline given.
+async fn rig_first_bytes(
+    run: &str,
+    now: &'static str,
+    extra: &[(&str, &str)],
+    first_bytes: Duration,
+) -> Rig {
     let stub = Stub::new(run);
     let (pool, db_dir) = pool().await;
     let (bin, dir) = (stub.bin(), stub.rec_dir());
@@ -575,6 +628,7 @@ async fn rig(run: &str, now: &'static str, extra: &[(&str, &str)]) -> Rig {
         state.streams.live.remux.clone(),
         Box::new(move || t(now)),
         Duration::from_secs(1),
+        first_bytes,
     );
     Rig {
         pool,
@@ -682,6 +736,58 @@ async fn a_sigterm_after_the_window_completes() {
         assert_eq!(got.status, "completed", "{run}");
         assert!(!r.rec.running().contains(&row.id));
     }
+}
+
+/// A stub that has written nothing: no file at all.
+const NO_FILE: &str = "rm -f \"$out\"\n";
+/// A stub that has written nothing: a file of zero bytes.
+const EMPTY_FILE: &str = ": > \"$out\"\n";
+
+/// Simulator seed 24: ffmpeg hung before its first write for the whole
+/// window, then died of our SIGTERM at stop_utc.
+#[tokio::test]
+async fn a_recorder_that_wrote_nothing_fails_instead_of_completing() {
+    for run in [
+        format!("{NO_FILE}{UNTIL_TERM}"),
+        format!("{EMPTY_FILE}{UNTIL_TERM}"),
+        format!("{EMPTY_FILE}{TRAP_255}"),
+        // A clean exit over nothing is no recording either.
+        format!("{NO_FILE}touch \"$c/ready\"\nexit 0\n"),
+    ] {
+        let r = rig(&run, AFTER_WINDOW, &[]).await;
+        let row = r.started().await;
+        r.ready().await;
+        tick(&r.pool, &r.rec, t(AFTER_WINDOW)).await.unwrap();
+        let got = r.exited(&row.id).await;
+        assert_eq!(got.status, "failed", "{run}");
+        assert_eq!(got.error.as_deref(), Some(NO_MEDIA), "{run}");
+        assert!(!r.slot_held(&row.id));
+    }
+}
+
+#[tokio::test]
+async fn a_recorder_silent_past_the_deadline_is_stopped_and_redialed_in_the_window() {
+    // Hangs before its first write, as long as `$c/hang` exists.
+    let run =
+        format!("[ -e \"$c/hang\" ] && rm -f \"$out\"\necho x >> \"$c/spawns\"\n{UNTIL_TERM}");
+    let r = rig_first_bytes(&run, NOW, &[], Duration::from_millis(300)).await;
+    let ctl = r.stub.dir.path().join("ctl");
+    std::fs::write(ctl.join("hang"), "").unwrap();
+    let row = r.started().await;
+    // Stopped, slot freed, the row left for the next tick: the window is open.
+    let got = r.exited(&row.id).await;
+    assert_eq!((got.status.as_str(), got.error), ("recording", None));
+    assert!(!r.slot_held(&row.id));
+    // The provider answers again: the redial writes and is left alone.
+    std::fs::remove_file(ctl.join("hang")).unwrap();
+    tick(&r.pool, &r.rec, t(NOW)).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(900)).await;
+    assert!(r.rec.running().contains(&row.id));
+    assert_eq!(
+        std::fs::read_to_string(ctl.join("spawns")).unwrap(),
+        "x\nx\n"
+    );
+    r.rec.stop(&row.id).await;
 }
 
 #[tokio::test]

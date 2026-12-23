@@ -51,6 +51,23 @@ const KILL_GRACE: Duration = Duration::from_secs(5);
 /// signal); measured on ffmpeg 7/8.
 const FFMPEG_SIGNALLED_EXIT: i32 = 255;
 
+/// A recorder whose file is still missing or empty this long after its spawn
+/// is stuck before its first write (connect and probe take a few seconds): it
+/// is stopped and the next tick dials again while the window is open.
+const FIRST_BYTES: Duration = Duration::from_secs(30);
+/// The error of a recording that ended with no file or an empty one.
+const NO_MEDIA: &str = "ffmpeg recorded no media (file missing or empty)";
+
+/// Whether a recording's file exists and holds bytes. ffmpeg writes nothing
+/// (not even the mpegts tables) before its first copied packet, so a non-empty
+/// file is one with media in it; a resumed recording overwrites the earlier
+/// partial, so the file never holds anything but this recorder's output.
+async fn has_media(path: impl AsRef<std::path::Path>) -> bool {
+    tokio::fs::metadata(path)
+        .await
+        .is_ok_and(|m| m.is_file() && m.len() > 0)
+}
+
 #[derive(Clone, Debug, Serialize, sqlx::FromRow)]
 pub struct Recording {
     pub id: String,
@@ -263,8 +280,10 @@ pub trait Recorder: Send + Sync {
 /// One scheduler pass. Stopping awaits the recorder, so `completed` is never
 /// written while ffmpeg still holds the file; the recorder's exit handler
 /// writes the real outcome and the write here only backstops a row still
-/// `recording`. A resumed recording re-captures the rest of its window into
-/// a fresh file (the pre-restart partial is not stitched in).
+/// `recording` (an orphan whose window closed while the service was down):
+/// `completed` over the file it left, `failed` when there is none. A resumed
+/// recording re-captures the rest of its window into a fresh file (the
+/// pre-restart partial is not stitched in).
 pub async fn tick<R: Recorder>(
     pool: &SqlitePool,
     recorder: &R,
@@ -304,11 +323,17 @@ pub async fn tick<R: Recorder>(
     }
     for r in plan.to_stop {
         recorder.stop(&r.id).await;
-        if get_recording(pool, &r.id)
-            .await?
-            .is_some_and(|row| row.status == "recording")
-        {
-            mark_status(pool, &r.id, "completed", None, None, now).await?;
+        let Some(row) = get_recording(pool, &r.id).await? else {
+            continue;
+        };
+        if row.status != "recording" {
+            continue;
+        }
+        match &row.file_path {
+            Some(path) if has_media(path).await => {
+                mark_status(pool, &r.id, "completed", None, None, now).await?
+            }
+            _ => mark_status(pool, &r.id, "failed", None, Some(NO_MEDIA), now).await?,
         }
     }
     for r in plan.to_miss {
@@ -401,6 +426,7 @@ struct Shared {
     remux: Remux,
     now: Clock,
     kill_grace: Duration,
+    first_bytes: Duration,
     children: Mutex<HashMap<String, Child>>,
 }
 
@@ -410,7 +436,15 @@ pub struct FfmpegRecorder(Arc<Shared>);
 
 impl FfmpegRecorder {
     pub fn new(pool: SqlitePool, config: &Config, tracker: Arc<Tracker>, remux: Remux) -> Self {
-        Self::with_clock(pool, config, tracker, remux, Box::new(Utc::now), KILL_GRACE)
+        Self::with_clock(
+            pool,
+            config,
+            tracker,
+            remux,
+            Box::new(Utc::now),
+            KILL_GRACE,
+            FIRST_BYTES,
+        )
     }
 
     pub(crate) fn with_clock(
@@ -420,6 +454,7 @@ impl FfmpegRecorder {
         remux: Remux,
         now: Clock,
         kill_grace: Duration,
+        first_bytes: Duration,
     ) -> Self {
         FfmpegRecorder(Arc::new(Shared {
             pool,
@@ -431,6 +466,7 @@ impl FfmpegRecorder {
             remux,
             now,
             kill_grace,
+            first_bytes,
             children: Mutex::default(),
         }))
     }
@@ -486,30 +522,29 @@ impl FfmpegRecorder {
                 }
             });
         }
-        let pid = child.id();
-        let mut termed = false;
+        let file = self.file_path_for(&id);
+        // Resolves only for a recorder that has written nothing by the deadline.
+        let silent = async {
+            tokio::time::sleep(sh.first_bytes).await;
+            if has_media(&file).await {
+                std::future::pending::<()>().await;
+            }
+        };
+        let (mut termed, mut stalled) = (false, false);
         let status = tokio::select! {
             s = child.wait() => s,
             _ = ctl.term.cancelled() => {
                 termed = true;
-                #[cfg(unix)]
-                if let Some(pid) = pid {
-                    // SAFETY: kill(2) on our own child, not yet reaped (wait()
-                    // has not returned); no pointers involved.
-                    unsafe {
-                        libc::kill(pid as i32, libc::SIGTERM);
-                    }
-                }
-                #[cfg(not(unix))]
-                let _ = (pid, child.start_kill());
-                match tokio::time::timeout(sh.kill_grace, child.wait()).await {
-                    Ok(s) => s,
-                    // Still running past the grace: SIGKILL.
-                    Err(_) => {
-                        let _ = child.start_kill();
-                        child.wait().await
-                    }
-                }
+                terminate(&mut child, sh.kill_grace).await
+            }
+            _ = silent => {
+                tracing::warn!(
+                    recording_id = id,
+                    waited_secs = sh.first_bytes.as_secs(),
+                    "dvr ffmpeg wrote nothing; stopping it for the next tick to dial again"
+                );
+                (termed, stalled) = (true, true);
+                terminate(&mut child, sh.kill_grace).await
             }
         };
         let (code, signal) = match &status {
@@ -518,7 +553,7 @@ impl FfmpegRecorder {
         };
         // Free the slot as soon as ffmpeg let go of the provider socket.
         sh.tracker.release(&record_session_id(&id));
-        if let Err(e) = self.finalize(&id, code, signal, termed).await {
+        if let Err(e) = self.finalize(&id, code, signal, termed, stalled).await {
             tracing::warn!(recording_id = id, error = %e, "dvr finalize failed");
         }
         // Only now: until the outcome is written, running() keeps tick from
@@ -533,6 +568,7 @@ impl FfmpegRecorder {
         code: Option<i32>,
         signal: Option<i32>,
         termed: bool,
+        stalled: bool,
     ) -> sqlx::Result<()> {
         let sh = &self.0;
         let Some(row) = get_recording(&sh.pool, id).await? else {
@@ -555,11 +591,19 @@ impl FfmpegRecorder {
             || (termed && signal.is_none() && code == Some(FFMPEG_SIGNALLED_EXIT));
         // A SIGTERM inside the window is an interruption (shutdown, deploy),
         // not a finished recording: leave the row for the next tick to resume.
-        if sigtermed && ms(&row.stop_utc) > now_ms(now) {
+        // The same for a recorder stopped because it never wrote, however it
+        // died.
+        if (sigtermed || stalled) && ms(&row.stop_utc) > now_ms(now) {
             return Ok(());
         }
         if sigtermed || code == Some(0) {
-            mark_status(&sh.pool, id, "completed", None, None, now).await
+            // Ending on time is not enough: `completed` is a file to play.
+            if has_media(self.file_path_for(id)).await {
+                mark_status(&sh.pool, id, "completed", None, None, now).await
+            } else {
+                tracing::warn!(recording_id = id, "dvr recording ended with no media");
+                mark_status(&sh.pool, id, "failed", None, Some(NO_MEDIA), now).await
+            }
         } else {
             let code = code.map_or_else(|| "null".into(), |c| c.to_string());
             let signal = signal.map(signal_name).unwrap_or_default();
@@ -667,6 +711,32 @@ impl Recorder for FfmpegRecorder {
     fn heartbeat(&self) {
         for id in self.0.children.lock().unwrap().keys() {
             self.0.tracker.heartbeat(&record_session_id(id));
+        }
+    }
+}
+
+/// SIGTERM (ffmpeg finishes the file), SIGKILL if it is still running after
+/// `grace`; the exit status either way.
+async fn terminate(
+    child: &mut tokio::process::Child,
+    grace: Duration,
+) -> std::io::Result<std::process::ExitStatus> {
+    #[cfg(unix)]
+    if let Some(pid) = child.id() {
+        // SAFETY: kill(2) on our own child, not yet reaped (id() is None once
+        // wait() returned); no pointers involved.
+        unsafe {
+            libc::kill(pid as i32, libc::SIGTERM);
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = child.start_kill();
+    match tokio::time::timeout(grace, child.wait()).await {
+        Ok(s) => s,
+        // Still running past the grace: SIGKILL.
+        Err(_) => {
+            let _ = child.start_kill();
+            child.wait().await
         }
     }
 }
