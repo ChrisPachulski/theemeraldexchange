@@ -11,6 +11,8 @@ const NAS_HOST: &str = "theemeraldexchange.local";
 #[derive(Clone)]
 pub struct Config {
     pub auth: auth::config::Config,
+    /// GATEWAY_HOST: the address to listen on. Every interface unless set.
+    pub host: std::net::IpAddr,
     pub port: u16,
     pub sonarr_url: String,
     /// None: Sonarr is not configured (typed 503 sonarr_not_configured).
@@ -178,7 +180,15 @@ impl Config {
         let port = u16::try_from(port)
             .map_err(|_| format!("Invalid env var PORT: expected a TCP port, got {port}"))?;
 
+        let host = match opt("GATEWAY_HOST") {
+            None => std::net::Ipv4Addr::UNSPECIFIED.into(),
+            Some(v) => v
+                .parse()
+                .map_err(|_| format!("Invalid env var GATEWAY_HOST: expected an IP, got {v:?}"))?,
+        };
+
         Ok(Config {
+            host,
             port,
             sonarr_url: opt("SONARR_URL").unwrap_or_else(|| format!("http://{NAS_HOST}:8989/tv")),
             sonarr_api_key,

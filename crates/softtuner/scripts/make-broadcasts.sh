@@ -39,6 +39,11 @@
 # 1920 frames is the shortest run near a minute that is also a whole number of
 # AC-3 frames (2002), so picture and sound both loop without a gap or overlap).
 # FRAMES=1800 gives 60.06 s with a sound seam a few milliseconds off.
+#
+# SUBCHANNELS=1 also writes two small subchannels, 704x480 interlaced with
+# 64 kb/s stereo sound packed a third of a second to the packet, as stations
+# with many subchannels send it:
+#   ch5.2-480i-lowaudio.ts  ch7.2-480i-lowaudio.ts
 set -euo pipefail
 
 OUT=${1:?usage: make-broadcasts.sh <outdir>}
@@ -49,6 +54,9 @@ TMP=$(mktemp -d "$OUT/.work.XXXXXX")
 trap 'rm -rf "$TMP"' EXIT
 
 FF=(ffmpeg -hide_banner -loglevel warning -nostdin -y -threads "$THREADS")
+# Newer ffmpegs dropped -top; setfield in the filter chain says the same.
+TOP=""
+if "${FF[@]}" -h full 2>/dev/null | grep -q '^ *-top '; then TOP="-top 1"; fi
 FONT=$(fc-match -f '%{file}' monospace 2>/dev/null || true)
 FONTARG=""
 if [ -n "$FONT" ] && [ -f "$FONT" ]; then FONTARG="fontfile=$FONT:"; fi
@@ -79,7 +87,7 @@ video() {
     chain="$chain,tinterlace=mode=interleave_top,setfield=tff"
     chain="$chain,$text:x=40:y=40:text='MADE-UP TEST $label  frame %{eif\\:n\\:d\\:5}  %{pts\\:hms}'"
     "${FF[@]}" -f lavfi -i "$chain" -frames:v "$FRAMES" -pix_fmt yuv420p \
-      -c:v mpeg2video -flags +ilme+ildct -top 1 -bf 2 "$@" -f mpeg2video "$TMP/$name.m2v"
+      -c:v mpeg2video -flags +ilme+ildct $TOP -bf 2 "$@" -f mpeg2video "$TMP/$name.m2v"
   else
     chain="$chain,$text:x=40:y=40:text='MADE-UP TEST $label  frame %{eif\\:n\\:d\\:5}  %{pts\\:hms}'"
     "${FF[@]}" -f lavfi -i "$chain" -frames:v $(( FRAMES * 2 )) -pix_fmt yuv420p \
@@ -175,6 +183,9 @@ tones() {
   fi
 }
 
+# More options for mux (words, no spaces inside one).
+MUXARGS=""
+
 # mux <name> <out.ts> <fps> <frames> <layout> <base Hz> <audio kb/s> <mux b/s> <service name> [video encoder args...]
 # Without encoder args the MPEG-2 pictures are copied; with them they are re-encoded.
 mux() {
@@ -189,7 +200,7 @@ mux() {
     -f ac3 -i "$TMP/$name.ac3" -map 0:v -map 1:a \
     "${vcodec[@]}" -frames:v "$frames" -c:a copy \
     -metadata service_name="$service" -metadata service_provider="softtuner made-up test" \
-    -f mpegts -muxrate "$rate" -pcr_period 30 -pat_period 0.1 -sdt_period 1 "$OUT/$out"
+    $MUXARGS -f mpegts -muxrate "$rate" -pcr_period 30 -pat_period 0.1 -sdt_period 1 "$OUT/$out"
   echo "wrote $OUT/$out"
 }
 
@@ -221,5 +232,19 @@ captions ch11.1 "CH 11.1" 1
 mux ch11.1 ch11.1-1080i-h264.ts 30000/1001 "$FRAMES" 5.1 420 384 10000000 "TEST 11.1" \
   -c:v libx264 -preset veryfast -flags +ilme+ildct -x264-params "tff=1:weightp=0:nal-hrd=cbr:keyint=30:min-keyint=30" \
   -a53cc 1 -bf 2 -b:v 7500k -minrate 7500k -maxrate 7500k -bufsize 7500k -pix_fmt yuv420p
+
+# (e, f) Small subchannels: little sound data, so 11 AC-3 frames (0.35 s)
+# travel in one packet.
+if [ "${SUBCHANNELS:-0}" = 1 ]; then
+  MUXARGS="-pes_payload_size 2930"
+  tone=460
+  for ch in 5.2 7.2; do
+    video "ch$ch" "$ch 480i low" 704x480 interlaced 0.0114 \
+      -g 15 -b:v 2000k -minrate 2000k -maxrate 2000k -bufsize 1835008 -aspect 4:3
+    captions "ch$ch" "CH $ch" 1
+    mux "ch$ch" "ch$ch-480i-lowaudio.ts" 30000/1001 "$FRAMES" stereo "$tone" 64 2800000 "TEST $ch"
+    tone=$(( tone + 40 ))
+  done
+fi
 
 ls -l "$OUT"/*.ts
