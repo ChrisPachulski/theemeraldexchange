@@ -104,6 +104,8 @@ export class Stack {
     this.streamSecret = randomBytes(32).toString('hex')
     this.log = path.join(dir, 'truth.jsonl')
     this.tee = null
+    this.cached = new Map()
+    this.webs = []
   }
 
   async start() {
@@ -127,7 +129,7 @@ export class Stack {
     this.tunerStart = this.truth().find((e) => e.event === 'tuner_start').unix_ms
     this.servicePort = await freePort()
     await this.startService()
-    await this.startWeb()
+    this.url = await this.startWeb()
     await this.until('the channel list', async () => {
       const r = await this.api('GET', '/api/iptv/live?limit=500')
       if (r.status !== 200) return false
@@ -185,11 +187,12 @@ export class Stack {
     return tree(this.service.pid).filter((p) => p.comm.startsWith('ffmpeg')).map((p) => p.pid)
   }
 
-  bearer() {
-    if (!this.cached || Date.now() - this.cached.at > 30000) {
-      this.cached = { at: Date.now(), value: mintBearer(this.principalSecret) }
-    }
-    return this.cached.value
+  bearer(sub = 'plex:42') {
+    const kept = this.cached.get(sub)
+    if (kept && Date.now() - kept.at < 30000) return kept.value
+    const value = mintBearer(this.principalSecret, { sub })
+    this.cached.set(sub, { at: Date.now(), value })
+    return value
   }
 
   raw(method, url, { body, sink } = {}) {
@@ -228,10 +231,11 @@ export class Stack {
     return r
   }
 
-  async startWeb() {
+  /** A web origin of its own for one member; returns its address. */
+  async startWeb(sub = 'plex:42') {
     const agent = new http.Agent({ keepAlive: true, maxSockets: 32 })
-    this.web = http.createServer((req, res) => {
-      if (req.url.startsWith('/api/')) return this.forward(req, res, agent)
+    const web = http.createServer((req, res) => {
+      if (req.url.startsWith('/api/')) return this.forward(req, res, agent, sub)
       const name = req.url === '/' ? 'index.html' : path.basename(req.url.split('?')[0])
       const file = this.page && path.join(this.page, name)
       if (!file || !fs.existsSync(file)) return res.writeHead(404).end()
@@ -239,14 +243,15 @@ export class Stack {
       res.writeHead(200, { 'content-type': type ?? 'application/octet-stream' })
       return fs.createReadStream(file).pipe(res)
     })
-    await new Promise((r) => this.web.listen(0, '127.0.0.1', r))
-    this.url = `http://127.0.0.1:${this.web.address().port}/`
+    await new Promise((r) => web.listen(0, '127.0.0.1', r))
+    this.webs.push(web)
+    return `http://127.0.0.1:${web.address().port}/`
   }
 
-  forward(req, res, agent) {
+  forward(req, res, agent, sub) {
     const { cookie: _c, connection: _k, ...headers } = req.headers
     const up = http.request(
-      { host: '127.0.0.1', port: this.servicePort, method: req.method, path: req.url, agent, headers: { ...headers, authorization: this.bearer() } },
+      { host: '127.0.0.1', port: this.servicePort, method: req.method, path: req.url, agent, headers: { ...headers, authorization: this.bearer(sub) } },
       (r) => {
         res.writeHead(r.statusCode, r.headers)
         r.pipe(res)
@@ -277,8 +282,10 @@ export class Stack {
   }
 
   async stop() {
-    this.web?.closeAllConnections()
-    this.web?.close()
+    for (const web of this.webs) {
+      web.closeAllConnections()
+      web.close()
+    }
     if (this.service) await this.killService()
     if (this.tuner) {
       this.tuner.kill('SIGTERM')

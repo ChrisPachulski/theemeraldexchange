@@ -34,7 +34,7 @@ class Judge(unittest.TestCase):
     def tearDownClass(cls):
         cls.dir.cleanup()
 
-    def record(self, codec, spans, window, remux=False, uncarried=(), broken=0):
+    def record(self, codec, spans, window, remux=False, uncarried=(), broken=0, tuned=None):
         """Score a recording holding the broadcast of each (from, to) in seconds."""
         s = judge.source(self.dir.name, self.src[codec])
         pk = judge.packets(self.src[codec])
@@ -56,8 +56,8 @@ class Judge(unittest.TestCase):
         return judge.verdict({
             "cache": self.dir.name, "source": self.src[codec], "served": path, "on_disk": None,
             "start_unix_ms": (base + window[0]) * 1000, "stop_unix_ms": (base + window[1]) * 1000,
-            "connections": [[(base + a) * 1000, (base + b) * 1000] for a, b in spans],
-            "uncarried": [[(base + a) * 1000, (base + b) * 1000] for a, b in uncarried],
+            "connections": [[(base + a) * 1000, (base + b) * 1000] for a, b in ([tuned] if tuned else spans)],
+            "margin_s": 10, "uncarried": [[(base + a) * 1000, (base + b) * 1000] for a, b in uncarried],
         })
 
     def test_a_whole_recording_misses_nothing(self):
@@ -87,6 +87,11 @@ class Judge(unittest.TestCase):
     def test_late_start_and_the_right_lap(self):
         v = self.record("mpeg2", [(29, 34)], (6, 34))
         self.assertAlmostEqual(v["missing_s"], 23, delta=0.2)
+
+    def test_a_channel_tuned_long_before_and_after(self):
+        s = judge.source(self.dir.name, self.src["mpeg2"])
+        v = self.record("mpeg2", [(24, 37)], (25, 36), tuned=(0, 5 * s["loop"]))
+        self.assertLess(v["missing_s"], 0.1)
 
     def test_an_overlap_is_not_counted_twice(self):
         v = self.record("mpeg2", [(2, 10), (8, 18)], (4, 16))

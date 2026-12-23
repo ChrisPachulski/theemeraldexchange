@@ -13,6 +13,16 @@ export function rng(seed) {
   }
 }
 
+/** `parts` viewers, each on channels of their own, and `kept` channels at the
+ *  end of the lineup that nobody visits (recordings use those). Returns the
+ *  channel indexes of each viewer, and the kept ones. */
+export function shareLineup(count, viewers, kept) {
+  const each = Math.floor((count - kept) / viewers)
+  if (each < 4) throw new Error('too few channels for that many viewers and recordings')
+  const all = Array.from({ length: count }, (_, i) => i)
+  return { viewers: Array.from({ length: viewers }, (_, v) => all.slice(v * each, (v + 1) * each)), kept: all.slice(count - kept) }
+}
+
 /** Seconds a viewer stays on a channel after its first frame, [min, max]. */
 export const DWELL = { surf: [1, 3], flip: [3, 6], random: [2, 6] }
 

@@ -202,7 +202,10 @@ def verdict(r):
             es, _, _ = elementary(pk, pid, audio)
             audio_s = round(ac3_seconds(es), 2)
         if spots:
-            on = [(a / 1000 - 1.5, b / 1000 + 1.5) for a, b in r["connections"]]
+            # A channel can be tuned long before and after it is recorded (watched,
+            # or kept ready); only what lies about the window can be the file.
+            m = r.get("margin_s", 4000)
+            on = [(max(a / 1000 - 1.5, start - m), min(b / 1000 + 1.5, stop + m)) for a, b in r["connections"]]
 
             def fit(base):
                 t = [(base + lap) * loop + sent[i] for i, lap in spots[:: max(1, len(spots) // 200)]]

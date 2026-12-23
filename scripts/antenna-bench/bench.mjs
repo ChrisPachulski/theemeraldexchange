@@ -8,9 +8,10 @@ import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
-import { DWELL, MIX, RECORD_FAULTS, recordPlan, zapPlan } from './lib/plan.mjs'
+import { DWELL, MIX, RECORD_FAULTS, recordPlan, shareLineup, zapPlan } from './lib/plan.mjs'
 import { Stack, cpuMeter, lineup, machine, sleep } from './lib/stack.mjs'
 import { applyVerdicts, summarize } from './lib/stats.mjs'
+import { holds, tunerStory } from './lib/truth.mjs'
 
 const HERE = path.dirname(fileURLToPath(import.meta.url))
 const REPO = path.resolve(HERE, '../..')
@@ -29,6 +30,10 @@ const USAGE = `node scripts/antenna-bench/bench.mjs <zap|record|picture> [option
   --tuners N              tuners in the device (default 4)
   zap:     --n 40  --patterns surf,flip,random,mix  --lock-ms 0,1000  --timeout-ms 30000
            --dwell surf=1-3,flip=3-6,random=2-6
+           --viewers 1        members watching at once, each on channels of their own
+           --recordings 0     recordings that run through the whole session
+           --record-now 0     recordings asked for, starting at once, in mid-session
+           --stay-s N         stay this long on every channel (in place of --dwell)
            --hover-ms 0       the pointer rests on the channel this long before the click
            --quiet-cores 1.5  pause the session while other programs use more cores
            --quiet-wait-s 600 ... for at most this long in all, per cell
@@ -62,6 +67,10 @@ const { values: opt, positionals } = parseArgs({
     'quiet-wait-s': { type: 'string', default: '600' },
     'hover-ms': { type: 'string', default: '0' },
     pad: { type: 'string', default: '0' },
+    viewers: { type: 'string', default: '1' },
+    recordings: { type: 'string', default: '0' },
+    'record-now': { type: 'string', default: '0' },
+    'stay-s': { type: 'string' },
     help: { type: 'boolean', short: 'h' },
   },
 })
@@ -83,6 +92,7 @@ for (const part of (opt.dwell ?? '').split(',').filter(Boolean)) {
   const [k, v] = part.split('=')
   dwell[k] = v.split('-').map(Number)
 }
+if (opt['stay-s']) for (const k of Object.keys(dwell)) dwell[k] = [Number(opt['stay-s']), Number(opt['stay-s'])]
 const sha = (f) => createHash('sha256').update(fs.readFileSync(f)).digest('hex').slice(0, 16)
 const result = {
   bench: mode, label: opt.label ?? '', target: opt.target, plan_seed: opt['plan-seed'],
@@ -171,75 +181,170 @@ async function quiet(budget) {
   return Date.now() - from
 }
 
-/** When each channel was being sent by the tuner, from its own log. */
-function holds(events) {
-  const open = new Map()
-  for (const e of events) {
-    if (e.event === 'connect') open.set(e.conn, { channel: e.channel, from: e.unix_ms, to: Infinity })
-    if (e.event === 'disconnect' && open.has(e.conn)) open.get(e.conn).to = e.unix_ms
+/** Ask for a recording; returns the row the judge and the report work on. */
+async function schedule(s, c, start, stop, title) {
+  const post = await s.api('POST', '/api/dvr/recordings', {
+    channel_stream_id: c.id, channel_name: c.name, title,
+    start_utc: new Date(start).toISOString(), stop_utc: new Date(stop).toISOString(),
+    ...(opt.pad !== 'default' && { pad_start_secs: Number(opt.pad), pad_stop_secs: Number(opt.pad), extend_secs: 0 }),
+  })
+  const row = { channel: c.number, file: c.file, source: c.path, start_unix_ms: start, stop_unix_ms: stop, uncarried: [], margin_s: opt.pad === 'default' ? 4000 : Number(opt.pad) + 10 }
+  if (post.status === 201) row.id = post.body.recording.id
+  else row.error = `schedule ${post.status} ${post.text}`
+  return row
+}
+
+/** Wait until the service calls a recording over, and fetch what it plays. */
+async function collect(s, row, name = 'served') {
+  if (!row.id) return
+  const url = `/api/dvr/recordings/${row.id}`
+  let rec = null
+  while (Date.now() < row.stop_unix_ms + (opt.pad === 'default' ? 300000 : 90000 + Number(opt.pad) * 1000)) {
+    rec = (await s.api('GET', url).catch(() => null))?.body?.recording ?? rec
+    if (rec && !['scheduled', 'recording'].includes(rec.status)) break
+    await sleep(1000)
   }
-  return [...open.values()]
+  row.claimed = rec && { status: rec.status, error: rec.error }
+  const served = path.join(s.dir, `${name}.ts`)
+  const play = await s.raw('GET', `${url}/play`, { sink: served })
+  row.play_status = play.status
+  row.served = play.status === 200 ? served : null
+  // Not a score: what is on disk when the service will not play it.
+  const left = path.join(s.dir, 'recordings', `${row.id}.ts`)
+  row.on_disk = !row.served && fs.existsSync(left) ? left : null
+}
+
+/** When the tuner really sent a channel. */
+const sent = (truth, channel) => truth
+  .filter((e) => e.event === 'interval' && e.channel === channel && e.state !== 'silent')
+  .map((e) => [e.start_unix_ms, e.end_unix_ms])
+
+/** One viewer's whole session. `mine`: the channels this viewer uses. */
+async function watch({ s, url, steps, mine, lockMs, pattern, who, alone, session }) {
+  const timeoutMs = Number(opt['timeout-ms'])
+  const hoverMs = Number(opt['hover-ms'])
+  const b = await browserPage(url)
+  await session.ready()
+  const meter = cpuMeter()
+  const samples = []
+  let budget = alone ? Number(opt['quiet-wait-s']) * 1000 : 0
+  const queue = [...steps]
+  for (let i = 0; queue.length; i += 1) {
+    // Something else has the machine: end the session, wait, and walk the
+    // viewer back through the last two channels, unscored. Waiting while
+    // the channel plays would only give the service longer to get ready.
+    if (budget > 0 && samples.length > 1 && !samples.at(-1).setup && samples.at(-1).other_cpu_cores > (Number(opt['quiet-cores']) || Infinity)) {
+      await b.page.evaluate(() => window.bench.stop())
+      budget -= await quiet(budget)
+      queue.unshift(...samples.slice(-2).map(({ to, pattern: p, dwell_ms }) => ({ to, pattern: p, dwell_ms, setup: true, resumed: true })))
+    }
+    if (queue.length <= steps.length / 2) await session.half()
+    const step = queue.shift()
+    const c = s.channels[mine[step.to]]
+    const r = await b.page.evaluate((a) => window.bench.zap(a), {
+      channel: { id: c.id, name: c.name }, timeoutMs, dwellMs: step.dwell_ms, hoverMs: step.setup ? 0 : hoverMs, lastShot: true,
+    })
+    samples.push({ i, ...step, channel: c.number, file: c.file, ...r, ...meter() })
+    const x = samples.at(-1)
+    console.error(`${opt.label ?? ''} lock${lockMs} ${pattern}${who} ${i + 1}, ${queue.length} left ${step.setup ? '(setup) ' : ''}-> ${c.number} ${x.outcome} ${x.first_frame_ms ?? '-'} ms, steady ${x.steady_ms ?? '-'}${x.error ? ` ${x.error}` : ''} other=${x.other_cpu_cores}`)
+  }
+  // Closing the page now would hand its tuner to a recording still running.
+  await session.done()
+  await b.browser.close()
+  return samples
 }
 
 async function zap() {
   const timeoutMs = Number(opt['timeout-ms'])
+  const [viewers, early, late] = ['viewers', 'recordings', 'record-now'].map((k) => Number(opt[k]))
+  const share = shareLineup(channels.length, viewers, early + late)
   const page = await buildPage()
   const hoverMs = Number(opt['hover-ms'])
-  Object.assign(result, { timeout_ms: timeoutMs, dwell_s: dwell, hover_ms: hoverMs, mix: MIX, cells: [] })
+  Object.assign(result, { timeout_ms: timeoutMs, dwell_s: dwell, hover_ms: hoverMs, mix: MIX, viewers, recordings: early, record_now: late, cells: [] })
   for (const lockMs of opt['lock-ms'].split(',').map(Number)) {
     for (const pattern of opt.patterns.split(',')) {
-      const steps = zapPlan({ pattern, n: Number(opt.n), files, seed: opt['plan-seed'], dwell })
       const s = await stack(`lock${lockMs}-${pattern}`, {
         page,
         faults: lockMs ? [{ type: 'slow_lock', clock: 'stream', delay_ms: lockMs }] : [],
       })
-      const b = await browserPage(s.url)
-      const meter = cpuMeter()
-      const samples = []
-      let budget = Number(opt['quiet-wait-s']) * 1000
-      const queue = [...steps]
-      for (let i = 0; queue.length; i += 1) {
-        // Something else has the machine: end the session, wait, and walk the
-        // viewer back through the last two channels, unscored. Waiting while
-        // the channel plays would only give the service longer to get ready.
-        if (budget > 0 && samples.length > 1 && !samples.at(-1).setup && samples.at(-1).other_cpu_cores > (Number(opt['quiet-cores']) || Infinity)) {
-          await b.page.evaluate(() => window.bench.stop())
-          budget -= await quiet(budget)
-          queue.unshift(...samples.slice(-2).map(({ to, pattern: p, dwell_ms }) => ({ to, pattern: p, dwell_ms, setup: true, resumed: true })))
-        }
-        const step = queue.shift()
-        const c = s.channels[step.to]
-        const r = await b.page.evaluate((a) => window.bench.zap(a), {
-          channel: { id: c.id, name: c.name }, timeoutMs, dwellMs: step.dwell_ms, hoverMs: step.setup ? 0 : hoverMs,
-        })
-        samples.push({ i, ...step, channel: c.number, file: c.file, ...r, ...meter() })
-        const x = samples.at(-1)
-        console.error(`${opt.label ?? ''} lock${lockMs} ${pattern} ${i + 1}, ${queue.length} left ${step.setup ? '(setup) ' : ''}-> ${c.number} ${x.outcome} ${x.first_frame_ms ?? '-'} ms${x.error ? ` ${x.error}` : ''} other=${x.other_cpu_cores}`)
+      const plans = share.viewers.map((mine, v) => zapPlan({
+        pattern, n: Number(opt.n), files: mine.map((i) => files[i]), dwell,
+        seed: v ? `${opt['plan-seed']}/viewer${v + 1}` : opt['plan-seed'],
+      }))
+      // Long enough for the slowest viewer: the stays, and 2 s for each change.
+      const length = Math.max(...plans.map((p) => p.reduce((a, x) => a + x.dwell_ms + 2000, 0)))
+      const rows = []
+      const ask = async (c, title, stop) => {
+        const at = Date.now()
+        const row = await schedule(s, c, at, stop, title)
+        row.when = title
+        row.asked_unix_ms = at
+        rows.push(row)
       }
-      await b.browser.close()
+      let stop = 0
+      let started = null
+      let halfway = null
+      const session = {
+        // Everybody starts together, with the whole-session recordings running.
+        ready: () => (started ??= (async () => {
+          stop = Date.now() + length + (early ? 15000 : 0)
+          for (const i of share.kept.slice(0, early)) await ask(s.channels[i], 'whole session', stop)
+          if (early) await sleep(5000)
+        })()),
+        half: () => (halfway ??= (async () => {
+          for (const i of share.kept.slice(early)) await ask(s.channels[i], 'asked for in mid-session', stop)
+        })()),
+        // Nobody leaves early: a finished viewer stays on the last channel
+        // until the others and the recordings are through.
+        left: viewers,
+        done: async () => {
+          session.left -= 1
+          while (session.left > 0) await sleep(100)
+          if (rows.length) await sleep(stop - Date.now())
+        },
+      }
+      const everyone = await Promise.all(share.viewers.map(async (mine, v) => watch({
+        s, mine, steps: plans[v], lockMs, pattern, session,
+        url: v ? await s.startWeb(`plex:${42 + v}`) : s.url,
+        who: viewers > 1 ? ` viewer ${v + 1}` : '',
+        alone: viewers === 1 && early + late === 0,
+      })))
+      for (const [k, row] of rows.entries()) await collect(s, row, `served${k}`)
       await s.stop()
-      // Whose picture was it: matched against every frame of every stream.
-      const verdicts = python('identify', {
-        cache, streams: [...new Set(channels.map((c) => c.path))],
-        shots: samples.flatMap((x) => x.shots.map((h, k) => ({ sample: x.i, k, file: x.file, unix_ms: h.unix_ms, gray: h.gray }))),
-      })
-      for (const x of samples) x.shots = x.shots.map(({ gray: _g, ...h }) => h)
-      applyVerdicts(samples, verdicts)
-      const held = holds(s.truth())
-      for (const x of samples) {
-        x.already_tuned = held.some((h) => h.channel === x.channel && h.from < x.click_unix_ms && h.to > x.click_unix_ms)
+      const truth = s.truth()
+      const held = holds(truth)
+      if (rows.length) {
+        for (const row of rows) row.connections = sent(truth, row.channel)
+        const verdicts = python('judge', { cache, recordings: rows })
+        rows.forEach((row, k) => Object.assign(row, { judged: verdicts[k], tuner: tunerStory(truth, row, Number(opt.tuners)) }))
       }
-      const scored = samples.filter((x) => !x.setup)
-      result.cells.push({ lock_ms: lockMs, pattern, hover_ms: hoverMs, tuners: Number(opt.tuners), summary: summarize(scored, timeoutMs), samples })
+      for (const [v, samples] of everyone.entries()) {
+        // Whose picture was it: matched against every frame of every stream.
+        const verdicts = python('identify', {
+          cache, streams: [...new Set(channels.map((c) => c.path))],
+          shots: samples.flatMap((x) => x.shots.map((h, k) => ({ sample: x.i, k, file: x.file, unix_ms: h.unix_ms, gray: h.gray }))),
+        })
+        if (viewers > 1) fs.renameSync(path.join(out, 'identify.in.json'), path.join(out, `identify.viewer${v + 1}.in.json`))
+        for (const x of samples) x.shots = x.shots.map(({ gray: _g, ...h }) => h)
+        applyVerdicts(samples, verdicts)
+        for (const x of samples) {
+          x.already_tuned = held.some((h) => h.channel === x.channel && h.from < x.click_unix_ms && h.to > x.click_unix_ms)
+          x.while_recording = rows.filter((w) => w.start_unix_ms <= x.click_unix_ms && w.stop_unix_ms > x.click_unix_ms).length
+        }
+        const scored = samples.filter((x) => !x.setup)
+        result.cells.push({
+          lock_ms: lockMs, pattern, hover_ms: hoverMs, tuners: Number(opt.tuners), viewer: v + 1, viewers,
+          summary: summarize(scored, timeoutMs), samples, recordings: v === 0 ? rows : [],
+        })
+      }
       save()
     }
   }
   console.log(`\n${opt.label ?? ''} target=${opt.target} seed=${opt['plan-seed']}`)
-  console.log('| lock ms | pattern | n | p50 | p95 | max | faults | grant / manifest / segment / frame (median) |\n|---|---|---|---|---|---|---|---|')
+  console.log('| lock ms | pattern | viewer | n | first frame p50 / p95 / max | steady p50 / p95 | faults |\n|---|---|---|---|---|---|---|')
   for (const c of result.cells) {
     const { summary: m } = c
-    const p = m.median_parts_ms
-    console.log(`| ${c.lock_ms} | ${c.pattern} | ${m.n} | ${m.p50_ms} | ${m.p95_ms} | ${m.max_ms} | ${JSON.stringify(m.faults)} | ${p.grant} / ${p.manifest} / ${p.first_segment} / ${p.first_frame} |`)
+    console.log(`| ${c.lock_ms} | ${c.pattern} | ${c.viewer} of ${c.viewers} | ${m.n} | ${m.p50_ms} / ${m.p95_ms} / ${m.max_ms} | ${m.steady_p50_ms} / ${m.steady_p95_ms} | ${JSON.stringify(m.faults)} |`)
   }
 }
 
@@ -254,15 +359,8 @@ async function recordOne(job, index) {
   const stop = start + job.window_s * 1000
   const row = { ...job, channel: c.number, file: c.file, start_unix_ms: start, stop_unix_ms: stop, down: [] }
   if (Date.now() > start - 2000) throw new Error('the stack came up after its window opened')
-  const post = await s.api('POST', '/api/dvr/recordings', {
-    channel_stream_id: c.id, channel_name: c.name, title: `bench ${job.fault}`,
-    start_utc: new Date(start).toISOString(), stop_utc: new Date(stop).toISOString(),
-    ...(opt.pad !== 'default' && { pad_start_secs: Number(opt.pad), pad_stop_secs: Number(opt.pad), extend_secs: 0 }),
-  })
-  if (post.status !== 201) {
-    row.error = `schedule ${post.status} ${post.text}`
-  } else {
-    const id = post.body.recording.id
+  Object.assign(row, await schedule(s, c, start, stop, `bench ${job.fault}`))
+  if (row.id) {
     const faultAt = s.tunerStart + at * 1000
     await sleep(faultAt - Date.now())
     if (job.fault === 'kill_service') {
@@ -280,31 +378,14 @@ async function recordOne(job, index) {
       row.killed_ffmpegs = pids.length
       for (const pid of pids) process.kill(pid, 'SIGKILL')
     }
-    const get = async () => (await s.api('GET', `/api/dvr/recordings/${id}`).catch(() => null))?.body?.recording
-    let rec = null
-    while (Date.now() < stop + (opt.pad === 'default' ? 300000 : 90000 + Number(opt.pad) * 1000)) {
-      rec = (await get()) ?? rec
-      if (rec && !['scheduled', 'recording'].includes(rec.status)) break
-      await sleep(1000)
-    }
-    row.claimed = rec && { status: rec.status, error: rec.error }
-    const served = path.join(s.dir, 'served.ts')
-    const play = await s.raw('GET', `/api/dvr/recordings/${id}/play`, { sink: served })
-    row.play_status = play.status
-    row.served = play.status === 200 ? served : null
-    // Not a score: what is on disk when the service will not play it.
-    const left = path.join(s.dir, 'recordings', `${id}.ts`)
-    row.on_disk = !row.served && fs.existsSync(left) ? left : null
+    await collect(s, row)
   }
   Object.assign(row, meter())
   await s.stop()
   stacks.delete(s)
-  row.connections = s.truth()
-    .filter((e) => e.event === 'interval' && e.channel === c.number && e.state !== 'silent')
-    .map((e) => [e.start_unix_ms, e.end_unix_ms])
+  row.connections = sent(s.truth(), c.number)
   // The signal could not be received while the scripted fault was on.
   row.uncarried = inTuner ? [[s.tunerStart + at * 1000, s.tunerStart + (at + job.fault_s) * 1000]] : []
-  row.source = c.path
   return row
 }
 
