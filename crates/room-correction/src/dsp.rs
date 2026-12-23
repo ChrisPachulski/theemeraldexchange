@@ -51,6 +51,10 @@ impl Transform {
         buffer.iter().map(|value| value.re * scale).collect()
     }
 
+    pub fn inverse_in_place(&self, buffer: &mut [Complex64]) {
+        self.inverse.process(buffer);
+    }
+
     pub fn forward_in_place(&self, buffer: &mut [Complex64]) {
         self.forward.process(buffer);
     }

@@ -5,17 +5,21 @@
 //! The contract (measuring, limits, the measure) is in this crate's README.
 
 mod capture;
+mod design;
 mod dsp;
 mod layout;
+mod limits;
+mod measure;
 mod signal;
 mod solve;
 mod wav;
 
 pub use capture::{Capture, Problem, Responses, SpeakerLevel, analyze_capture};
 pub use layout::{Layout, UnknownLayout};
+pub use measure::measure;
 pub use signal::{period, period_samples, period_seconds, record_seconds};
 pub use solve::{
-    Curve, FilterMatrix, Measurement, Report, SeatReport, Solution, SolveError, measure, solve,
+    Curve, FilterMatrix, Measurement, Report, SeatReport, Solution, SolveError, solve,
 };
 pub use wav::{WavError, read_mono, write_period};
 
