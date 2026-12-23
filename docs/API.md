@@ -496,7 +496,8 @@ moments with under 2 wrong cuts per film.
 A mark is `{ category, level, start_ms, end_ms, action }` on a `movie` or
 `episode`: `level` 1 mild to 3 strong, `action` `skip` or `mute` (`mute` for
 `language` only), and `0 <= start_ms < end_ms`. The marks document adds
-`analyzer_version`, `duration_ms`, optional `analysis_secs`, `checked` (the
+`analyzer_version`, `duration_ms`, optional `analysis_secs`, `by_ear` (true when
+swearing was found by listening, without subtitles; default false), `checked` (the
 categories really looked at; the player says which were not) and up to 20,000
 `marks` in those categories, each with optional `confidence` (0 to 1), `detector` and `note`.
 A mark's `status` is `suggested`, `approved` or `rejected`. Manual marks are
@@ -545,6 +546,7 @@ The notice before playback, for a person with any category on:
 | Some filtered categories not in `checked` | Either text above with `Not checked for swearing.` before the last sentence |
 | No filtered category in `checked`, no cuts | `Not checked for violence and sex. Nothing will be skipped.` |
 | `checked` empty or no analysis, no cuts | `This film has not been checked. Nothing will be skipped.` |
+| `analysis.by_ear`, and swearing is filtered and checked | The first two texts, with `Swearing was found by listening, so expect some misses.` before the last sentence |
 | Marks failed to load | `Family filters could not be loaded. Nothing will be skipped.` |
 
 The admin's member settings need, per category, off or skip (language also

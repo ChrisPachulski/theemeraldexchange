@@ -234,6 +234,17 @@ describe('summarizePlan', () => {
     expect(summarizePlan([], { checked: seen, filters: onlySwearing })?.state).toBe('unchecked')
   })
 
+  it('says when swearing was found by listening alone', () => {
+    const text = (checked: string[], filters: FamilyFilters) => summarizePlan([], { checked, byEar: true, filters })?.text
+    const heard = 'Swearing was found by listening, so expect some misses.'
+    expect(text(CHECKED, ALL)).toBe(`Nothing found to skip or mute. ${heard} A help, not a guarantee.`)
+    expect(text(['language'], ALL)).toBe(
+      `Nothing found to skip or mute. Not checked for violence, sex and flashing lights. ${heard} A help, not a guarantee.`,
+    )
+    // Not for someone who does not filter swearing.
+    expect(text(CHECKED, { violence: { action: 'skip', minLevel: 1 } })).not.toContain('listening')
+  })
+
   it('names what still waits for review on an analyzed film nobody has reviewed', () => {
     // The server leaves unreviewed categories out of `checked`: only swearing
     // applies without an admin.

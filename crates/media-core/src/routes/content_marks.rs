@@ -62,6 +62,10 @@ pub struct MarksDocument {
     pub duration_ms: i64,
     #[serde(default)]
     pub analysis_secs: Option<f64>,
+    /// Swearing was found by listening alone, without subtitles: more is
+    /// missed that way, and the player says so.
+    #[serde(default)]
+    pub by_ear: bool,
     /// The categories the analyzer really looked at. A category left out is
     /// "not checked", which the player says instead of implying it is clean.
     pub checked: Vec<String>,
@@ -278,13 +282,14 @@ struct AnalysisRow {
     analyzed_at: String,
     duration_ms: i64,
     analysis_secs: Option<f64>,
+    by_ear: bool,
     checked: String,
     reviewed: String,
 }
 
 async fn load_analysis(state: &AppState, kind: &str, id: i64) -> AppResult<Option<AnalysisRow>> {
     Ok(sqlx::query_as::<_, AnalysisRow>(
-        "SELECT analyzer_version, analyzed_at, duration_ms, analysis_secs, checked, reviewed \
+        "SELECT analyzer_version, analyzed_at, duration_ms, analysis_secs, by_ear, checked, reviewed \
          FROM content_analysis WHERE media_kind = ? AND media_id = ?",
     )
     .bind(kind)
@@ -337,6 +342,7 @@ pub(super) async fn get_content_marks(
             "analyzed_at": a.analyzed_at,
             "duration_ms": a.duration_ms,
             "analysis_secs": a.analysis_secs,
+            "by_ear": a.by_ear,
             "checked": checked,
         })
     });
@@ -413,12 +419,12 @@ pub(super) async fn put_content_marks(
     }
     sqlx::query(
         "INSERT INTO content_analysis \
-         (media_kind, media_id, analyzer_version, analyzed_at, duration_ms, analysis_secs, checked) \
-         VALUES (?, ?, ?, ?, ?, ?, ?) \
+         (media_kind, media_id, analyzer_version, analyzed_at, duration_ms, analysis_secs, by_ear, checked) \
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?) \
          ON CONFLICT(media_kind, media_id) DO UPDATE SET \
          analyzer_version = excluded.analyzer_version, analyzed_at = excluded.analyzed_at, \
          duration_ms = excluded.duration_ms, analysis_secs = excluded.analysis_secs, \
-         checked = excluded.checked, reviewed = ''",
+         by_ear = excluded.by_ear, checked = excluded.checked, reviewed = ''",
     )
     .bind(&body.media_kind)
     .bind(body.media_id)
@@ -426,6 +432,7 @@ pub(super) async fn put_content_marks(
     .bind(&now)
     .bind(body.duration_ms)
     .bind(body.analysis_secs)
+    .bind(body.by_ear)
     .bind(body.checked.join(","))
     .execute(&mut *tx)
     .await?;
@@ -635,6 +642,7 @@ pub(super) async fn get_title_review(
             "analyzed_at": a.analyzed_at,
             "duration_ms": a.duration_ms,
             "analysis_secs": a.analysis_secs,
+            "by_ear": a.by_ear,
             "checked": split_list(&a.checked),
             "reviewed": split_list(&a.reviewed),
         })
@@ -1002,6 +1010,7 @@ mod tests {
             analyzer_version: "0.1.0".into(),
             duration_ms: 5_400_000,
             analysis_secs: Some(812.4),
+            by_ear: false,
             checked: CATEGORIES.iter().map(|c| c.to_string()).collect(),
             marks,
         }
@@ -1366,6 +1375,13 @@ mod tests {
         let (_, seen) = call(&app, "GET", &get, Value::Null).await;
         assert_eq!(seen["items"].as_array().unwrap().len(), 2);
         assert_eq!(seen["analysis"]["checked"], json!(["language"]));
+        // Left out of a document it is false; a later analysis can set it.
+        assert_eq!(seen["analysis"]["by_ear"], false);
+        let mut heard = put_doc(movie_id, &[]);
+        heard["by_ear"] = json!(true);
+        call(&app, "PUT", "/content-marks", heard).await;
+        let (_, now) = call(&app, "GET", &get, Value::Null).await;
+        assert_eq!(now["analysis"]["by_ear"], true);
     }
 
     #[tokio::test]

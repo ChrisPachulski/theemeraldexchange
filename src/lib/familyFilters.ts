@@ -79,6 +79,8 @@ export type ContentAnalysis = {
   analyzed_at: string
   duration_ms: number | null
   analysis_secs: number | null
+  /** Swearing was found by listening alone, with no subtitles to read. */
+  by_ear?: boolean
   /** Categories that were really looked at; any other is "not checked". */
   checked?: string[]
 }
@@ -214,6 +216,7 @@ export type PlanSummary = {
 }
 
 export const NOTICE_TAGLINE = 'A help, not a guarantee.'
+export const NOTICE_BY_EAR = 'Swearing was found by listening, so expect some misses.'
 export const NOTICE_UNCHECKED = 'This film has not been checked. Nothing will be skipped.'
 
 /** "2 min 10 s", "45 s", "1 h 3 min". */
@@ -254,7 +257,7 @@ function joinList(parts: string[]): string {
  */
 export function summarizePlan(
   cuts: ReadonlyArray<Cut>,
-  opts: { checked: ReadonlyArray<string>; filters: FamilyFilters | null | undefined },
+  opts: { checked: ReadonlyArray<string>; byEar?: boolean; filters: FamilyFilters | null | undefined },
 ): PlanSummary | null {
   if (!anyFilterOn(opts.filters)) return null
   const categories: PlanSummary['categories'] = {}
@@ -275,7 +278,12 @@ export function summarizePlan(
   }
   const wanted = FILTER_CATEGORIES.filter((c) => filterAction(c, opts.filters?.[c]) !== null)
   const missing = wanted.filter((c) => !opts.checked.includes(c))
-  const tail = missing.length > 0 ? `Not checked for ${joinList(missing.map((c) => CATEGORY_NOUN[c]))}. ${NOTICE_TAGLINE}` : NOTICE_TAGLINE
+  const byEar = opts.byEar === true && wanted.includes('language') && !missing.includes('language')
+  const tail = [
+    ...(missing.length > 0 ? [`Not checked for ${joinList(missing.map((c) => CATEGORY_NOUN[c]))}.`] : []),
+    ...(byEar ? [NOTICE_BY_EAR] : []),
+    NOTICE_TAGLINE,
+  ].join(' ')
   if (cuts.length === 0) {
     // Manual marks can exist on a film no analyzer has run on; with none
     // either, say so plainly rather than imply a clean bill.

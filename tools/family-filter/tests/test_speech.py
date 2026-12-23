@@ -1,3 +1,4 @@
+import types
 import unittest
 
 import numpy as np
@@ -5,6 +6,7 @@ import numpy as np
 import helpers  # noqa: F401
 import language
 import model_files
+import pipeline
 import speech
 import spans
 
@@ -184,6 +186,38 @@ class SubtitleMarksTest(unittest.TestCase):
         marks, _ = speech.marks_from_subtitles(cue, self.AUDIO, al, 6000)
         self.assertEqual(len(marks), 2)
         self.assertGreater(marks[1]["start_ms"], marks[0]["end_ms"])
+
+
+class ByEarTest(unittest.TestCase):
+    """A film without subtitles is checked by listening, and the document says so."""
+
+    def run_pass(self, usable, subs_cues=None):
+        info = types.SimpleNamespace(duration_ms=5000)
+        words = [word(w, 1000 + 400 * i, 1300 + 400 * i) for i, w in enumerate("well what is that".split())]
+        listener = types.SimpleNamespace(listen=lambda audio: ([{"words": words}], [{"words": words}]))
+        stubs = {(speech, "usable"): lambda s: usable, (speech, "confirmed_hits"): lambda a, b: [],
+                 (pipeline.media, "extract_subtitles"): lambda *a: None,
+                 (language, "load_subtitles"): lambda p: subs_cues}
+        real = {k: getattr(*k) for k in stubs}
+        for (m, n), f in stubs.items():
+            setattr(m, n, f)
+        try:
+            audio = None if subs_cues else np.zeros(5 * RATE, np.int16)
+            return pipeline.language_pass("film", info, "s.srt" if subs_cues else None, "en", audio, None,
+                                          lambda: listener, [])
+        finally:
+            for (m, n), f in real.items():
+                setattr(m, n, f)
+
+    def test_listening_alone_is_flagged(self):
+        self.assertEqual(self.run_pass(True), ([], True))
+
+    def test_what_cannot_be_heard_is_not_checked(self):
+        self.assertIsNone(self.run_pass(False))
+
+    def test_subtitles_are_not_by_ear(self):
+        marks, by_ear = self.run_pass(True, [language.Cue(0, 1000, 2000, "What the hell?")])
+        self.assertEqual((len(marks), by_ear), (1, False))
 
 
 class UsableTest(unittest.TestCase):

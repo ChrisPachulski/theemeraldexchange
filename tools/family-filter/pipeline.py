@@ -113,8 +113,9 @@ def picture_evidence(stills: str, shot_list, clip, nsfw, every_s: float = 2.0, m
 # ----------------------------------------------------------------- language
 
 def language_pass(film: str, info: media.MediaInfo, subs: Optional[str], subs_language: str,
-                  audio: Optional[np.ndarray], track: Optional[dict], recogniser, notes: list) -> Optional[list]:
-    """`language` marks, or None when the film could not be checked."""
+                  audio: Optional[np.ndarray], track: Optional[dict], recogniser, notes: list) -> Optional[tuple[list, bool]]:
+    """`language` marks and whether they rest on listening alone, or None when the
+    film could not be checked."""
     with tempfile.TemporaryDirectory(prefix="family-filter-") as tmp:
         cues = None
         if subs:
@@ -130,12 +131,12 @@ def language_pass(film: str, info: media.MediaInfo, subs: Optional[str], subs_la
     if cues:
         if audio is None or foreign:
             notes.append("language: no English soundtrack to time the words by, whole subtitle cues are muted")
-            return speech.marks_from_whole_cues(cues, info.duration_ms)
+            return speech.marks_from_whole_cues(cues, info.duration_ms), False
         marks, counts = speech.marks_from_subtitles(cues, audio, recogniser(), info.duration_ms)
         notes.append(f"language: {counts['aligned']} words timed on the soundtrack, {counts['searched']} found "
                      f"by searching around their cue, "
                      f"{counts['whole_cue']} muted by whole cue")
-        return marks
+        return marks, False
     if audio is None:
         notes.append("language: NOT CHECKED, no subtitles and no soundtrack")
         return None
@@ -147,7 +148,7 @@ def language_pass(film: str, info: media.MediaInfo, subs: Optional[str], subs_la
         notes.append("language: NOT CHECKED, the soundtrack could not be transcribed as English")
         return None
     notes.append(f"language: transcribed, {sum(len(s['words']) for s in segments)} words")
-    return speech.marks_from_hits(speech.confirmed_hits(segments, primed), audio, info.duration_ms)
+    return speech.marks_from_hits(speech.confirmed_hits(segments, primed), audio, info.duration_ms), True
 
 
 # ---------------------------------------------------------------------- all
@@ -163,6 +164,7 @@ def analyze(film: str, media_kind: str, media_id: int, detectors=("flashing", "l
     notes, passes = stats["notes"], stats["passes"]
     marks: list[dict] = []
     checked: set[str] = set()
+    by_ear = False
     bounds: list = []
     want_picture = "visual" in detectors and info.has_video
     if not info.has_video and ("flashing" in detectors or "visual" in detectors):
@@ -214,7 +216,8 @@ def analyze(film: str, media_kind: str, media_id: int, detectors=("flashing", "l
                                 lambda: speech.Speech(model_root, threads), notes)
             if got is not None:
                 checked.add("language")
-                marks += got
+                marks += got[0]
+                by_ear = got[1]
             timed("language", t0)
 
         if want_picture:
@@ -242,6 +245,7 @@ def analyze(film: str, media_kind: str, media_id: int, detectors=("flashing", "l
         "analyzer_version": ANALYZER_VERSION,
         "duration_ms": info.duration_ms,
         "analysis_secs": round(time.monotonic() - t_start, 1),
+        "by_ear": by_ear,
         "checked": sorted(checked),
         "marks": marks,
     }
