@@ -1412,6 +1412,9 @@ async fn supervise(
         }
         if undecodable {
             plan.reencode = true;
+            // The short probe may not describe the new codec, and a second try
+            // would clear the playlist this viewer is playing from.
+            plan.patient = true;
         }
         let lived = spawned.elapsed();
         let (code, signal) = match &status {

@@ -665,6 +665,22 @@ async fn a_copy_session_whose_segments_stop_decoding_is_relaunched_in_place_as_a
     }
 }
 
+/// A short probe that misses a track of the new codec throws its launch and
+/// the playlist away. This viewer is already playing from that playlist.
+#[tokio::test]
+async fn an_early_channel_whose_codec_changed_is_relaunched_with_the_long_probe() {
+    let fake = codec_switch(&parser_lines(TS_STORM_LINES), false);
+    let r = remux_with(fake, &[], Timings::default());
+    r.remux.earn("66");
+    let s = r.start("66", "plex:test").unwrap();
+    until("a relaunch", || remuxes(&r.fake).len() == 2).await;
+    let runs = remuxes(&r.fake);
+    assert_eq!(flag(&runs[0], "-analyzeduration"), "1M");
+    assert_eq!(flag(&runs[1], "-analyzeduration"), "10M");
+    r.remux.stop(&s.session_id, "test");
+    r.gone(&s.session_id).await;
+}
+
 #[tokio::test]
 async fn a_storm_on_a_copy_session_whose_segments_still_decode_changes_nothing() {
     for trigger in [storm_lines(TS_STORM_LINES), parser_lines(TS_STORM_LINES)] {
