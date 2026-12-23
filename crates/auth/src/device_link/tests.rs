@@ -94,7 +94,7 @@ async fn start_claim_poll_mints_a_device_token_for_the_claiming_member() {
     let claim = post(
         &app,
         "/claim",
-        &json!({ "code": code.to_lowercase() }).to_string(),
+        &json!({ "code": code.to_lowercase(), "typed": true }).to_string(),
         &[("cookie", &cookie)],
     )
     .await;
@@ -264,7 +264,7 @@ async fn a_plex_members_claim_mints_a_plex_device_token_that_authenticates() {
     let claim = post(
         &app,
         "/claim",
-        &json!({ "code": code }).to_string(),
+        &json!({ "code": code, "typed": true }).to_string(),
         &[("cookie", &cookie)],
     )
     .await;
@@ -304,6 +304,11 @@ async fn start_sweeps_codes_expired_more_than_a_ttl_ago() {
     let now = st.now();
     insert_code(&st, "OLDD2345", now - LINK_CODE_TTL_SECS - 1).await;
     insert_code(&st, "RCNT2345", now - LINK_CODE_TTL_SECS + 5).await;
+    // Another device's codes: a device's own unclaimed one goes at once.
+    sqlx::query("UPDATE device_link_codes SET device_id = 'ulid-tv-9'")
+        .execute(&st.pool)
+        .await
+        .unwrap();
     started(&crate::router(st.clone())).await;
     let left: Vec<String> = sqlx::query_scalar(
         "SELECT code FROM device_link_codes WHERE code IN ('OLDD2345', 'RCNT2345')",
@@ -389,4 +394,311 @@ async fn start_and_poll_reject_bad_bodies() {
     let logs = logs();
     assert!(logs.contains("outcome=\"invalid\""), "{logs}");
     assert!(logs.contains("provider=\"link\""), "{logs}");
+}
+
+#[tokio::test]
+async fn inspect_shows_the_request_and_changes_nothing() {
+    let (_db, st) = state().await;
+    add_member(&st.pool, APPLE, "user", "apple").await;
+    let app = crate::router(st.clone());
+    let code = started(&app).await;
+    let body = json!({ "code": code }).to_string();
+    assert_eq!(post(&app, "/inspect", &body, &[]).await.status, 401);
+
+    let cookie = cookie(&st, APPLE, "p", Role::User);
+    let auth = [("cookie", cookie.as_str())];
+    for _ in 0..2 {
+        let r = post(&app, "/inspect", &body, &auth).await;
+        assert_eq!(r.status, 200, "{}", r.text);
+        let v = r.json();
+        assert_eq!(v["device_name"], "Living room");
+        assert_eq!(v["device_platform"], "tvos");
+        assert_eq!(v["same_network"], "unknown");
+        assert!(v["age_secs"].as_i64().unwrap() <= 5);
+        assert!((595..=600).contains(&v["expires_in"].as_i64().unwrap()));
+    }
+    let pending = post(&app, "/poll", &poll_body(&code, "ulid-tv-1"), &[]).await;
+    assert_eq!(pending.text, r#"{"status":"pending"}"#);
+
+    insert_code(&st, "EXPD2345", st.now() - 1).await;
+    let typed = json!({ "code": code, "typed": true }).to_string();
+    assert_eq!(post(&app, "/claim", &typed, &auth).await.status, 200);
+    for (code, status) in [
+        ("nope", 400),
+        ("ABCDEFGH", 404),
+        ("EXPD2345", 410),
+        (code.as_str(), 409),
+    ] {
+        let r = post(
+            &app,
+            "/inspect",
+            &json!({ "code": code }).to_string(),
+            &auth,
+        )
+        .await;
+        assert_eq!(r.status, status, "{code}: {}", r.text);
+    }
+}
+
+#[tokio::test]
+async fn a_devices_new_code_replaces_its_unclaimed_one_only() {
+    let (_db, st) = state().await;
+    add_member(&st.pool, APPLE, "user", "apple").await;
+    let app = crate::router(st.clone());
+    let cookie = cookie(&st, APPLE, "p", Role::User);
+    let auth = [("cookie", cookie.as_str())];
+    let first = started(&app).await;
+    let other = post(
+        &app,
+        "/start",
+        r#"{"device_id":"ulid-tv-2","device_name":"Bedroom","device_platform":"tvos"}"#,
+        &[],
+    )
+    .await
+    .json()["code"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let second = started(&app).await;
+    let claim = |code: String| {
+        let (app, auth) = (&app, &auth);
+        async move {
+            post(
+                app,
+                "/claim",
+                &json!({ "code": code, "typed": true }).to_string(),
+                auth,
+            )
+            .await
+            .status
+        }
+    };
+    assert_eq!(claim(first).await, 404);
+    assert_eq!(claim(second.clone()).await, 200);
+    assert_eq!(claim(other).await, 200);
+    // A claimed code survives a restart of the pairing until it is collected.
+    started(&app).await;
+    let done = post(&app, "/poll", &poll_body(&second, "ulid-tv-1"), &[]).await;
+    assert_eq!(done.json()["status"], "authorized", "{}", done.text);
+}
+
+#[test]
+fn networks_compare_only_within_one_ip_version() {
+    use SameNetwork::*;
+    let (a, b) = (Some("198.51.100.7"), Some("203.0.113.9"));
+    let (c, d) = (Some("2001:db8:1:2::/64"), Some("2001:db8:1:3::/64"));
+    for (device, member, want) in [
+        (a, a, Yes),
+        (c, c, Yes),
+        (a, b, No),
+        (c, d, No),
+        (a, c, Unknown),
+        (c, a, Unknown),
+        (a, None, Unknown),
+        (None, a, Unknown),
+        (None, None, Unknown),
+    ] {
+        assert_eq!(same_network(device, member), want, "{device:?} {member:?}");
+    }
+}
+
+/// One tap is enough only from the device's own network. A code that arrived
+/// in a link from elsewhere has to be typed off the device's screen.
+#[tokio::test]
+async fn a_code_from_another_network_must_be_typed() {
+    let db = pool().await;
+    let st = AuthState::new((*db).clone(), config(&[("TRUST_CLIENT_IP_HEADERS", "1")]));
+    add_member(&st.pool, APPLE, "user", "apple").await;
+    let app = crate::router(st.clone());
+    let cookie = cookie(&st, APPLE, "p", Role::User);
+    let bearer = format!(
+        "Bearer {}",
+        device_token(&st, APPLE, "01HABCDEFGHJKMNPQRSTVWXYZ0", "Phone").await
+    );
+    let (home, away, v6) = ("198.51.100.7", "203.0.113.9", "2001:db8::1");
+    let browser = ("cookie", cookie.as_str());
+    let phone = ("authorization", bearer.as_str());
+    // (device at, member at, credential, extra body, inspect says, claim status)
+    for (at, from, who, extra, near, want) in [
+        (Some(home), Some(home), browser, json!({}), "yes", 200),
+        (Some(home), Some(away), browser, json!({}), "no", 403),
+        (
+            Some(home),
+            Some(away),
+            browser,
+            json!({ "typed": false }),
+            "no",
+            403,
+        ),
+        (
+            Some(home),
+            Some(away),
+            browser,
+            json!({ "typed": "true" }),
+            "no",
+            403,
+        ),
+        (
+            Some(home),
+            Some(away),
+            browser,
+            json!({ "typed": true }),
+            "no",
+            200,
+        ),
+        (Some(home), Some(v6), browser, json!({}), "unknown", 403),
+        (None, Some(home), browser, json!({}), "unknown", 403),
+        (Some(home), None, browser, json!({}), "unknown", 403),
+        // An app from before the field asks in its own sheet.
+        (Some(home), Some(away), phone, json!({}), "no", 200),
+        (
+            Some(home),
+            Some(away),
+            phone,
+            json!({ "typed": false }),
+            "no",
+            403,
+        ),
+        (
+            Some(home),
+            Some(away),
+            phone,
+            json!({ "typed": null }),
+            "no",
+            403,
+        ),
+    ] {
+        let ip = |a: Option<&'static str>| a.map(|a| ("cf-connecting-ip", a));
+        let start: Vec<_> = ip(at).into_iter().collect();
+        let code = post(&app, "/start", DEVICE, &start).await.json()["code"].clone();
+        let mut headers = vec![who];
+        headers.extend(ip(from));
+        let mut body = extra.clone();
+        body["code"] = code.clone();
+        let seen = post(&app, "/inspect", &body.to_string(), &headers).await;
+        assert_eq!(seen.json()["same_network"], near, "{at:?} {from:?}");
+        let r = post(&app, "/claim", &body.to_string(), &headers).await;
+        assert_eq!(
+            r.status, want,
+            "{at:?} {from:?} {} {extra}: {}",
+            who.0, r.text
+        );
+        if want == 403 {
+            assert_eq!(r.text, r#"{"error":"confirm_required"}"#);
+            let code = code.as_str().unwrap();
+            let poll = post(&app, "/poll", &poll_body(code, "ulid-tv-1"), &start).await;
+            assert_eq!(poll.text, r#"{"status":"pending"}"#);
+        }
+    }
+}
+
+/// The approving session's role, whether the box was ticked, and what the
+/// linked device can then do.
+#[tokio::test]
+async fn a_linked_device_is_admin_only_when_an_admin_allows_it() {
+    let (_db, st) = state().await;
+    add_member(&st.pool, PLEX, "admin", "plex").await;
+    add_member(&st.pool, APPLE, "user", "apple").await;
+    let app = crate::router(st.clone());
+    let link = |credential: (&'static str, String), extra: Value| {
+        let app = &app;
+        async move {
+            let code = started(app).await;
+            let mut body = json!({ "code": code, "typed": true });
+            body.as_object_mut()
+                .unwrap()
+                .extend(extra.as_object().unwrap().clone());
+            let headers = [(credential.0, credential.1.as_str())];
+            let r = post(app, "/claim", &body.to_string(), &headers).await;
+            assert_eq!(r.status, 200, "{}", r.text);
+            let done = post(app, "/poll", &poll_body(&code, "ulid-tv-1"), &[]).await;
+            let done = done.json();
+            let bearer = format!("Bearer {}", done["token"].as_str().unwrap());
+            let auth = [("authorization", bearer.as_str())];
+            let me = call(app, "GET", "/api/me", &auth, None).await;
+            assert_eq!(me.json()["user"]["role"], done["user"]["role"]);
+            let admin = call(app, "GET", "/api/admin/devices", &auth, None).await;
+            (
+                done["user"]["role"].as_str().unwrap().to_string(),
+                admin.status,
+                bearer,
+            )
+        }
+    };
+    let owner = || ("cookie", cookie(&st, PLEX, "owner", Role::Admin));
+    let member = || ("cookie", cookie(&st, APPLE, "p", Role::User));
+    let yes = json!({ "allow_admin": true });
+
+    for extra in [
+        json!({}),
+        json!({ "allow_admin": false }),
+        json!({ "allow_admin": "true" }),
+    ] {
+        let (role, admin, _) = link(owner(), extra.clone()).await;
+        assert_eq!((role.as_str(), admin), ("user", 403), "{extra}");
+    }
+    let (role, admin, allowed) = link(owner(), yes.clone()).await;
+    assert_eq!((role.as_str(), admin), ("admin", 200));
+    let (role, admin, _) = link(member(), yes.clone()).await;
+    assert_eq!((role.as_str(), admin), ("user", 403));
+
+    // A linked device passes on no more than it has.
+    let (_, _, plain) = link(owner(), json!({})).await;
+    let (role, admin, _) = link(("authorization", plain), yes.clone()).await;
+    assert_eq!((role.as_str(), admin), ("user", 403));
+    let (role, admin, _) = link(("authorization", allowed.clone()), yes).await;
+    assert_eq!((role.as_str(), admin), ("admin", 200));
+
+    // The owner's phone app from before the field approves a TV as it always
+    // has; once an app sends the field, only true counts.
+    let phone = || ("authorization", allowed.clone());
+    let (role, admin, _) = link(phone(), json!({})).await;
+    assert_eq!((role.as_str(), admin), ("admin", 200));
+    for extra in [
+        json!({ "allow_admin": false }),
+        json!({ "allow_admin": null }),
+    ] {
+        let (role, admin, _) = link(phone(), extra.clone()).await;
+        assert_eq!((role.as_str(), admin), ("user", 403), "{extra}");
+    }
+}
+
+/// Devices signed in before the flag existed keep the member's role.
+#[tokio::test]
+async fn a_token_row_without_the_flag_keeps_the_members_role() {
+    let (_db, st) = state().await;
+    add_member(&st.pool, PLEX, "admin", "plex").await;
+    let token = device_token(&st, PLEX, "01HABCDEFGHJKMNPQRSTVWXYZ0", "Old TV").await;
+    // The insert a server without 0014 made: the column takes its default.
+    let mut conn = st.pool.acquire().await.unwrap();
+    for sql in [
+        "CREATE TEMP TABLE old AS SELECT jti, sub, device_id, device_name, username, platform, \
+         server_id, kid, issued_at, expires_at FROM device_tokens",
+        "DELETE FROM device_tokens",
+        "INSERT INTO device_tokens (jti, sub, device_id, device_name, username, platform, \
+         server_id, kid, issued_at, expires_at) SELECT * FROM old",
+    ] {
+        sqlx::query(sql).execute(&mut *conn).await.unwrap();
+    }
+    drop(conn);
+    let auth = format!("Bearer {token}");
+    let headers = [("authorization", auth.as_str())];
+    let me = call(&crate::router(st), "GET", "/api/me", &headers, None).await;
+    assert_eq!(me.json()["user"]["role"], "admin", "{}", me.text);
+}
+
+#[test]
+fn a_network_is_an_ipv4_address_or_an_ipv6_64() {
+    let of = |v: &str, trust| {
+        let mut h = HeaderMap::new();
+        h.insert("cf-connecting-ip", v.parse().unwrap());
+        network(&h, trust)
+    };
+    assert_eq!(of("198.51.100.7", true).as_deref(), Some("198.51.100.7"));
+    assert_eq!(of("::ffff:198.51.100.7", true), of("198.51.100.7", true));
+    assert_eq!(of("2001:db8:1:2::9", true), of("2001:db8:1:2:f::1", true));
+    assert_ne!(of("2001:db8:1:3::9", true), of("2001:db8:1:2::9", true));
+    assert_eq!(of("nonsense", true), None);
+    assert_eq!(of("198.51.100.7", false), None);
+    assert_eq!(network(&HeaderMap::new(), true), None);
 }

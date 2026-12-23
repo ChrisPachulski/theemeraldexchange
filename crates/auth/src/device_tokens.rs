@@ -39,6 +39,8 @@ impl Keys {
 pub struct MintInput<'a> {
     pub sub: &'a str,
     pub role: Role,
+    /// False: the device is a plain member whatever the member's role is.
+    pub admin_allowed: bool,
     pub auth_mode: AuthMode,
     /// Client-generated ULID kept in the device keychain.
     pub device_id: &'a str,
@@ -100,8 +102,8 @@ pub async fn mint(pool: &SqlitePool, keys: &Keys, input: &MintInput<'_>) -> Resu
     let token = device_token::encrypt(&keys.keys[DEFAULT_KID], DEFAULT_KID, &claims);
     sqlx::query(
         "INSERT INTO device_tokens \
-         (jti, sub, device_id, device_name, username, platform, server_id, kid, issued_at, expires_at) \
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+         (jti, sub, device_id, device_name, username, platform, server_id, kid, issued_at, expires_at, admin_allowed) \
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
     )
     .bind(&jti)
     .bind(input.sub)
@@ -113,6 +115,7 @@ pub async fn mint(pool: &SqlitePool, keys: &Keys, input: &MintInput<'_>) -> Resu
     .bind(DEFAULT_KID)
     .bind(iso_secs(now))
     .bind(iso_secs(exp))
+    .bind(input.admin_allowed)
     .execute(pool)
     .await?;
     Ok(token)

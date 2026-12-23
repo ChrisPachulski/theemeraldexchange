@@ -111,6 +111,7 @@ fn mint_input<'a>(sub: &'a str, auth_mode: AuthMode, name: &'a str) -> MintInput
     MintInput {
         sub,
         role: Role::User,
+        admin_allowed: true,
         auth_mode,
         device_id: "01ARZ3NDEKTSV4RRFFQ69G5FAV",
         device_platform: "tvos",

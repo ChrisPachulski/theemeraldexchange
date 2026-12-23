@@ -549,7 +549,7 @@
       "method": "POST",
       "no_media_core": false,
       "ok": 200,
-      "optional": true,
+      "optional": false,
       "or_token": null,
       "path": "/api/auth/device/link/inspect",
       "purpose": "a signed-in member sees what a link code would sign in",

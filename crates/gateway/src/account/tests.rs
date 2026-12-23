@@ -54,6 +54,7 @@ async fn pair(st: &AppState, sub: &str, device_id: &str) -> String {
         &auth::device_tokens::MintInput {
             sub,
             role: auth::Role::User,
+            admin_allowed: true,
             auth_mode: auth::AuthMode::parse(sub.split(':').next().unwrap()).unwrap(),
             device_id,
             device_platform: "tvos",
