@@ -60,6 +60,20 @@ test('the tuner shows its signal, scans with progress, and channels switch on an
   await expect(dialog).toHaveCount(0)
 })
 
+test('a tuner is removed after a warning, not while it is in use', async ({ page }) => {
+  const state = await mockAntenna(page, { busy: true })
+  const dialog = await openAntenna(page)
+  await dialog.getByRole('button', { name: 'Remove tuner' }).click()
+  const ask = page.locator('dialog.confirm')
+  await expect(ask).toContainText('recordings scheduled on it won’t happen')
+  await ask.getByRole('button', { name: 'Remove tuner' }).click()
+  await expect(ask).toContainText('The tuner is busy.')
+  state.busy = false
+  await ask.getByRole('button', { name: 'Remove tuner' }).click()
+  await expect(dialog).toContainText('No tuner yet.')
+  expect(sent(state, 'DELETE', '/api/iptv/tuners/EMERALD1')).toHaveLength(2)
+})
+
 test('members get no tuner setup', async ({ page }) => {
   const state = await mockAntenna(page, { user: REGULAR_USER })
   await page.goto('/#/live')

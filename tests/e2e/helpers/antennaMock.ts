@@ -272,6 +272,8 @@ export async function mockAntenna(page: Page, over: Partial<AntennaState> & { us
   })
 
   await page.route('**/api/iptv/**', (route) => {
+    // A hint that a channel may be opened next, not a request to play it.
+    if (new URL(route.request().url()).searchParams.get('intent') === 'warm') return route.fulfill({ status: 204 })
     const { method, path, body, id } = called(route)
     if (path.includes('/tuners')) return tuners(route, method, path, body, id)
     if (path.endsWith('/grant')) return route.fulfill(state.busy ? json(BUSY, 503) : json({ url: '/api/iptv/none.m3u8', delivery: 'hls', sessionId: 's1', source: 'tuner' }))
@@ -352,6 +354,11 @@ export async function mockAntenna(page: Page, over: Partial<AntennaState> & { us
     if (path.includes('/channels/')) {
       if (body.enabled) state.disabled.delete(Number(id))
       else state.disabled.add(Number(id))
+      return route.fulfill(json({ ok: true }))
+    }
+    if (method === 'DELETE') {
+      if (state.busy) return route.fulfill(json({ error: 'tuner_in_use' }, 409))
+      state.devices = false
       return route.fulfill(json({ ok: true }))
     }
     if (method === 'POST') return route.fulfill(json({ error: 'tuner_unreachable' }, 502))

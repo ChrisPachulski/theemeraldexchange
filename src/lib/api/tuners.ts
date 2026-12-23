@@ -1,7 +1,7 @@
 // Network tuners (antenna TV): the admin routes under /api/iptv/tuners
 // (docs/API.md). Every one of them is admin-only server-side.
 import { errorCode, errorStatus } from './errors'
-import { get, post } from './iptv'
+import { del, get, post } from './iptv'
 
 export type TunerStatus = {
   /** "tuner0" */
@@ -63,6 +63,8 @@ const SLOW = { timeoutMs: 60_000 }
 export const tunersApi = {
   list: () => get<TunerList>('/tuners'),
   add: (host: string) => post<TunerDevice>('/tuners', { host }, SLOW),
+  /** Forget a tuner and its channels, until someone adds it again. */
+  remove: (id: string) => del(device(id)),
   /** `found`: ids of the devices that answered this pass. */
   discover: () => post<TunerList & { found: string[] }>('/tuners/discover', undefined, SLOW),
   scanStatus: (id: string) => get<ScanStatus>(`${device(id)}/scan`),
@@ -82,7 +84,9 @@ export function tunerError(err: unknown): string {
     case 'not_a_tuner':
       return 'Something answered, but it isn’t an antenna tuner.'
     case 'tuner_in_use':
-      return 'The tuner is busy. Stop live TV and recordings on it, then scan again.'
+      return 'The tuner is busy. Stop live TV and recordings on it, then try again.'
+    case 'tuner_configured':
+      return 'This tuner is set in the server’s own settings. Take it out there first.'
     case 'scan_not_possible':
       return 'This tuner can’t scan for channels right now.'
     case 'unknown_device':

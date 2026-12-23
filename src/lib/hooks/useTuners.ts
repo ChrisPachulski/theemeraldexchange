@@ -40,6 +40,10 @@ export function useAddTuner() {
   return useMutation({ mutationFn: tunersApi.add, onSuccess: useTunersChanged() })
 }
 
+export function useRemoveTuner() {
+  return useMutation({ mutationFn: tunersApi.remove, onSuccess: useTunersChanged() })
+}
+
 /** Scan progress from the device, polled only while a scan runs (whoever
  *  started it). When it ends the lineup is fetched again: the server's own
  *  import may still be a moment away. */

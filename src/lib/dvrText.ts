@@ -63,6 +63,7 @@ export function tunersTaken(loser: DvrRecording, all: readonly DvrRecording[]): 
 
 /** "Lost to X at 8:00 PM because both tuners are in use." */
 export function conflictLine(r: DvrRecording, all: readonly DvrRecording[]): string {
+  if (r.conflict?.reason === 'tuner_removed') return 'The tuner for this channel was removed.'
   const winner = r.conflict?.lost_to_title
   if (!winner) return `No tuner is free at ${clockTime(r.start_utc)}.`
   const n = tunersTaken(r, all)
@@ -99,6 +100,7 @@ export function missingLine(r: { partial?: boolean; gap_secs?: number | null; ga
 /** Why a finished recording has nothing to play. */
 export function failureLine(r: DvrRecording): string | null {
   if (!r.error) return null
+  if (r.error.startsWith('tuner removed')) return 'The tuner for this channel was removed.'
   return r.error.startsWith('conflict:') ? 'No tuner was free when it aired.' : r.error
 }
 

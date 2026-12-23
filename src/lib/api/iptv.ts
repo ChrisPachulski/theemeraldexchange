@@ -63,7 +63,7 @@ export async function post<T>(
   return (text ? JSON.parse(text) : undefined) as T
 }
 
-async function del(path: string, opts?: RequestOpts): Promise<void> {
+export async function del(path: string, opts?: RequestOpts): Promise<void> {
   const { signal, timeout } = withTimeout(opts)
   let res: Response
   try {

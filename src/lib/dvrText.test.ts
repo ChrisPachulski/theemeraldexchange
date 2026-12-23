@@ -56,6 +56,8 @@ describe('conflictLine', () => {
     const r = lost({ conflict: { lost_to: null, lost_to_title: null, reason: 'no_tuner' } })
     expect(conflictLine(r, [r])).toBe(`No tuner is free at ${clockTime(r.start_utc)}.`)
     expect(conflictLine(lost(), [])).toContain('every tuner is in use')
+    const gone = lost({ conflict: { lost_to: null, lost_to_title: null, reason: 'tuner_removed' } })
+    expect(conflictLine(gone, [gone])).toBe('The tuner for this channel was removed.')
   })
 })
 
@@ -90,6 +92,7 @@ describe('labels', () => {
     expect(episodeLabel({ season: null, episode: 5, sub_title: null })).toBe('Episode 5')
     expect(episodeLabel({})).toBeNull()
     expect(failureLine(rec('x', 0, 1, { error: 'conflict: no_tuner, lost to y' }))).toBe('No tuner was free when it aired.')
+    expect(failureLine(rec('x', 0, 1, { error: 'tuner removed: no longer set up' }))).toBe('The tuner for this channel was removed.')
     const rule = { new_only: false, any_channel: true, keep_last: null, priority: 7 } as DvrRule
     expect(ruleSummary(rule)).toBe('All episodes -- Any channel -- Keep all -- Custom (7) priority')
   })

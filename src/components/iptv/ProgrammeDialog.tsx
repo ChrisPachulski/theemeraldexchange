@@ -67,7 +67,7 @@ export function ProgrammeDialog({
           <p className="dvr-sheet__desc">{programme.description?.trim() || 'No description available.'}</p>
           {dvrEnabled &&
             (isAdmin ? (
-              <RecordProgramme input={input} />
+              <RecordProgramme input={input} antenna={isAntenna(channel)} />
             ) : (
               <p className="dvr-sheet__note">Only a household admin can schedule recordings.</p>
             ))}
@@ -77,7 +77,7 @@ export function ProgrammeDialog({
   )
 }
 
-function RecordProgramme({ input }: { input: DvrScheduleInput }) {
+function RecordProgramme({ input, antenna }: { input: DvrScheduleInput; antenna: boolean }) {
   const recordings = useDvrRecordings()
   const [created, setCreated] = useState<DvrRuleCreated | null>(null)
   const [series, setSeries] = useState(false)
@@ -94,6 +94,7 @@ function RecordProgramme({ input }: { input: DvrScheduleInput }) {
       ) : series ? (
         <RecordSeries
           input={input}
+          antenna={antenna}
           onBack={() => {
             setSeries(false)
             keepFocus()
@@ -198,10 +199,12 @@ function RecordThis({
 
 function RecordSeries({
   input,
+  antenna,
   onBack,
   onSaved,
 }: {
   input: DvrScheduleInput
+  antenna: boolean
   onBack: () => void
   onSaved: (created: DvrRuleCreated) => void
 }) {
@@ -211,8 +214,9 @@ function RecordSeries({
     any_channel: false,
     keep_last: null,
     priority: 0,
-    pad_start_secs: DEFAULT_PAD_START_SECS,
-    pad_stop_secs: DEFAULT_PAD_STOP_SECS,
+    // The provider allows few connections: extra minutes there are asked for.
+    pad_start_secs: antenna ? DEFAULT_PAD_START_SECS : 0,
+    pad_stop_secs: antenna ? DEFAULT_PAD_STOP_SECS : 0,
   })
   const save = () => {
     if (!create.isPending) create.mutate({ from: input, options }, { onSuccess: onSaved })

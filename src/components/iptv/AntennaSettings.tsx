@@ -3,12 +3,14 @@ import { tunerError, type TunerDevice, type TunerStatus } from '../../lib/api/tu
 import {
   useAddTuner,
   useDiscoverTuners,
+  useRemoveTuner,
   useSetTunerChannel,
   useTunerLineup,
   useTuners,
   useTunerScan,
 } from '../../lib/hooks/useTuners'
 import { useModalA11y } from '../../lib/hooks/useModalA11y'
+import { useConfirm } from '../confirm/useConfirm'
 
 const plural = (n: number, one: string) => `${n} ${one}${n === 1 ? '' : 's'}`
 
@@ -139,7 +141,34 @@ function Device({ device }: { device: TunerDevice }) {
       )}
       <Scan device={device} />
       <Channels device={device} />
+      <Remove device={device} name={name} />
     </section>
+  )
+}
+
+function Remove({ device, name }: { device: TunerDevice; name: string }) {
+  const remove = useRemoveTuner()
+  const confirm = useConfirm()
+  const ask = () =>
+    confirm({
+      title: `Remove ${name}?`,
+      body: 'Its channels leave the guide, and recordings scheduled on it won’t happen. Finished recordings stay.',
+      confirmLabel: 'Remove tuner',
+      onConfirm: () =>
+        remove.mutateAsync(device.deviceId).then(
+          () => undefined,
+          (err: unknown) => {
+            throw new Error(tunerError(err))
+          },
+        ),
+    })
+
+  return (
+    <div className="dvr-actions">
+      <button type="button" className="dvr-btn dvr-btn--danger" onClick={ask}>
+        Remove tuner
+      </button>
+    </div>
   )
 }
 
