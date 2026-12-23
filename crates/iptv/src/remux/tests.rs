@@ -482,10 +482,19 @@ async fn recovery_a_busy_input_without_a_first_segment_cannot_hold_the_slot_fore
     // A live socket can keep passing the per-read timeout without ever
     // yielding usable video. Even the output header is not a segment.
     let r = r(&format!("{OUTPUT}{LIVE}"));
+    let dialed = Instant::now();
     let s = r.start("74", "plex:test").unwrap();
+    // The supervisor reads the spawn time on its first poll. Let it run
+    // now: a stub that is already up would let `launched` return without
+    // yielding, and the clock would move before the limit was set.
+    tokio::task::yield_now().await;
     r.launched(1).await;
     tokio::time::pause();
-    tokio::time::advance(Duration::from_secs(15)).await;
+    // The limit runs from the spawn, and the launch above took real time
+    // (seconds on a busy machine). Go to 15 s after the dial, not to 15 s
+    // after whenever the stub came up.
+    let at = dialed + Duration::from_secs(15);
+    tokio::time::advance(at.saturating_duration_since(Instant::now())).await;
     tokio::task::yield_now().await;
     assert!(
         r.remux.is_active(&s.session_id),
