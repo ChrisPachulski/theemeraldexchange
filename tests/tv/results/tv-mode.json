@@ -5,7 +5,7 @@
     "height": 1080
   },
   "url": "/?tv=1#/<route>",
-  "generatedAt": "2026-12-23T03:00:18.173Z",
+  "generatedAt": "2026-12-23T05:55:14.688Z",
   "routes": {
     "home": {
       "landed": "home",
@@ -14,12 +14,14 @@
       "reachable": 38,
       "reachablePct": 100,
       "walk": {
-        "statesVisited": 39,
-        "presses": 156,
+        "statesVisited": 40,
+        "presses": 160,
         "truncated": false,
         "remounted": 0
       },
       "unreached": [],
+      "views": {},
+      "viewsAllReachable": true,
       "textNodes": 118,
       "textUnder24": 0,
       "textUnder24BySize": {},
@@ -65,6 +67,8 @@
         "remounted": 0
       },
       "unreached": [],
+      "views": {},
+      "viewsAllReachable": true,
       "textNodes": 13,
       "textUnder24": 0,
       "textUnder24BySize": {},
@@ -110,6 +114,24 @@
         "remounted": 0
       },
       "unreached": [],
+      "views": {
+        "switch: Discover": {
+          "controls": 14,
+          "reachable": 14,
+          "unreached": []
+        },
+        "switch: Browse": {
+          "controls": 39,
+          "reachable": 39,
+          "unreached": []
+        },
+        "switch: In library28": {
+          "controls": 65,
+          "reachable": 65,
+          "unreached": []
+        }
+      },
+      "viewsAllReachable": true,
       "textNodes": 18,
       "textUnder24": 0,
       "textUnder24BySize": {},
@@ -155,6 +177,24 @@
         "remounted": 0
       },
       "unreached": [],
+      "views": {
+        "switch: Discover": {
+          "controls": 14,
+          "reachable": 14,
+          "unreached": []
+        },
+        "switch: Browse": {
+          "controls": 39,
+          "reachable": 39,
+          "unreached": []
+        },
+        "switch: In library30": {
+          "controls": 69,
+          "reachable": 69,
+          "unreached": []
+        }
+      },
+      "viewsAllReachable": true,
       "textNodes": 18,
       "textUnder24": 0,
       "textUnder24BySize": {},
@@ -200,6 +240,26 @@
         "remounted": 0
       },
       "unreached": [],
+      "views": {
+        "switch: Guide": {
+          "controls": 79,
+          "reachable": 78,
+          "unreached": [
+            "button.epg-guide__chan-play:108US PBS"
+          ]
+        },
+        "switch: Channels": {
+          "controls": 52,
+          "reachable": 52,
+          "unreached": []
+        },
+        "switch: Favorites": {
+          "controls": 25,
+          "reachable": 25,
+          "unreached": []
+        }
+      },
+      "viewsAllReachable": false,
       "textNodes": 121,
       "textUnder24": 0,
       "textUnder24BySize": {},
@@ -245,6 +305,8 @@
         "remounted": 0
       },
       "unreached": [],
+      "views": {},
+      "viewsAllReachable": true,
       "textNodes": 124,
       "textUnder24": 0,
       "textUnder24BySize": {},
@@ -290,6 +352,8 @@
         "remounted": 0
       },
       "unreached": [],
+      "views": {},
+      "viewsAllReachable": true,
       "textNodes": 49,
       "textUnder24": 0,
       "textUnder24BySize": {},
@@ -335,6 +399,8 @@
         "remounted": 0
       },
       "unreached": [],
+      "views": {},
+      "viewsAllReachable": true,
       "textNodes": 35,
       "textUnder24": 0,
       "textUnder24BySize": {},
@@ -380,6 +446,14 @@
         "remounted": 0
       },
       "unreached": [],
+      "views": {
+        "albums of the first artist": {
+          "controls": 11,
+          "reachable": 11,
+          "unreached": []
+        }
+      },
+      "viewsAllReachable": true,
       "textNodes": 25,
       "textUnder24": 0,
       "textUnder24BySize": {},

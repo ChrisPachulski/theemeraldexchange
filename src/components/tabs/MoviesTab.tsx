@@ -649,6 +649,9 @@ export function MoviesTab() {
               ? 'Awaiting download'
               : null
         }
+        playCheck={
+          !mediaEnabled || localMovieId != null ? undefined : localMovieIdx.isError ? 'failed' : localMovieIdx.isPending ? 'pending' : undefined
+        }
         onPlayDirect={
           viewing && localMovieId != null
             ? () => {

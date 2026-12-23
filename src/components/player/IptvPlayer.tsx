@@ -1044,6 +1044,8 @@ export default function IptvPlayer({
               xhr.setRequestHeader('Authorization', authorization)
             }
             xhr.addEventListener('readystatechange', () => {
+              // Segment requests are binary, and reading their responseText throws.
+              if (xhr.responseType !== '' && xhr.responseType !== 'text') return
               if (xhr.readyState >= 3 && xhr.status >= 400 && xhr.responseText) {
                 lastErrorResponse = { code: xhr.status, body: xhr.responseText }
               }

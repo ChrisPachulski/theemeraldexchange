@@ -700,3 +700,74 @@ html.tv .home__entries {
 html.tv .top-nav__here {
   margin-top: 0.35rem;
 }
+
+/* ── "Part of this screen couldn't be loaded" (failures.ts) ───────────────
+   Pinned inside the safe area; inside the top sheet when one
+   is open (a modal <dialog> is in the top layer, so it must be a child). */
+html.tv .tv-failed {
+  position: fixed;
+  /* Top right, under the account control: clear of the bars some screens
+     pin along the bottom, and one press Down from Account. */
+  top: calc(var(--pod-inset) + var(--pod-h) + 1.6rem);
+  right: var(--tv-safe-x);
+  z-index: 2000;
+  display: flex;
+  align-items: center;
+  gap: 1rem;
+  max-width: calc(100vw - 2 * var(--tv-safe-x));
+  padding: 0.6rem 0.75rem 0.6rem 1.1rem;
+  border: 1px solid rgba(255, 120, 120, 0.5);
+  border-radius: 0.6rem;
+  background: rgb(24, 14, 14);
+  color: rgb(255, 214, 214);
+  font-size: 1rem;
+  line-height: 1.3;
+}
+
+html.tv .tv-failed__retry {
+  flex: none;
+  padding: 0.4rem 1rem;
+  border: 1px solid rgba(255, 255, 255, 0.35);
+  border-radius: 0.45rem;
+  background: rgba(255, 255, 255, 0.08);
+  color: inherit;
+  font: inherit;
+  font-weight: 600;
+}
+
+html.tv-playing .tv-failed {
+  display: none;
+}
+
+/* ── The ring is never cut off ────────────────────────────────────────────
+   A box that scrolls sideways clips upwards and downwards too, and a box
+   with overflow: hidden clips all round: a card at its edge lost the left
+   and top of its ring. Rows get room for the ring (and give the same back
+   as negative margin, so nothing moves); boxes that must stay tight (a
+   segmented switch, a card whose button fills it, the guide's cells) draw
+   the ring inside the control instead. */
+html.tv .library-shelf__row,
+html.tv .trending__row,
+html.tv .downloads-tab__recent-row,
+html.tv .detail__season-tabs,
+html.tv .alpha {
+  padding: 0.7rem;
+  margin: -0.7rem;
+  scroll-padding: 0.7rem;
+}
+
+/* Home's rows already run from edge to edge of the picture with the safe
+   margin as their side padding: only above and below is new there. */
+html.tv .home .trending__row {
+  padding: 0.7rem var(--home-gutter);
+  margin: -0.7rem 0 -0.7rem calc(-1 * var(--home-gutter));
+}
+
+html.tv .iptv-tab__viewtoggle button:focus,
+html.tv .iptv-channel-card__play:focus,
+html.tv .epg-guide__chan-play:focus,
+html.tv .epg-guide__chan-fav:focus,
+html.tv .epg-guide__prog:focus {
+  outline-offset: -0.2rem;
+  box-shadow: none;
+}

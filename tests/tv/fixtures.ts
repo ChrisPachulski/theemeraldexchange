@@ -275,6 +275,7 @@ export async function installTvMocks(page: Page, opts: TvMockOptions = {}): Prom
         ],
       }))
     }
+    if (p === '/api/watchlist') return route.fulfill(json({ items: [] }))
     if (p === '/api/media/youtube/channels') {
       return route.fulfill(json({ items: [{ name: 'PBS', video_count: 3, latest_upload: '2026-10-01' }, { name: 'NASA', video_count: 2, latest_upload: '2026-09-01' }] }))
     }

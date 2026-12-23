@@ -12,6 +12,12 @@ function overlap(a0: number, a1: number, b0: number, b1: number): number {
   return Math.min(a1, b1) - Math.max(a0, b0)
 }
 
+function inside(inner: Box, outer: Box): boolean {
+  if (inner.left < outer.left - EPS || inner.right > outer.right + EPS || inner.top < outer.top - EPS || inner.bottom > outer.bottom + EPS) return false
+  // Strictly smaller: two boxes of the same size are not nested.
+  return inner.right - inner.left < outer.right - outer.left - EPS || inner.bottom - inner.top < outer.bottom - outer.top - EPS
+}
+
 /** Lower is better; Infinity = not in that direction.
  *
  *  A candidate qualifies when it lies beyond the origin along the axis. Among
@@ -22,6 +28,29 @@ export function score(from: Box, to: Box, dir: Direction): number {
   const horizontal = dir === 'left' || dir === 'right'
   const fc = { x: (from.left + from.right) / 2, y: (from.top + from.bottom) / 2 }
   const tc = { x: (to.left + to.right) / 2, y: (to.top + to.bottom) / 2 }
+  // One box inside the other (a star and a Guide button drawn on a card
+  // whose play button covers the whole card): neither is "beyond" the other,
+  // so position inside decides.
+  const toInFrom = inside(to, from)
+  const fromInTo = !toInFrom && inside(from, to)
+  if (toInFrom || fromInTo) {
+    const outer = toInFrom ? from : to
+    const dx = (tc.x - fc.x) / Math.max(1, (outer.right - outer.left) / 2)
+    const dy = (tc.y - fc.y) / Math.max(1, (outer.bottom - outer.top) / 2)
+    const along = dir === 'right' ? dx : dir === 'left' ? -dx : dir === 'down' ? dy : -dy
+    if (along <= 0.02) return Infinity
+    const dist = Math.abs(tc.x - fc.x) + Math.abs(tc.y - fc.y)
+    if (toInFrom) {
+      // Into the card: the inner control lies mostly that way (a corner
+      // counts as up/down, so Left/Right still run along a row of cards).
+      if (horizontal !== Math.abs(dx) > 1.5 * Math.abs(dy)) return Infinity
+      return dist * 0.001
+    }
+    // Out to the card it sits on: after a sibling drawn on the same card
+    // that way (nearer than the card's edge), before anything beyond the card.
+    const edge = dir === 'up' ? from.top - to.top : dir === 'down' ? to.bottom - from.bottom : dir === 'left' ? from.left - to.left : to.right - from.right
+    return Math.max(0, edge - 0.5)
+  }
   let travel: number
   let ahead: boolean
   if (dir === 'right') {

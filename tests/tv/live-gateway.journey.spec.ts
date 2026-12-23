@@ -305,13 +305,12 @@ test('a channel the provider refuses (404) is offline within seconds, and back w
 // test.fail(), is expected not to hold today. When it does, Playwright reports
 // "expected to fail, but passed": delete the test.fail() line.
 
-test('known gap: the Channels view\u2019s own "Open guide" button can be reached by remote', async ({ page }) => {
+test('the Channels view\u2019s own "Open guide" button can be reached by remote', async ({ page }) => {
   const { remote } = await pairAndOpenLive(page)
   await remote.goTo(page.getByRole('button', { name: 'Channels', exact: true }))
   await remote.ok()
   await remote.goTo(page.getByRole('button', { name: `Watch ${NORTH.name} live` }))
   // The card's play button covers the whole card, and the guide and favourite
-  // buttons lie inside its box: no arrow leads from one to the other.
-  test.fail()
+  // buttons lie inside its box: arrows lead into the card and back out.
   await remote.goTo(page.getByRole('button', { name: `Open guide for ${NORTH.name}` }))
 })

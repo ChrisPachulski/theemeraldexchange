@@ -17,6 +17,7 @@
 import { isBackspace, registerPlatformKeys, remoteKey, type RemoteKey } from './keys'
 import { dropOrphanLayers, isTvLayer, openOsk, openPicker, type TvLayer } from './layers'
 import { prefersNativeIme } from './mode'
+import { apiQuiet, installPendingTracker } from './pending'
 import { score, type Box, type Direction } from './spatial'
 
 const CONTROL_SEL =
@@ -24,6 +25,7 @@ const CONTROL_SEL =
   '[role=menuitemradio],[role=menuitemcheckbox],[role=option],[role=checkbox],[role=switch],[role=slider],[role=radio],[tabindex]'
 const OVERLAY_SEL = '[data-tv-layer],dialog[open],[role=dialog],[role=menu],[popover]'
 const PLAYER_SEL = '.iptv-player-modal'
+const NOTICE_SEL = '.tv-failed'
 const TEXT_TYPES = /^(text|search|email|url|tel|password|number|)$/
 
 let nativeIme = false
@@ -104,21 +106,28 @@ function box(el: Element): Box {
 
 // ── focus ────────────────────────────────────────────────────────────────
 
-function focusEl(el: HTMLElement) {
+let ownFocus = false
+
+function focusEl(el: HTMLElement, record = true) {
   // A text field is parked read-only while it merely holds focus, so a TV's
   // own keyboard does not pop up on every pass over it; Enter opens ours.
   if (isTextField(el) && !nativeIme && !el.readOnly) {
     el.readOnly = true
     el.setAttribute('data-tv-parked', '')
   }
-  el.focus({ preventScroll: true })
+  ownFocus = true
+  try {
+    el.focus({ preventScroll: true })
+  } finally {
+    ownFocus = false
+  }
   try {
     el.scrollIntoView({ block: 'center', inline: 'center' })
   } catch {
     el.scrollIntoView()
   }
   // Only where the viewer went, never where the app put the highlight.
-  if (userActed && !topOverlay()) lastFocus.set(routeKey(), placeOf(el))
+  if (record && userActed && !topOverlay()) lastFocus.set(routeKey(), placeOf(el))
 }
 
 /** The control nearest the top-left of a screen's content: where a viewer
@@ -132,7 +141,7 @@ function firstByPosition(root: ParentNode): HTMLElement | null {
     let s = r.top + r.left * 0.3
     // The screen's own content comes before chrome pinned over it (a bar of
     // section buttons), as long as that content is on screen.
-    if (fixedLayer(el) || r.top >= window.innerHeight || r.bottom <= 0) s += 100_000
+    if (fixedLayer(el) || el.closest(NOTICE_SEL) || r.top >= window.innerHeight || r.bottom <= 0) s += 100_000
     if (s < bestScore) {
       bestScore = s
       best = el
@@ -160,7 +169,7 @@ function initialTarget(scope: HTMLElement | null): HTMLElement | null {
     if (primary) return primary
     const preferred = scope.querySelector<HTMLElement>('[autofocus]')
     if (preferred && shown(preferred)) return preferred
-    const all = controlsIn(scope)
+    const all = controlsIn(scope).filter((el) => !el.closest(NOTICE_SEL))
     return all.filter((el) => !isCloseButton(el))[0] ?? all[0] ?? scope
   }
   const place = lastFocus.get(routeKey())
@@ -181,11 +190,17 @@ function ensureFocus() {
   if (active && active !== document.body && root.contains(active) && (active === scope || shown(active))) return
   const target = initialTarget(scope)
   if (!target) return
-  if (target === scope) {
-    if (!scope.hasAttribute('tabindex')) scope.tabIndex = -1
+  if (target === scope) focusScope(scope)
+  else focusEl(target, false)
+}
+
+function focusScope(scope: HTMLElement) {
+  if (!scope.hasAttribute('tabindex')) scope.tabIndex = -1
+  ownFocus = true
+  try {
     scope.focus({ preventScroll: true })
-  } else {
-    focusEl(target)
+  } finally {
+    ownFocus = false
   }
 }
 
@@ -203,6 +218,10 @@ function scrollParent(el: Element, horizontal: boolean): Element | null {
  *  entry bar, a dock), or null for page content. Walks offsetParent, which
  *  ends at a fixed box, so it costs a handful of steps. */
 function fixedLayer(el: HTMLElement): Element | null {
+  // The "couldn't be loaded" notice floats, but belongs to the screen or
+  // sheet it is in: arrows treat it as part of that content.
+  const notice = el.closest<HTMLElement>(NOTICE_SEL)
+  if (notice) return notice.parentElement && notice.parentElement !== document.body ? fixedLayer(notice.parentElement) : null
   let node: HTMLElement | null = el
   let last: HTMLElement = el
   while (node) {
@@ -217,14 +236,21 @@ function fixedLayer(el: HTMLElement): Element | null {
  *  layer only wins when nothing on the origin's own layer lies that way. */
 const OTHER_LAYER = 1_000_000
 
-function tryMove(from: Box, origin: HTMLElement | null, scope: ParentNode, dir: Direction, layer: Element | null): boolean {
+function tryMove(from: Box, origin: HTMLElement | null, scope: ParentNode, dir: Direction, layer: Element | null, sameLayerOnly = false): boolean {
   let best: HTMLElement | null = null
   let bestScore = Infinity
   for (const el of controlsIn(scope)) {
     if (el === origin) continue
     let s = score(from, box(el), dir)
     if (s === Infinity) continue
-    if (fixedLayer(el) !== layer) s += OTHER_LAYER
+    const elLayer = fixedLayer(el)
+    if (elLayer !== layer) {
+      if (sameLayerOnly) continue
+      // From one piece of pinned chrome to another (the account control to
+      // the section buttons) is a move within the chrome; page content that
+      // happens to have scrolled underneath it must not get in between.
+      if (!(layer && elLayer)) s += OTHER_LAYER
+    }
     if (s < bestScore) {
       bestScore = s
       best = el
@@ -238,6 +264,7 @@ function tryMove(from: Box, origin: HTMLElement | null, scope: ParentNode, dir: 
 /** Move focus; when nothing lies that way, scroll the nearest scroller (a
  *  virtualised list mounts its next rows) and look again. */
 function move(dir: Direction): boolean {
+  pending = null // the viewer has taken over
   const scope = topOverlay()
   const root: ParentNode = scope ?? document
   const active = document.activeElement as HTMLElement | null
@@ -248,23 +275,31 @@ function move(dir: Direction): boolean {
   }
   const from = box(active)
   const layer = fixedLayer(active)
-  if (tryMove(from, active, root, dir, layer)) return true
+  // The screen's own content first; more of it may only exist once scrolled
+  // to (a virtualised list). Chrome pinned over the page (a bar, a notice)
+  // is where an arrow goes when the content has nothing more that way.
+  if (tryMove(from, active, root, dir, layer, true)) return true
+  // From pinned chrome there is nothing to scroll into view: straight on to
+  // whatever lies that way.
+  if (layer) return tryMove(from, active, root, dir, layer)
   const horizontal = dir === 'left' || dir === 'right'
   const scroller = scrollParent(active, horizontal)
-  if (!scroller) return false
+  if (!scroller) return tryMove(from, active, root, dir, layer)
   const before = horizontal ? scroller.scrollLeft : scroller.scrollTop
   const sign = dir === 'right' || dir === 'down' ? 1 : -1
   const step = sign * Math.round((horizontal ? scroller.clientWidth : scroller.clientHeight) * 0.6)
   if (horizontal) scroller.scrollLeft = before + step
   else scroller.scrollTop = before + step
   const moved = (horizontal ? scroller.scrollLeft : scroller.scrollTop) - before
-  if (moved === 0) return false
+  if (moved === 0) return tryMove(from, active, root, dir, layer)
   const shifted: Box = horizontal
     ? { ...from, left: from.left - moved, right: from.right - moved }
     : { ...from, top: from.top - moved, bottom: from.bottom - moved }
   window.setTimeout(() => {
     const still = document.activeElement === active && active.isConnected ? active : null
-    tryMove(shifted, still, root, dir, layer)
+    // Fixed chrome did not move with the scroll: measure it from where the
+    // origin is now, not from the shifted box.
+    if (!tryMove(shifted, still, root, dir, layer, true) && still) tryMove(box(still), still, root, dir, layer)
   }, 60)
   return true
 }
@@ -553,7 +588,6 @@ function onKeyDown(e: KeyboardEvent) {
 
   const dir = DIRS[k]
   const scope = topOverlay()
-  if (scope) overlayTouched = true
   const player = scope && scope.matches(PLAYER_SEL) ? scope : null
   // A key can arrive before the focus pass has seen a player that just
   // opened; it must not land on the Close button the modal focused.
@@ -605,6 +639,12 @@ function onKeyDown(e: KeyboardEvent) {
     togglePlay(player)
     return
   }
+  if (pending || (scope && active === scope)) {
+    // The neutral place a screen or sheet holds focus on while its content
+    // is still arriving: OK does nothing there.
+    swallow(e)
+    return
+  }
   if (!active || active === document.body) {
     swallow(e)
     ensureFocus()
@@ -634,14 +674,109 @@ function onKeyDown(e: KeyboardEvent) {
 }
 
 let ensureTimer = 0
-let routeFocusUntil = 0
 let userActed = false
 const seenPlayers = new WeakSet<Element>()
 const promptsSeen = new WeakSet<Element>()
-// Has the viewer pressed a key since the top overlay opened? Tracked by
-// depth, not by element: a sheet may re-mount its <dialog> as data arrives.
-let overlayTouched = false
-let overlaySignature = ''
+
+// ── the opening highlight ────────────────────────────────────────────────
+//
+// A highlight the viewer can see never moves by itself. When a screen or a
+// sheet opens, focus is parked on a neutral place (nothing focused on a
+// screen, the sheet's own box in a sheet: no ring, OK does nothing, arrows
+// work) until its content has arrived: no API call in flight and a short
+// quiet after the last one. Then, or after SETTLE_MS at the latest, the
+// highlight is placed once. From then on only the viewer moves it; if the
+// control it is on goes away, the nearest sensible control takes over.
+const SETTLE_MS = 3000
+const HOLD_MS = 200
+type Pending = { key: string; since: number; choice: HTMLElement | null; seen: boolean }
+let pending: Pending | null = null
+let scopeKey = ''
+let routePending = false
+let pollTimer = 0
+let overlayCount = 0
+
+function keyOf(scope: HTMLElement | null): string {
+  if (!scope) return `r|${routeKey()}`
+  // By name, so a <dialog> re-mounted as its data arrives is the same sheet.
+  const name = scope.getAttribute('aria-label') ?? document.getElementById(scope.getAttribute('aria-labelledby') ?? '')?.textContent ?? ''
+  return `o${overlays().length}|${scope.tagName}|${name}`
+}
+
+/** Take the highlight off whatever the app focused and hold it neutrally. */
+function park(scope: HTMLElement | null) {
+  const active = document.activeElement as HTMLElement | null
+  if (scope) {
+    if (active === scope) return
+    // What the sheet itself chose to focus (Cancel in a confirm) is kept as
+    // its preference for when the highlight is placed.
+    if (pending && active && scope.contains(active) && isControl(active) && !isCloseButton(active)) pending.choice = active
+    focusScope(scope)
+  } else if (active && active !== document.body) {
+    ownFocus = true
+    try {
+      active.blur()
+    } finally {
+      ownFocus = false
+    }
+  }
+}
+
+function beginPending(scope: HTMLElement | null) {
+  pending = { key: keyOf(scope), since: Date.now(), choice: null, seen: !!scope }
+  park(scope)
+}
+
+/** The screen's own first control: in <main>, not pinned chrome. */
+function contentTarget(): HTMLElement | null {
+  const main = document.querySelector('main')
+  if (!main) return null
+  const preferred = main.querySelector<HTMLElement>('[data-tv-autofocus]')
+  if (preferred && shown(preferred)) return preferred
+  const first = firstByPosition(main)
+  return first && !fixedLayer(first) && !first.closest(NOTICE_SEL) ? first : null
+}
+
+/** Place the opening highlight if the scope is ready for it. True when
+ *  there is nothing left to wait for. */
+function resolvePending(scope: HTMLElement | null): boolean {
+  if (!pending) return true
+  const now = Date.now()
+  // HOLD_MS: a scope asks for its data in an effect, a moment after it is
+  // in the DOM; before that "nothing in flight" means nothing.
+  // The bounded wait runs from when the viewer can see the screen, not from
+  // when the app started loading its code.
+  if (!scope && !pending.seen) {
+    if (!controlsIn(document).length) return false
+    pending.seen = true
+    pending.since = now
+  }
+  const waited = now - pending.since
+  const ready = waited >= SETTLE_MS || (waited >= HOLD_MS && apiQuiet(now, 250, pending.since))
+  let target: HTMLElement | null
+  if (scope) {
+    if (!ready) return false
+    const choice = pending.choice
+    target = primaryIn(scope) ?? (choice && choice.isConnected && scope.contains(choice) && shown(choice) ? choice : null) ?? initialTarget(scope)
+    if (target === scope) target = null
+  } else {
+    // Where the viewer was on this screen is theirs: back there at once.
+    const place = lastFocus.get(routeKey())
+    target = place ? findPlace(place, document) : null
+    if (!target) {
+      if (!ready) return false
+      // Quiet with nothing of the screen's own on it yet (its code is still
+      // loading, or it is empty): wait out the bounded time before settling
+      // for the chrome around it.
+      target = contentTarget()
+      if (!target && waited >= SETTLE_MS) target = initialTarget(null)
+    }
+  }
+  if (!target) return false // nothing to highlight yet; stay neutral
+  pending = null
+  focusEl(target, false)
+  return true
+}
 
 /** A player opens on the picture, not on its Close button: Enter is
  *  play/pause until the viewer moves onto the controls. True the first time
@@ -665,50 +800,40 @@ function enterPlayer(player: HTMLElement): boolean {
 
 function settleFocus() {
   ensureSince = 0
+  window.clearTimeout(pollTimer)
   dropOrphanLayers()
   // The page chrome sits out a playing picture (tv.css: html.tv-playing).
   document.documentElement.classList.toggle('tv-playing', !!document.querySelector(PLAYER_SEL))
   syncOverlayHistory()
   const scope = topOverlay()
-  if (scope && scope.matches(PLAYER_SEL) && enterPlayer(scope)) return
-  // A different sheet on top (by name, so a re-mounted <dialog> is the same
-  // one): its primary action gets the opening focus again.
-  const signature = scope ? `${scope.tagName}|${scope.getAttribute('aria-label') ?? document.getElementById(scope.getAttribute('aria-labelledby') ?? '')?.textContent ?? ''}` : ''
-  if (signature !== overlaySignature) overlayTouched = false
-  overlaySignature = signature
-  if (scope && !scope.matches(PLAYER_SEL) && !overlayTouched) {
-    // A sheet's primary action holds focus until the viewer presses a key,
-    // even when it renders late (Play arrives after the library answers) and
-    // even though the dialog itself focused its first control (Close, or a
-    // link). Without a primary, an explicit focus the app chose is kept and
-    // only a Close button is passed over.
-    const active = document.activeElement as HTMLElement | null
-    const primary = primaryIn(scope)
-    const settled = active && scope.contains(active) && active !== scope && shown(active) && !isCloseButton(active)
-    const target = primary ?? (settled ? null : initialTarget(scope))
-    if (target && target !== scope && target !== active) {
-      focusEl(target)
-      return
+  overlayCount = document.querySelectorAll(OVERLAY_SEL).length
+  const key = keyOf(scope)
+  if (scope && scope.matches(PLAYER_SEL)) {
+    // A player has its own opening focus (the picture, or its question).
+    scopeKey = key
+    pending = null
+    if (enterPlayer(scope)) return
+  } else if (key !== scopeKey || (routePending && !scope)) {
+    scopeKey = key
+    if (scope) {
+      // Our own keyboard and option list are complete the moment they open.
+      if (isTvLayer(scope)) pending = null
+      else beginPending(scope)
+    } else if (routePending) {
+      routePending = false
+      beginPending(null)
+    } else {
+      pending = null // a sheet closed: focus goes back where it was
     }
   }
-  if (!scope && routeFocusUntil) {
-    // A new screen: move from the nav into its content once that renders.
-    // Content arrives in pieces (a shelf after its request), so until the
-    // viewer presses a key the choice is revised as better targets appear.
-    // There is no deadline: however late a shelf arrives, the opening
-    // highlight settles on the content, not on whatever was there first.
-    if (userActed) {
-      routeFocusUntil = 0
-    } else {
-      const main = document.querySelector('main')
-      const place = lastFocus.get(routeKey())
-      const back = place && main ? findPlace(place, main) : null
-      const first = back ?? (main ? (main.querySelector<HTMLElement>('[data-tv-autofocus]') ?? firstByPosition(main)) : null)
-      if (first && shown(first)) {
-        if (first !== document.activeElement) focusEl(first)
-        return
-      }
-    }
+  if (pending) {
+    if (pending.key !== key) pending = null
+    else if (!resolvePending(scope)) {
+      // Not ready: look again shortly (an answer landing changes nothing in
+      // the DOM by itself), until the bounded wait is over.
+      if (!pending.seen || Date.now() - pending.since < SETTLE_MS + 400) pollTimer = window.setTimeout(settleFocus, 100)
+      return
+    } else return
   }
   ensureFocus()
 }
@@ -738,9 +863,12 @@ export function installRemote() {
   window.addEventListener('popstate', onHistoryMove)
   window.addEventListener('hashchange', () => {
     if (typeof state().tvIdx !== 'number') onHistoryMove()
-    routeFocusUntil = 1
+    routePending = true
     userActed = false
     dropOrphanLayers(true) // a keyboard or option list never outlives its screen
+    // The button that was pressed to get here stops being the highlight now,
+    // in answer to that press, not later when the new screen has rendered.
+    if (!topOverlay()) park(null)
     scheduleEnsure()
   })
 
@@ -765,12 +893,37 @@ export function installRemote() {
     },
     true,
   )
-  new MutationObserver(scheduleEnsure).observe(document.body, {
+  // While a scope is waiting for its content, focus the app sets by itself
+  // (a dialog focusing its first control, an autofocus) is not shown.
+  document.addEventListener(
+    'focusin',
+    (e) => {
+      if (ownFocus) return
+      const target = e.target as HTMLElement | null
+      if (!target || target === document.body) return
+      const scope = topOverlay()
+      if (scope && scope.matches(PLAYER_SEL)) return
+      if (scope && !isTvLayer(scope) && keyOf(scope) !== scopeKey) {
+        settleFocus() // a sheet just opened and focused something itself
+        return
+      }
+      if (!pending || keyOf(scope) !== pending.key) return
+      if (scope ? target !== scope && scope.contains(target) : true) park(scope)
+    },
+    true,
+  )
+  for (const type of ['pointerdown', 'mousedown']) document.addEventListener(type, () => (pending = null), true)
+  new MutationObserver(() => {
+    // A sheet appearing or going is acted on at once, not after the debounce.
+    if (document.querySelectorAll(OVERLAY_SEL).length !== overlayCount) settleFocus()
+    else scheduleEnsure()
+  }).observe(document.body, {
     childList: true,
     subtree: true,
     attributes: true,
     attributeFilter: ['open', 'hidden', 'disabled'],
   })
-  routeFocusUntil = 1
+  installPendingTracker()
+  routePending = true
   scheduleEnsure()
 }
