@@ -82,6 +82,12 @@ describe('dvrApi', () => {
     expect(grant).toMatchObject({ url: 'http://localhost/api/dvr/recordings/r1/play?t=tok', delivery: 'mpegts' })
   })
 
+  it('keeps an antenna recording’s HLS grant', async () => {
+    const path = '/api/dvr/recordings/r1/hls/index.m3u8?t=tok&v=1'
+    fetchMock.mockResolvedValueOnce(json({ url: path, delivery: 'hls', mime: 'application/vnd.apple.mpegurl' }))
+    expect(await dvrApi.grant('r1')).toMatchObject({ url: `http://localhost${path}`, delivery: 'hls' })
+  })
+
   it('surfaces the server error code', async () => {
     fetchMock.mockResolvedValueOnce(json({ error: 'channel_overlap' }, 400))
     await expect(dvrApi.schedule(input)).rejects.toMatchObject({ status: 400, code: 'channel_overlap' })

@@ -1,8 +1,9 @@
-import { useEffect, useRef, useState } from 'react'
+import { Suspense, lazy, useEffect, useRef, useState } from 'react'
 import { authModeFromUser, useAuth, type AuthMode } from '../../lib/auth'
 import { apiUrl } from '../../lib/api/base'
 import { throwApiError } from '../../lib/api/errors'
 import { useLimits } from '../../lib/hooks/useLimits'
+import { useTunersEnabled } from '../../lib/hooks/useTuners'
 import { useConfirm } from '../confirm/useConfirm'
 import { DiscordNotifications } from './DiscordNotifications'
 import { ApiKeySettings } from './ApiKeySettings'
@@ -13,6 +14,11 @@ import { PreferencesPanel } from './PreferencesPanel'
 import { PlaybackSettings } from '../media/PlaybackSettings'
 import './UserMenu.css'
 
+// Admin-only and rarely opened: kept out of the entry chunk (see App.tsx).
+const AntennaSettings = lazy(() =>
+  import('../iptv/AntennaSettings').then((m) => ({ default: m.AntennaSettings })),
+)
+
 // Trigger pill in the top-right cluster + dropdown panel for the
 // authenticated user. The panel is structured into five sections
 // separated by hairlines:
@@ -22,8 +28,8 @@ import './UserMenu.css'
 //              (hidden when viewing-as-user). Links use the LAN hostname
 //              only — no IP — so the public bundle leaks nothing about
 //              the home network.
-//   4. Cards:  collapsible settings — admin-only Discord webhook config and
-//              invites, then everyone's AI key, devices, preferences, playback
+//   4. Cards:  collapsible settings — admin-only Discord webhook config,
+//              invites and antenna TV, then everyone's AI key, devices, preferences, playback
 //   5. Actions: link a device, sign out, and Delete account when the server
 //              offers self-deletion
 
@@ -73,6 +79,8 @@ export function UserMenu() {
   const { data: limits } = useLimits()
   const [open, setOpen] = useState(false)
   const [linking, setLinking] = useState(false)
+  const [antenna, setAntenna] = useState(false)
+  const hasTuners = useTunersEnabled(open && isAdmin && limits?.iptvEnabled !== false)
   const ref = useRef<HTMLDivElement>(null)
 
   useEffect(() => {
@@ -192,6 +200,19 @@ export function UserMenu() {
               <>
                 <DiscordNotifications onClose={() => setOpen(false)} />
                 <InvitesPanel />
+                {hasTuners && (
+                  <button
+                    type="button"
+                    className="user-menu__disclosure user-menu__disclosure-summary user-menu__card-button"
+                    onClick={() => {
+                      setOpen(false)
+                      setAntenna(true)
+                    }}
+                  >
+                    <span className="user-menu__eyebrow">Antenna TV</span>
+                    <span className="user-menu__disclosure-status">Set up tuners</span>
+                  </button>
+                )}
               </>
             )}
             <ApiKeySettings />
@@ -254,6 +275,11 @@ export function UserMenu() {
             )}
           </div>
         </div>
+      )}
+      {antenna && (
+        <Suspense fallback={null}>
+          <AntennaSettings onClose={() => setAntenna(false)} />
+        </Suspense>
       )}
       {linking && <LinkDeviceModal initialCode="" onClose={() => setLinking(false)} />}
     </div>

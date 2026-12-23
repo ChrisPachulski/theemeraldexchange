@@ -8,10 +8,13 @@
 //
 // Rows are vertically windowed (only the on-screen slice is mounted) so the
 // grid stays smooth across the full has-EPG set (~11.5k channels).
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { ReplayButton } from '../nav/ReplayButton'
+import { warmChannel } from '../iptv/warmChannel'
 import { GuidePreview } from '../iptv/GuidePreview'
 import { ProgrammeDialog } from '../iptv/ProgrammeDialog'
+import { AntennaMark } from '../iptv/AntennaMark'
+import { channelNumber, isAntenna } from '../../lib/channelNumber'
 import { type EpgGridDto, type EpgProgrammeDto } from '../../lib/api/iptv'
 import { useIptvEpgGrid } from '../../lib/hooks/useIptvEpg'
 import { blockWidth, visibleRowRange } from '../../lib/epgLayout'
@@ -174,7 +177,20 @@ export default function EpgGuide({
   // The cell the pointer/keyboard is over — drives the pinned now/next detail
   // pane (the Channels-DVR / Apple-guide pattern) so the cells stay compact and
   // never balloon to reveal a synopsis.
-  const [active, setActive] = useState<ActiveCell | null>(null)
+  const [active, setActiveCell] = useState<ActiveCell | null>(null)
+  // A tap is played back as a mouse event too. Filling the pane from that one
+  // made iOS take the tap for a hover and drop its click.
+  const touching = useRef(false)
+  const setActive = useCallback((cell: ActiveCell) => {
+    setActiveCell(cell)
+    warmChannel(cell.streamId)
+  }, [])
+  const onHover = useCallback(
+    (cell: ActiveCell) => {
+      if (!touching.current) setActive(cell)
+    },
+    [setActive],
+  )
   const [future, setFuture] = useState<FutureSelection | null>(null)
   const activeDetail = useMemo(() => {
     if (!active) return null
@@ -279,7 +295,15 @@ export default function EpgGuide({
         </div>
       )}
       <GuideDetailPane detail={activeDetail} nowMs={nowMs} onJumpToLive={jumpToLive} livePreview={livePreview} />
-      <div className="epg-guide" ref={scrollRef} role="grid" aria-label="Programme guide">
+      <div
+        className="epg-guide"
+        ref={scrollRef}
+        role="grid"
+        aria-label="Programme guide"
+        onPointerOverCapture={(e) => {
+          touching.current = e.pointerType === 'touch'
+        }}
+      >
       <div className="epg-guide__content" style={{ width: contentWidth }}>
         {/* sticky header: top-left corner + scrollable time axis */}
         <div className="epg-guide__header" style={{ height: HEADER_H }}>
@@ -313,6 +337,7 @@ export default function EpgGuide({
               nowMs={nowMs}
               active={active}
               onActivate={setActive}
+              onHover={onHover}
               isFav={favorites.has(row.stream_id)}
               onToggleFavorite={onToggleFavorite}
               onPlayLive={onPlayLive}
@@ -353,6 +378,20 @@ function GuideDetailPane({
       </button>
     </>
   )
+  if (detail && !detail.prog && isAntenna(detail.row)) {
+    return (
+      <div className="epg-detail">
+        <div className="epg-detail__head">
+          <AntennaMark />
+          <span className="epg-detail__chan-num">{channelNumber(detail.row)}</span>
+          <span className="epg-detail__chan-name">{detail.row.name}</span>
+          <span className="epg-detail__spacer" />
+          {jump}
+        </div>
+        <p className="epg-detail__desc">No listings for this channel. Select it to watch what’s on.</p>
+      </div>
+    )
+  }
   if (!detail || !detail.prog) {
     return (
       <div className="epg-detail epg-detail--empty">
@@ -371,7 +410,8 @@ function GuideDetailPane({
     <div className={'epg-detail' + (preview ? ' epg-detail--preview' : '')}>
       {preview && <GuidePreview key={row.stream_id} streamId={row.stream_id} name={row.name} />}
       <div className="epg-detail__head">
-        <span className="epg-detail__chan-num">{row.num}</span>
+        {isAntenna(row) && <AntennaMark />}
+        <span className="epg-detail__chan-num">{channelNumber(row)}</span>
         <span className="epg-detail__chan-name">{row.name}</span>
         {Number.isFinite(startMs) && Number.isFinite(stopMs) && (
           <span className="epg-detail__time">
@@ -406,6 +446,7 @@ function GuideRow({
   nowMs,
   active,
   onActivate,
+  onHover,
   isFav,
   onToggleFavorite,
   onPlayLive,
@@ -417,6 +458,7 @@ function GuideRow({
   nowMs: number
   active: ActiveCell | null
   onActivate: (cell: ActiveCell) => void
+  onHover: (cell: ActiveCell) => void
   isFav: boolean
   onToggleFavorite?: (streamId: number, isFav: boolean) => void
   onPlayLive: (channel: { stream_id: number; name: string }) => void
@@ -444,12 +486,13 @@ function GuideRow({
           type="button"
           className="epg-guide__chan-play"
           onClick={() => onPlayLive({ stream_id: row.stream_id, name: row.name })}
-          onMouseEnter={() => onActivate({ streamId: row.stream_id, progIndex: null })}
+          onMouseEnter={() => onHover({ streamId: row.stream_id, progIndex: null })}
           onFocus={() => onActivate({ streamId: row.stream_id, progIndex: null })}
           title={`Watch ${row.name} live`}
         >
           {row.stream_icon && <img className="epg-guide__chan-logo" src={row.stream_icon} alt="" loading="lazy" />}
-          <span className="epg-guide__chan-num">{row.num}</span>
+          {isAntenna(row) && <AntennaMark />}
+          <span className="epg-guide__chan-num">{channelNumber(row)}</span>
           <span className="epg-guide__chan-name">{row.name}</span>
           {channel.canCatchup && (
             <span className="epg-guide__chan-catchup" role="img" aria-label="Catch-up available" title="Catch-up available">
@@ -471,6 +514,21 @@ function GuideRow({
       </div>
 
       <div className="epg-guide__track" style={{ width: trackWidth, height: ROW_H }}>
+        {/* An antenna channel can be watched whether or not it has listings. */}
+        {row.programmes.length === 0 && isAntenna(row) && (
+          <button
+            type="button"
+            className={
+              'epg-guide__prog epg-guide__prog--unlisted' + (rowActive ? ' epg-guide__prog--active' : '')
+            }
+            style={{ left: 0, width: trackWidth }}
+            onMouseEnter={() => onHover({ streamId: row.stream_id, progIndex: null })}
+            onFocus={() => onActivate({ streamId: row.stream_id, progIndex: null })}
+            onClick={() => onPlayLive({ stream_id: row.stream_id, name: row.name })}
+          >
+            <span style={{ left: CHANNEL_COL + 8 }}>No listings -- watch {row.name}</span>
+          </button>
+        )}
         {row.programmes.map((p, i) => {
           const start = new Date(p.start_utc).getTime()
           const stop = new Date(p.stop_utc).getTime()
@@ -514,7 +572,7 @@ function GuideRow({
               // already no-ops unless live/catch-up/future.
               aria-disabled={!interactive}
               title={`${p.title ?? 'Programme'} · ${programmeDurationMin(p)} min${canCatchup ? ' · catch up' : ''}${isFuture ? ' · details' : ''}`}
-              onMouseEnter={() => onActivate({ streamId: row.stream_id, progIndex: i })}
+              onMouseEnter={() => onHover({ streamId: row.stream_id, progIndex: i })}
               onFocus={() => onActivate({ streamId: row.stream_id, progIndex: i })}
               onClick={() => {
                 if (isLive) onPlayLive({ stream_id: row.stream_id, name: row.name })

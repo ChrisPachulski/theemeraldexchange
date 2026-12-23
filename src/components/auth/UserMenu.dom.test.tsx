@@ -14,7 +14,8 @@ import { UserMenu } from './UserMenu'
 import { ConfirmProvider } from '../confirm/ConfirmProvider'
 import type { Limits } from '../../lib/hooks/useLimits'
 
-const { useAuthMock, limits } = vi.hoisted(() => ({
+const { useAuthMock, limits, tuners } = vi.hoisted(() => ({
+  tuners: { set: false },
   useAuthMock: vi.fn(),
   limits: { current: {} as Partial<Limits> },
 }))
@@ -24,6 +25,7 @@ vi.mock('../../lib/auth', async () => ({
   authModeFromUser: (await import('../../lib/auth/types')).authModeFromUser,
 }))
 vi.mock('../../lib/hooks/useLimits', () => ({ useLimits: () => ({ data: limits.current }) }))
+vi.mock('../../lib/hooks/useTuners', () => ({ useTunersEnabled: (ask: boolean) => ask && tuners.set }))
 vi.mock('./DiscordNotifications', () => ({ DiscordNotifications: () => null }))
 vi.mock('./ApiKeySettings', () => ({ ApiKeySettings: () => null }))
 vi.mock('./DevicesPanel', () => ({ DevicesPanel: () => null }))
@@ -82,6 +84,28 @@ afterEach(() => {
   vi.clearAllMocks()
   vi.unstubAllGlobals()
   localStorage.clear()
+})
+
+describe('UserMenu: antenna TV', () => {
+  afterEach(() => {
+    tuners.set = false
+  })
+
+  it('is offered to an admin only where the server was set up for it', () => {
+    useAuthMock.mockReturnValue(auth({ role: 'admin', effectiveRole: 'admin', isAdmin: true }))
+    openMenu()
+    expect(screen.queryByRole('button', { name: /Antenna TV/ })).toBeNull()
+    cleanup()
+    tuners.set = true
+    openMenu()
+    expect(screen.getByRole('button', { name: /Antenna TV/ })).toBeInTheDocument()
+  })
+
+  it('is never asked about for a member', () => {
+    tuners.set = true
+    openMenu()
+    expect(screen.queryByRole('button', { name: /Antenna TV/ })).toBeNull()
+  })
 })
 
 describe('UserMenu — Admin apps gating (operator links)', () => {
