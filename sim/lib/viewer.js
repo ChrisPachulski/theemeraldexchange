@@ -14,7 +14,10 @@ const VB = {
   // decoded and the playhead moves) within this. 2-s segments, a 3-segment start window, the server's own upstream
   // reconnect/backoff and a 15 s manifest wait fit in ~25 s on an idle box; 60 s leaves room for 4 shared cores.
   RECOVER: 60,
-  // After recovery (+ SETTLE) or with no fault at all the session is "strict": from there on
+  // "Playing again" is not one lucky segment: it is the start of the first stretch after the clear in which the viewer
+  // plays for SUSTAIN seconds without starving, on segments received after the clear. Buffered old media cannot fake it.
+  SUSTAIN: 10,
+  // Once that is confirmed (or with no fault at all) the session is "strict". A viewer that joins a channel faulted less than SETTLE ago is not strict yet.
   SETTLE: 8,
   STALL_ONE: 6, // one stall may last at most this: three missed 2-s segments. A healthy live remux never misses one.
   STALL_TOTAL_FRAC: 0.12, // strict stall time <= 12 % of strict time (and at least STALL_ONE): rebuffering more than that is not "playing"
@@ -101,7 +104,7 @@ function attach(env, v, { mode, label, expectAudio = true }) {
     buffered: 0, play: 0, lastTick: null, stallFrom: null, stalls: [], lastAppendAt: null, appended: [], // [at, mediaSecs]
     prev: null, segs: 0, bad: 0, maxAv: 0, maxGap: 0, backSeq: 0, stop: false, done: null, recov: [], lastStatus: null,
     flags: {}, // invariant -> first detail (violations raised once per viewer per invariant)
-    polls: 0, kicks: 0, strictKicks: 0, strictAppend: 0, strictMs: 0, stallStrictMs: 0, longestStrict: 0, longest: 0, stallMs: 0, noGrantReason: null, lastNewSegAt: null,
+    polls: 0, runStart: null, edge: null, edgeMedia: 0, edgeWall: 0, epoch: 0, kicks: 0, strictKicks: 0, strictAppend: 0, strictMs: 0, stallStrictMs: 0, longestStrict: 0, longest: 0, stallMs: 0, noGrantReason: null, lastNewSegAt: null,
   }
   let tmpN = 0
   const flag = (inv, detail) => { if (!S.flags[inv]) { S.flags[inv] = detail; env.violate(inv, `${label}: ${detail}`) } }
@@ -111,7 +114,6 @@ function attach(env, v, { mode, label, expectAudio = true }) {
     const f = env.faultView(v)
     const now = Date.now()
     if (f.active || S.pendingClear !== null) return false
-    if (S.recoveredAt && now < S.recoveredAt + VB.SETTLE * 1000) return false
     if (f.lastClear && now < f.lastClear + VB.SETTLE * 1000) return false // joined a channel that was faulted a moment ago
     return now > S.firstFrameAt + 3000
   }
@@ -126,6 +128,7 @@ function attach(env, v, { mode, label, expectAudio = true }) {
       S.play += adv
       const starved = dt - adv
       if (strict) S.strictMs += dt * 1000
+      if (starved > 0.05) S.runStart = null; else if (S.runStart === null) S.runStart = now
       if (starved > 0.05) {
         if (S.stallFrom === null) S.stallFrom = { at: now - starved * 1000, strictMs: 0 }
         S.stallMs += starved * 1000
@@ -152,8 +155,11 @@ function attach(env, v, { mode, label, expectAudio = true }) {
 
   async function pollOnce() {
     S.polls++
+    const ep = S.epoch // a channel change while a request is in flight must not let the old channel's bytes count for the new one
     if (!S.url) { if (!(await grant(S.grants === 0))) return }
+    if (ep !== S.epoch) { S.url = null; return }
     let r = await env.req(v, 'GET', S.url)
+    if (ep !== S.epoch) return
     S.lastStatus = r.status
     if (r.status !== 200) {
       S.errStreak++
@@ -162,7 +168,9 @@ function attach(env, v, { mode, label, expectAudio = true }) {
         if (S.kicks < 4) env.note(`${label}: manifest ${r.status} x${S.errStreak}; asking for the same ${mode === 'live' ? 'channel' : 'title'} again`)
         S.kicks++
         // The server took back a playlist it had handed out while nothing was wrong with the channel. Once can be a hand-over; again and again is a session that does not hold.
-        if (strictNow() || (S.firstFrameAt === null && !env.faultView(v).active && S.grants > 0)) { S.strictKicks++; if (S.strictKicks >= VB.KICKS) flag('session-stable', `the playlist this viewer was granted was refused ${S.strictKicks} times (last status ${r.status}) with no fault active on its ${mode === 'live' ? 'channel' : 'title'}; each time it had to ask again`) }
+        const fv = env.faultView(v)
+        const calm = !fv.active && S.pendingClear === null && !(fv.lastClear && Date.now() < fv.lastClear + VB.SETTLE * 1000)
+        if ([401, 403, 404, 410].includes(r.status) && (strictNow() || (S.firstFrameAt === null && calm && S.grants > 0))) { S.strictKicks++; if (S.strictKicks >= VB.KICKS) flag('session-stable', `the playlist this viewer was granted was refused ${S.strictKicks} times (last status ${r.status}) with no fault active on its ${mode === 'live' ? 'channel' : 'title'}; each time it had to ask again`) }
         S.url = null
       }
       return
@@ -175,12 +183,20 @@ function attach(env, v, { mode, label, expectAudio = true }) {
       if (va.codecs || va.w) S.promised = va
       mediaUrl = va.url
       r = await env.req(v, 'GET', mediaUrl)
+      if (ep !== S.epoch) return
       if (r.status !== 200) { S.lastStatus = r.status; return }
       pl = parsePlaylist(r.text, mediaUrl, env.gw)
     }
     if (S.lastSeq !== null && pl.seq < S.lastSeq && mode === 'live') { S.backSeq++; if (strictNow()) flag('manifest-advances', `EXT-X-MEDIA-SEQUENCE went backwards on the same playlist URL: ${S.lastSeq} -> ${pl.seq}`) }
     S.lastSeq = pl.seq
     if (!pl.segs.length) return
+    // rate of the channel itself: how fast the playlist's live edge moves while this viewer is strict (independent of how far behind the viewer downloads)
+    if (mode === 'live') {
+      const edge = pl.seq + pl.segs.length; const now = Date.now(); const segDur = pl.segs.reduce((a, x) => a + x.dur, 0) / pl.segs.length
+      if (strictNow() && S.edge && S.edge.url === mediaUrl && edge >= S.edge.seq) { S.edgeMedia += (edge - S.edge.seq) * segDur; S.edgeWall += (now - S.edge.at) / 1000 }
+      S.edge = strictNow() ? { url: mediaUrl, seq: edge, at: now } : null
+      S.segDur = segDur
+    }
     // where to start: live = at most 3 segments back from the edge; vod = the segment holding the requested offset
     if (S.nextIdx === null) {
       if (mode === 'live') S.nextIdx = pl.segs[Math.max(0, pl.segs.length - 3)].seq
@@ -194,11 +210,12 @@ function attach(env, v, { mode, label, expectAudio = true }) {
     }
     if (mode === 'live' && pl.segs[0].seq > S.nextIdx) S.nextIdx = pl.segs[0].seq // fell out of the window
     let fetched = 0
-    while (!S.stop && fetched < 3) {
+    while (!S.stop && fetched < 3 && ep === S.epoch) {
       const seg = pl.segs.find((s) => s.seq === S.nextIdx)
       if (!seg) break
       if (mode === 'vod' && S.buffered - S.play > 12) break // a player buffers ahead, it does not download the whole film
       const s = await env.req(v, 'GET', seg.url, { raw: true })
+      if (ep !== S.epoch) return
       if (s.status !== 200) {
         const n = (S.miss.get(seg.seq) || 0) + 1
         S.miss.set(seg.seq, n)
@@ -215,6 +232,7 @@ function attach(env, v, { mode, label, expectAudio = true }) {
       fs.writeFileSync(f, buf)
       const info = await probeSegment(f)
       try { fs.unlinkSync(f) } catch {}
+      if (ep !== S.epoch) return
       S.nextIdx = seg.seq + 1
       S.segs++
       const strict = strictNow()
@@ -260,13 +278,8 @@ function attach(env, v, { mode, label, expectAudio = true }) {
         S.firstFrameAt = now; S.play = Math.max(0, S.buffered - 0.001 - (vd || seg.dur)); S.lastTick = now
         env.note(`${label}: first decoded frame after ${now - S.attachedAt} ms (${V.codec} ${V.w}x${V.h}${A ? ' + ' + A.codec : ', no audio'})`)
       }
-      // recovery bookkeeping: the first segment downloaded and decoded after a fault cleared, with the playhead able to move
-      if (S.pendingClear !== null && now >= S.pendingClear.at) {
-        const ms = now - S.pendingClear.at
-        S.recov.push({ fault: S.pendingClear.type, recoveredAfterMs: ms, regrants: S.regrants - S.pendingClear.regrants })
-        env.note(`${label}: playing again ${ms} ms after ${S.pendingClear.type} cleared (re-grants ${S.regrants - S.pendingClear.regrants})`)
-        S.recoveredAt = now; S.pendingClear = null
-      }
+      // recovery bookkeeping: segments received after the clear are what a recovery is made of
+      if (S.pendingClear !== null && now >= S.pendingClear.at) { S.pendingClear.fresh++; if (S.pendingClear.firstMs === null) S.pendingClear.firstMs = now - S.pendingClear.at }
       tickPlayer()
     }
     if (strictNow() && S.lastNewSegAt && Date.now() - S.lastNewSegAt > VB.STUCK * 1000 && mode === 'live') flag('manifest-advances', `no new segment for ${((Date.now() - S.lastNewSegAt) / 1000).toFixed(1)} s on a playing channel with no fault active (media sequence ${S.lastSeq})`)
@@ -278,10 +291,20 @@ function attach(env, v, { mode, label, expectAudio = true }) {
       const t = Date.now()
       try { await pollOnce() } catch (e) { env.note(`${label}: viewer loop error ${e && e.message}`) }
       tickPlayer()
-      // overdue recovery is a violation as soon as it is overdue (the run may end before the viewer ever recovers)
-      if (S.pendingClear !== null && Date.now() - S.pendingClear.at > VB.RECOVER * 1000 && !S.pendingClear.flagged) {
-        S.pendingClear.flagged = true
-        if (S.pendingClear.transient) flag('viewer-recovers', `still not playing ${VB.RECOVER} s after ${S.pendingClear.type} cleared, without ever leaving the ${mode === 'live' ? 'channel' : 'title'}; last manifest status ${S.lastStatus}, re-grants since the clear ${S.regrants - S.pendingClear.regrants}${S.noGrantReason ? ', last grant refusal ' + S.noGrantReason : ''}`)
+      // recovery: confirmed after SUSTAIN seconds of unbroken playing on fresh segments; overdue is a violation as soon as it is overdue
+      if (S.pendingClear !== null) {
+        const pc = S.pendingClear; const now = Date.now()
+        const from = S.runStart === null ? null : Math.max(S.runStart, pc.at)
+        if (from !== null && pc.fresh >= 1 && S.firstFrameAt !== null && now - from >= VB.SUSTAIN * 1000 && S.lastNewSegAt && now - S.lastNewSegAt < 8000) {
+          const ms = from - pc.at
+          S.recov.push({ fault: pc.type, recoveredAfterMs: ms, firstFreshSegmentMs: pc.firstMs, regrants: S.regrants - pc.regrants })
+          env.note(`${label}: playing again ${ms} ms after ${pc.type} cleared (first fresh segment after ${pc.firstMs} ms, re-grants ${S.regrants - pc.regrants}), held for ${VB.SUSTAIN} s`)
+          if (ms > VB.RECOVER * 1000 && pc.transient && !pc.flagged) flag('viewer-recovers', `played again only ${(ms / 1000).toFixed(1)} s after ${pc.type} cleared (bound ${VB.RECOVER} s)`)
+          S.recoveredAt = now; S.pendingClear = null
+        } else if (now - pc.at > (VB.RECOVER + VB.SUSTAIN + 2) * 1000 && !pc.flagged) {
+          pc.flagged = true
+          if (pc.transient) flag('viewer-recovers', `not playing again within ${VB.RECOVER} s after ${pc.type} cleared (no ${VB.SUSTAIN} s of unbroken playing on fresh segments by then), without ever leaving the ${mode === 'live' ? 'channel' : 'title'}; last manifest status ${S.lastStatus}, fresh segments since the clear ${pc.fresh}, re-grants since the clear ${S.regrants - pc.regrants}${S.noGrantReason ? ', last grant refusal ' + S.noGrantReason : ''}`)
+        }
       }
       const left = 700 - (Date.now() - t)
       if (left > 0 && !S.stop) await sleep(left)
@@ -291,18 +314,22 @@ function attach(env, v, { mode, label, expectAudio = true }) {
   return {
     S,
     /** a fault touching this viewer cleared now */
-    faultCleared(type, transient) { S.pendingClear = { at: Date.now(), type, transient, regrants: S.regrants }; S.recoveredAt = null },
+    faultCleared(type, transient) { S.pendingClear = { at: Date.now(), type, transient, regrants: S.regrants, fresh: 0, firstMs: null }; S.recoveredAt = null },
     faultStarted() { if (S.pendingClear && !S.pendingClear.flagged) S.pendingClear = null }, // a new fault before the last one was recovered from: the clock restarts at its clear
     /** the channel changed under the same viewer */
-    retune() { S.url = null; S.grants = 0; S.firstFrameAt = null; S.attachedAt = Date.now(); S.buffered = 0; S.play = 0; S.pendingClear = null; S.recoveredAt = null; S.stallFrom = null; S.lastNewSegAt = null; S.zaps = (S.zaps || 0) + 1 },
+    retune() { S.epoch++; S.runStart = null; S.edge = null; S.url = null; S.grants = 0; S.firstFrameAt = null; S.attachedAt = Date.now(); S.buffered = 0; S.play = 0; S.pendingClear = null; S.recoveredAt = null; S.stallFrom = null; S.lastNewSegAt = null; S.zaps = (S.zaps || 0) + 1 },
     async waitFirstFrame(secs) { const end = Date.now() + secs * 1000; while (Date.now() < end && S.firstFrameAt === null) await sleep(200); return S.firstFrameAt !== null },
-    async waitRecovered(secs) { const end = Date.now() + secs * 1000; while (Date.now() < end && S.pendingClear !== null) await sleep(200); return S.pendingClear === null },
+    /** provisional: a fresh segment has arrived and the playhead is moving (the confirmation takes SUSTAIN more seconds and goes on in the background) */
+    provisional() { return S.pendingClear === null || (S.pendingClear.fresh >= 1 && S.runStart !== null && S.firstFrameAt !== null) },
+    overdueMs: (VB.RECOVER + VB.SUSTAIN + 3) * 1000,
     async detach() {
       S.stop = true; await S.done; tickPlayer()
       if (S.stallFrom !== null) { S.stalls.push({ atMs: S.stallFrom.at - S.attachedAt, ms: Date.now() - S.stallFrom.at, strictMs: Math.round(S.stallFrom.strictMs), open: true }); S.longest = Math.max(S.longest, Date.now() - S.stallFrom.at); S.longestStrict = Math.max(S.longestStrict, S.stallFrom.strictMs) }
-      // media seconds received per wall second, over the strict part of the session only
-      const rate = S.strictMs >= 12000 ? +(S.strictAppend / (S.strictMs / 1000)).toFixed(3) : null
-      if (rate !== null && mode === 'live' && (rate < VB.RATE_LO || rate > VB.RATE_HI)) flag('playback-rate', `received ${S.strictAppend.toFixed(1)} s of media in ${(S.strictMs / 1000).toFixed(1)} s of fault-free viewing (rate ${rate}; a live channel is realtime, bound ${VB.RATE_LO}..${VB.RATE_HI})`)
+      // media seconds the playlist's live edge advanced per wall second, over the strict part of the session only
+      const rate = S.edgeWall >= 12 ? +(S.edgeMedia / S.edgeWall).toFixed(3) : null
+      // the edge moves in whole segments: allow two of them on top of the rate bound
+      const slack = 2 * (S.segDur || 2)
+      if (rate !== null && mode === 'live' && (S.edgeMedia < VB.RATE_LO * S.edgeWall - slack || S.edgeMedia > VB.RATE_HI * S.edgeWall + slack)) flag('playback-rate', `the playlist advanced ${S.edgeMedia.toFixed(1)} s of media in ${S.edgeWall.toFixed(1)} s of fault-free viewing (rate ${rate}; a live channel is realtime, bound ${VB.RATE_LO}..${VB.RATE_HI} plus two segments)`)
       if (S.strictMs > 20000 && S.stallStrictMs > Math.max(VB.STALL_ONE * 1000, VB.STALL_TOTAL_FRAC * S.strictMs)) flag('playback-stalls', `rebuffered ${(S.stallStrictMs / 1000).toFixed(1)} s of ${(S.strictMs / 1000).toFixed(1)} s with no fault active on its channel`)
       return {
         viewer: label, mode, startupMs: S.firstFrameAt === null ? null : S.firstFrameAt - S.attachedAt, segments: S.segs, undecodable: S.bad,

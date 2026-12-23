@@ -126,7 +126,7 @@ async function body({ plan, ctx, stack, provider, T, note, verdict, violations, 
     } else if (f.type === 'kill_restart') {
       const pre = stack.ffmpegs().filter((p) => p.svc === stack.proc(f.svc)).map((p) => p.pid)
       rec.pending = (async () => {
-        stack.kill9(f.svc); await stack.waitExit(f.svc, 5000); ctx.killedFf.push(...pre)
+        stack.kill9(f.svc); await stack.waitExit(f.svc, 5000); ctx.killedFf.push(...pre); ctx.killedSvc = true
         await sleep(f.downMs || 0)
         const ok = await stack.restart(f.svc)
         note(`kill -9 ${f.svc}; restarted healthy=${ok}; ffmpeg children at kill: ${pre.length}`)
@@ -173,12 +173,12 @@ async function body({ plan, ctx, stack, provider, T, note, verdict, violations, 
       case 'hold': { const end = Date.now() + s.secs * 1000; while (Date.now() < end) { await sleep(Math.min(1000, end - Date.now())); sample() } break }
       case 'fault': await inject(faults.get(s.id)); break
       case 'clear': await clear(s.id); break
-      case 'recover': { const end = Date.now() + s.secs * 1000; while (Date.now() < end && pendingViewers().length) await sleep(250); break }
+      case 'recover': { const end = Date.now() + s.secs * 1000; while (Date.now() < end && pendingViewers().some((a) => !a.h.provisional())) await sleep(250); break }
       case 'restart': {
         const svc = s.svc
         const pre = stack.ffmpegs().filter((p) => p.svc === stack.proc(svc)).map((p) => p.pid)
         const at = Date.now()
-        stack.kill9(svc); await stack.waitExit(svc, 5000); ctx.killedFf.push(...pre)
+        stack.kill9(svc); await stack.waitExit(svc, 5000); ctx.killedFf.push(...pre); ctx.killedSvc = true
         const ok = await stack.restart(svc)
         if (!ok) soft(`health:${svc}`, `${svc} did not come back healthy within 30 s after kill -9 + restart`)
         const f = { type: 'kill_restart', svc, id: -1 }
@@ -243,18 +243,18 @@ async function body({ plan, ctx, stack, provider, T, note, verdict, violations, 
     for (const svc of need) { let ok = false; const end = Date.now() + 15000; while (Date.now() < end && !(ok = await stack.probe(svc, 3000))) await sleep(300); verdict(`health:${svc}`, ok, `${svc} did not answer health within 15 s after faults cleared`) }
     // 1. every viewer that was hit gets its full recovery bound
     for (;;) {
-      const p = pendingViewers().filter((a) => Date.now() - a.h.S.pendingClear.at < (a.h.recoverBound || VB.RECOVER) * 1000 + 1500)
+      const p = pendingViewers().filter((a) => Date.now() - a.h.S.pendingClear.at < a.h.overdueMs + 1000)
       if (!p.length) break
       await sleep(300); sample()
     }
     await Promise.all(bg)
     // 2. a strict stretch: nothing is excused any more
-    const end = Date.now() + (VB.SETTLE + s.secs) * 1000
+    const end = Date.now() + s.secs * 1000
     while (Date.now() < end) { await sleep(500); sample() }
     // 3. who is playing right now?
     const stuck = []
     for (const [k, a] of att) { const S = a.h.S; const fresh = S.lastNewSegAt && Date.now() - S.lastNewSegAt < (a.v.wantMovie !== undefined ? 60000 : 10000); if (!(S.firstFrameAt !== null && fresh)) stuck.push(`v${a.v.i}/${a.role} on ${chOf(a.v)}: firstFrame=${S.firstFrameAt !== null} lastSegmentAgeMs=${S.lastNewSegAt ? Date.now() - S.lastNewSegAt : null} manifest=${S.lastStatus} refusal=${S.noGrantReason || ''}`) }
-    verdict('self-heal', stuck.length === 0, `${VB.SETTLE + s.secs} s after every fault cleared these attached viewers are not receiving new decodable segments: ${stuck.join(' ;; ')}`)
+    verdict('self-heal', stuck.length === 0, `${s.secs} s into the fault-free end of the run these attached viewers are not receiving new decodable segments: ${stuck.join(' ;; ')}`)
     // 4. the dead/unavailable mark: a member who was not watching asks for each channel we broke; the feed is back
     if (plan.kind !== 'vod') {
       const probe = viewer('p'); const bad = []
@@ -265,7 +265,7 @@ async function body({ plan, ctx, stack, provider, T, note, verdict, violations, 
         if (g.ok) await ctx.liveStop(probe)
         probe.live = null
       }
-      verdict('dead-mark-clears', bad.length === 0, `${VB.SETTLE + s.secs} s after the feed returned, a new viewer is still refused: ${bad.join(' ;; ')}`)
+      verdict('dead-mark-clears', bad.length === 0, `at least ${VB.SUSTAIN + s.secs} s after the feed returned, a new viewer is still refused: ${bad.join(' ;; ')}`)
     }
     // 5. tuners and provider connections
     if (plan.kind !== 'vod') {
@@ -293,6 +293,8 @@ async function body({ plan, ctx, stack, provider, T, note, verdict, violations, 
       metrics.viewers.push(await a.h.detach()) // sessions stay open: teardown stops them or lets them vanish, as the plan says
     }
     for (const inv of VIEWER_INVS) T(`inv ${inv} ${raised.has(inv) ? 'FAIL' : 'PASS'}`)
+    // directories of a kill -9ed process are never cleaned by anything (FINDINGS F2): do not sit out the long bound for them
+    if (ctx.killedSvc && plan.params.end !== 'vanish' && !ctx.sawVanish) ctx.residualWaitMs = 8000
     for (const f of metrics.faults) f.recoveries = metrics.viewers.flatMap((m) => (m.recoveries || []).filter((r) => r.fault === f.type).map((r) => ({ viewer: m.viewer, ms: r.recoveredAfterMs, regrants: r.regrants })))
   }
 }

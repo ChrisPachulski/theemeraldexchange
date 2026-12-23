@@ -573,7 +573,7 @@ async function makeCtx({ stack, provider, fx, plan, note, violate, T, runDir }) 
     // Same bound as the processes: a vanished viewer's files live until the server's idle reaper runs.
     const residual = () => ({ remux: stack.dirBytes('remux') - fillerBytes(stack, 'remux'), scratch: stack.dirBytes('scratch') - fillerBytes(stack, 'scratch') })
     let res = residual()
-    const dirEnd = Math.max(end, Date.now() + 5000)
+    const dirEnd = ctx.residualWaitMs ? Date.now() + ctx.residualWaitMs : Math.max(end, Date.now() + 5000) // residualWaitMs: set by the v2 executor only
     while (Date.now() < dirEnd && (res.remux > B.RESIDUAL || res.scratch > B.RESIDUAL)) { await sleep(1000); res = residual() }
     note(`teardown residual bytes: ${JSON.stringify(res)}`)
     verdict('temp-dirs-cleaned', res.remux <= B.RESIDUAL && res.scratch <= B.RESIDUAL, `after all sessions ended: remux=${res.remux}B scratch=${res.scratch}B (limit ${B.RESIDUAL}B) ${listDir(path.join(stack.state, isVod ? 'scratch' : 'remux'))}`)

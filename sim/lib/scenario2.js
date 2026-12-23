@@ -81,7 +81,7 @@ function plan2(seed, opts = {}) {
       if (gap()) S('hold', { secs: gap() })
     }
     if (r.chance(0.3)) S('vseek', { v: 0, movie, at: r.int(30, 500) })
-    S('settle', { secs: long ? 60 : 8 })
+    S('settle', { secs: long ? 60 : 10 })
     return p
   }
 
@@ -150,7 +150,7 @@ function plan2(seed, opts = {}) {
   start(false)
   if (kind === 'dvr') { S('dvr_mid_check', {}) }
   p.params.last = cur
-  S('settle', { secs: long ? 60 : 8 })
+  S('settle', { secs: long ? 60 : 10 })
   return p
 }
 
@@ -189,7 +189,7 @@ function opsPlan(p, r, S, F, sub, long) {
     const id = F({ type: r.pick(['http5xx', 'stall', 'reset', 'http404']), ch: '*', many: true, ...meta }); S('fault', { id }); S('hold', { secs: long ? r.int(30, 90) : r.int(8, 20) }); S('clear', { id }); S('recover', { id, secs: 25 })
     p.params.last = 101; p.params.channel = 101; p.params.noBystander = true
   }
-  S('settle', { secs: long ? 60 : 8 })
+  S('settle', { secs: long ? 60 : 10 })
   return p
 }
 

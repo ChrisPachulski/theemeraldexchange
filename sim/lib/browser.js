@@ -66,17 +66,19 @@ async function clickChannel(page, ch, note) {
   const name = NAMES[ch]
   const granted = () => page.waitForRequest((r) => new RegExp(`/stream/live/${ch}/(grant|remux)`).test(r.url()), { timeout: 5000 }).then(() => true, () => false)
   const tried = []
-  const attempt = async (label, loc, max = 4) => {
+  const attempt = async (label, loc, hidden = false, max = 4) => {
     let n = 0
     try { n = Math.min(max, await loc.count()) } catch { return false }
     for (let i = 0; i < n; i++) {
       const el = loc.nth(i)
-      if (!(await el.isVisible().catch(() => false))) { await el.scrollIntoViewIfNeeded({ timeout: 1500 }).catch(() => {}); if (!(await el.isVisible().catch(() => false))) continue }
+      let vis = await el.isVisible().catch(() => false)
+      if (!vis) { await el.scrollIntoViewIfNeeded({ timeout: 1500 }).catch(() => {}); vis = await el.isVisible().catch(() => false) }
+      if (vis === hidden) continue // first pass: what a user can see; second pass: elements Playwright calls hidden (zero-size overlay buttons, unstyled pages)
       const g = granted()
-      const clicked = await el.click({ timeout: 2500 }).then(() => true, () => false) || await el.click({ timeout: 2000, force: true }).then(() => true, () => false) ||
-        await el.evaluate((e) => { e.click(); return true }).catch(() => false)
-      tried.push(`${label}[${i}]:${clicked ? 'clicked' : 'unclickable'}`)
-      if (clicked && await g) return `${label}[${i}]`
+      const clicked = hidden ? await el.evaluate((e) => { e.click(); return true }).catch(() => false)
+        : await el.click({ timeout: 2500 }).then(() => true, () => false) || await el.click({ timeout: 2000, force: true }).then(() => true, () => false) || await el.evaluate((e) => { e.click(); return true }).catch(() => false)
+      tried.push(`${label}[${i}]:${clicked ? (hidden ? 'js-clicked' : 'clicked') : 'unclickable'}`)
+      if (clicked && await g) return `${label}[${i}]${hidden ? ' (DOM click on a hidden element)' : ''}`
       await g
     }
     return false
@@ -92,29 +94,39 @@ async function clickChannel(page, ch, note) {
     ['nearest clickable ancestor of the text', page.getByText(name, { exact: true }).locator('xpath=ancestor::*[self::button or self::a or @role="button" or @onclick or @tabindex][1]')],
     ['play control inside the card/row holding the name', page.locator('[class*="card"], [class*="row"], [class*="chan"], li, tr, article').filter({ hasText: new RegExp(`(^|\\W)${esc}(\\W|$)`) }).locator('button, [role="button"], a').filter({ hasNot: page.locator('[aria-pressed]') })],
   ]
-  const sweep = async () => { for (const [label, loc] of strategies()) { const hit = await attempt(label, loc); if (hit) return hit } return false }
-  const onPage = () => page.getByText(name).first().waitFor({ state: 'attached', timeout: 6000 }).then(() => true, () => false)
-  // 1. as the page comes up
-  if (await onPage()) { const hit = await sweep(); if (hit) return hit }
-  // 2. the guide opens on a per-user category selection, a view toggle, or a search box: walk each, then sweep again
-  const openers = [
-    ['view "Channels"', () => page.getByRole('button', { name: /^(channels|all channels|list)$/i }).first()],
-    ['category "SIM"', () => page.getByRole('button', { name: /^SIM$/ }).first()],
-    ['text "SIM"', () => page.getByText(/^SIM$/).first()],
-    ['tab "Guide"', () => page.getByRole('button', { name: /^(guide|tv guide)$/i }).first()],
-    ['view "All"', () => page.getByRole('button', { name: /^all$/i }).first()],
-  ]
-  for (const [label, get] of openers) {
-    const b = get()
-    if (!(await b.isVisible().catch(() => false))) continue
-    await b.click({ timeout: 2500 }).catch(() => {})
-    tried.push('opened ' + label)
-    if (await onPage()) { const hit = await sweep(); if (hit) return `${hit} (after ${label})` }
+  const sweep = async () => {
+    for (const hidden of [false, true]) for (const [label, loc] of strategies()) { const hit = await attempt(label, loc, hidden); if (hit) return hit }
+    return false
   }
-  const box = page.locator('input[type="search"], input[placeholder*="earch" i]').first()
-  if (await box.isVisible().catch(() => false)) {
-    await box.fill(name).catch(() => {}); await page.keyboard.press('Enter').catch(() => {}); tried.push('searched the name')
-    if (await onPage()) { const hit = await sweep(); if (hit) return `${hit} (after search)` }
+  const onPage = () => page.getByText(name).first().waitFor({ state: 'attached', timeout: 6000 }).then(() => true, () => false)
+  // A loaded machine can take a long time to paint the list: keep trying for a minute, reloading once half-way.
+  const deadline = Date.now() + 60000
+  for (let round = 0; Date.now() < deadline; round++) {
+    if (round === 2) { tried.push('reloaded'); await page.reload({ waitUntil: 'domcontentloaded', timeout: 20000 }).catch(() => {}) }
+    // 1. as the page comes up
+    if (await onPage()) { const hit = await sweep(); if (hit) return hit }
+    if (round === 0) note('channel tile: not startable in the view the Live tab opens on (' + (tried.join(', ') || 'no element matched') + '); page text: ' + (await page.evaluate(() => document.body.innerText.slice(0, 300)).catch(() => '')).replace(/\s+/g, ' '))
+    // 2. the guide opens on a per-user category selection, a view toggle, or a search box: walk each, then sweep again
+    const openers = [
+      ['view "Channels"', () => page.getByRole('button', { name: /^(channels|all channels|list)$/i }).first()],
+      ['category "SIM"', () => page.getByRole('button', { name: /^SIM$/ }).first()],
+      ['text "SIM"', () => page.getByText(/^SIM$/).first()],
+      ['tab "Guide"', () => page.getByRole('button', { name: /^(guide|tv guide)$/i }).first()],
+      ['view "All"', () => page.getByRole('button', { name: /^all$/i }).first()],
+    ]
+    for (const [label, get] of openers) {
+      const b = get()
+      if (!(await b.isVisible().catch(() => false))) continue
+      await b.click({ timeout: 2500 }).catch(() => {})
+      tried.push('opened ' + label)
+      if (await onPage()) { const hit = await sweep(); if (hit) return `${hit} (after ${label})` }
+    }
+    const box = page.locator('input[type="search"], input[placeholder*="earch" i]').first()
+    if (await box.isVisible().catch(() => false)) {
+      await box.fill(name).catch(() => {}); await page.keyboard.press('Enter').catch(() => {}); tried.push('searched the name')
+      if (await onPage()) { const hit = await sweep(); if (hit) return `${hit} (after search)` }
+    }
+    await sleep(1500)
   }
   const text = await page.evaluate(() => document.body.innerText.slice(0, 500)).catch(() => '')
   const dom = await page.evaluate((nm) => [...document.querySelectorAll('*')].filter((e) => e.children.length === 0 && (e.textContent || '').includes(nm)).slice(0, 3).map((e) => { let p = e; const chain = []; for (let i = 0; i < 4 && p; i++, p = p.parentElement) chain.push(p.tagName.toLowerCase() + (p.className && typeof p.className === 'string' ? '.' + p.className.split(' ')[0] : '')); return chain.join(' < ') }), name).catch(() => [])
@@ -211,14 +223,14 @@ async function open2({ stack, ctx, note, soft, faultView, VB }) {
       bEnd: b.length ? b.end(b.length - 1) : 0, dropped: q.droppedVideoFrames || 0, total: q.totalVideoFrames || 0, aBytes: v.webkitAudioDecodedByteCount || 0, vBytes: v.webkitVideoDecodedByteCount || 0 }
   }
   const S = { pendingClear: null, recoveredAt: null, firstFrameAt: null, attachedAt: Date.now(), last: null, lastAt: null, base: null, stallMs: 0, strictStallMs: 0, strictMs: 0, strictAdv: 0, runStrict: 0, longest: 0, longestStrict: 0,
-    stalls: [], recov: [], flags: {}, dims: new Set(), maxDropped: 0, total: 0, aSeen: null, aStillMs: 0, samples: 0, noVideoMs: 0, advSinceClear: 0, stop: false, maxRanges: 0, minAhead: null }
-  const api = { S, ch: null, pageErrors, recoverBound: ctx.B.HEAL }
+    stalls: [], recov: [], runStart: null, flags: {}, dims: new Set(), maxDropped: 0, total: 0, aSeen: null, aStillMs: 0, samples: 0, noVideoMs: 0, advSinceClear: 0, stop: false, maxRanges: 0, minAhead: null }
+  const api = { S, ch: null, pageErrors, recoverBound: ctx.B.HEAL, overdueMs: (ctx.B.HEAL + VB.SUSTAIN + 3) * 1000 }
+  api.provisional = () => S.pendingClear === null || (S.runStart !== null && S.firstFrameAt !== null && Date.now() - Math.max(S.runStart, S.pendingClear.at) >= 1500)
   const flag = (inv, detail) => { if (!S.flags[inv]) { S.flags[inv] = detail; soft(inv, `browser on channel ${api.ch}: ${detail}`) } }
   const strictNow = () => {
     if (S.firstFrameAt === null || api.ch === null) return false
     const f = faultView(api.ch); const now = Date.now()
     if (f.active || S.pendingClear !== null) return false
-    if (S.recoveredAt && now < S.recoveredAt + VB.SETTLE * 1000) return false
     if (f.lastClear && now < f.lastClear + VB.SETTLE * 1000) return false
     return now > S.firstFrameAt + 3000
   }
@@ -248,15 +260,22 @@ async function open2({ stack, ctx, note, soft, faultView, VB }) {
           if (adv > 0.2) { if (S.aSeen !== null && s.aBytes <= S.aSeen) { S.aStillMs += dt * 1000; if (S.aStillMs > 6000) flag('player-audio-video-present', `picture advances but no audio has been decoded for ${(S.aStillMs / 1000).toFixed(1)} s (audio bytes decoded: ${s.aBytes}); the source has audio`) } else S.aStillMs = 0 }
           S.aSeen = s.aBytes
         } else { S.aSeen = s.aBytes; S.aStillMs = 0 }
+        if (starved > 0.2 || s.w === 0) S.runStart = null; else if (S.runStart === null) S.runStart = now
         if (S.pendingClear !== null) {
-          S.advSinceClear += adv
-          if (S.advSinceClear >= 1.5 && s.w > 0) { const ms = now - S.pendingClear.at; S.recov.push({ fault: S.pendingClear.type, recoveredAfterMs: ms, regrants: null }); note(`browser: playing again ${ms} ms after ${S.pendingClear.type} cleared`); S.recoveredAt = now; S.pendingClear = null }
+          const pc = S.pendingClear
+          const from = S.runStart === null ? null : Math.max(S.runStart, pc.at)
+          if (from !== null && now - from >= VB.SUSTAIN * 1000) {
+            const ms = from - pc.at
+            S.recov.push({ fault: pc.type, recoveredAfterMs: ms, regrants: null }); note(`browser: playing again ${ms} ms after ${pc.type} cleared, held for ${VB.SUSTAIN} s`)
+            if (ms > api.recoverBound * 1000) flag('player-recovers', `the open player resumed only ${(ms / 1000).toFixed(1)} s after ${pc.type} cleared (bound ${api.recoverBound} s)`)
+            S.recoveredAt = now; S.pendingClear = null
+          }
         }
       }
     }
-    if (S.pendingClear !== null && Date.now() - S.pendingClear.at > api.recoverBound * 1000 && !S.pendingClear.flagged) {
+    if (S.pendingClear !== null && Date.now() - S.pendingClear.at > api.overdueMs - 1000 && !S.pendingClear.flagged) {
       S.pendingClear.flagged = true
-      flag('player-recovers', `${api.recoverBound} s after ${S.pendingClear.type} cleared the open player has not resumed without a reload; state ${JSON.stringify(s)}`)
+      flag('player-recovers', `${api.recoverBound} s after ${S.pendingClear.type} cleared the open player has not resumed (no ${VB.SUSTAIN} s of unbroken playing) without a reload; state ${JSON.stringify(s)}`)
     }
     S.strictPrev = strictNow(); S.last = s; S.lastAt = now
   }
