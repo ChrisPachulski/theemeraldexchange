@@ -7,9 +7,10 @@
 //! obscure junk does not lead. With no soft evidence at all, quality alone
 //! ranks.
 
+use super::hints::Hints;
 use super::index::{F_KEYWORD, F_OVERVIEW, F_TITLE, Index, NO_CERT, R_DIRECTOR};
 use super::lexicon::{Genre, Kind, genre_mask, severity_label};
-use super::parse::{Parsed, Prior};
+use super::parse::{Parsed, Prior, TitleRef};
 use super::text;
 
 /// Evidence weights. Meaning and words are peers; an anchor outweighs both
@@ -18,21 +19,99 @@ const W_SEMANTIC: f32 = 1.0;
 const W_LEXICAL: f32 = 1.0;
 const W_LIKE: f32 = 1.6;
 const W_TONE: f32 = 0.7;
-/// The prior is strong on purpose: among titles that fit, people mean the
-/// ones worth watching, and "fits" is cheap in a 120k-title catalog.
-const W_QUALITY: f32 = 1.5;
-/// With an anchor or a long description the fit is fuzzier still.
-const W_QUALITY_FUZZY: f32 = 2.2;
+/// Quality when the request asks for it ("best", "underrated").
+const W_QUALITY_ASKED: f32 = 2.25;
 /// Words on more than this share of titles say nothing ("man", "life").
 const COMMON_TERM_SHARE: f32 = 0.04;
 const MAX_LEXICAL_TERMS: usize = 24;
-/// A keyword the encoder matched to the request, at full confidence.
-const W_CONCEPT: f32 = 0.8;
 /// A request that names a title puts it first, whatever else matches.
 const W_NAMED: f32 = 4.0;
 const W_NAMED_FUZZY: f32 = 3.0;
 /// How many standard deviations above the mean similarity count as "1.0".
 const Z_FULL: f32 = 6.0;
+
+/// The weights that depend on whose vectors are searched. Search's own say
+/// less about genre and era and more about the subject, so the facts beside
+/// them count differently. Tuned on half of the practice requests.
+struct VectorWeights {
+    /// A keyword the encoder matched to the request, at full confidence.
+    concept: f32,
+    /// The prior is strong on purpose: among titles that fit, people mean the
+    /// ones worth watching, and "fits" is cheap in a 120k-title catalog.
+    quality: f32,
+    /// With an anchor or a long description the fit is fuzzier still.
+    quality_fuzzy: f32,
+    /// What a title shares with an anchor besides its plot.
+    like_keywords: f32,
+    like_era: f32,
+}
+const ON_FEATURES: VectorWeights = VectorWeights {
+    concept: 0.8,
+    quality: 1.5,
+    quality_fuzzy: 2.2,
+    like_keywords: 0.8,
+    like_era: 0.8,
+};
+const ON_OWN_VECTORS: VectorWeights = VectorWeights {
+    concept: 1.2,
+    quality: 1.2,
+    quality_fuzzy: 2.8,
+    like_keywords: 2.0,
+    like_era: 0.4,
+};
+
+/// What each piece of evidence is worth for a long description. Fitted on
+/// people's own posts (half-remembered plots, calls for recommendations) by
+/// maximum likelihood of the right title, on one half of them, for search's
+/// own vectors; then divided by [`Z_FULL`] so that meaning weighs 1.
+struct DescribedWeights {
+    /// Per unit of inverse document frequency of a shared word.
+    word: f32,
+    /// Taken back when the word is in the title: a post retells a plot, and
+    /// titles made of its everyday words are chance.
+    title_word: f32,
+    popular: f32,
+    rated: f32,
+    era: f32,
+    tone: f32,
+    /// A show when the writer says "film", and the other way round.
+    wrong_kind: f32,
+    /// A show when the writer says neither: most posts are about films.
+    unsaid_show: f32,
+    like_keywords: f32,
+    like_era: f32,
+    like_genres: f32,
+}
+/// One title, half remembered: the plot decides, the era helps, fame little.
+const REMEMBERED: DescribedWeights = DescribedWeights {
+    word: 0.0135,
+    title_word: 0.0145,
+    popular: 0.224,
+    rated: 0.03,
+    era: 0.203,
+    tone: 0.054,
+    wrong_kind: 0.26,
+    unsaid_show: 0.1,
+    like_keywords: 0.0,
+    like_era: 0.0,
+    like_genres: 0.0,
+};
+/// A call for recommendations: people name well-known, well-liked titles.
+const WANTED: DescribedWeights = DescribedWeights {
+    word: 0.0107,
+    title_word: 0.047,
+    popular: 0.865,
+    rated: 0.42,
+    era: 0.05,
+    tone: 0.027,
+    wrong_kind: 0.41,
+    unsaid_show: 0.15,
+    like_keywords: 0.54,
+    like_era: 0.073,
+    like_genres: 0.196,
+};
+/// Rarest words of a description that are looked up.
+const MAX_DESCRIBED_TERMS: usize = 40;
 
 /// The asking members' side of a request, resolved to index positions.
 #[derive(Default)]
@@ -137,13 +216,18 @@ pub fn passes(ix: &Index, p: &Parsed, view: &MemberView, doc: u32) -> bool {
     !p.like.iter().any(|a| a.doc == doc)
 }
 
-/// Popularity and rating folded into 0..1 (can dip below for `Obscure`).
-fn quality(votes: u32, rating: f32, prior: Prior) -> f32 {
+/// How widely seen and how well liked a title is, each 0..1.
+fn standing(votes: u32, rating: f32) -> (f32, f32) {
     let v = votes as f32;
     let pop = ((1.0 + v).ln() / 20_001f32.ln()).min(1.0);
     // Shrink the average toward 6.0 until ~30 votes back it.
     let bayes = (v * rating + 30.0 * 6.0) / (v + 30.0);
-    let rated = ((bayes - 4.5) / 4.0).clamp(0.0, 1.0);
+    (pop, ((bayes - 4.5) / 4.0).clamp(0.0, 1.0))
+}
+
+/// Popularity and rating folded into 0..1 (can dip below for `Obscure`).
+fn quality(votes: u32, rating: f32, prior: Prior) -> f32 {
+    let (pop, rated) = standing(votes, rating);
     match prior {
         Prior::Default => 0.55 * pop + 0.45 * rated,
         Prior::Acclaim => 0.35 * pop + 0.65 * rated,
@@ -177,6 +261,142 @@ pub struct Evidence<'a> {
     pub query_vec: Option<&'a [f32]>,
     /// Keywords near the soft text, as (slot, 0..1 weight).
     pub concepts: Vec<(u32, f32)>,
+    /// The vectors are search's own, not the recommender's.
+    pub own_vectors: bool,
+    /// Set when the vectors are search's own and the request is a long
+    /// description: it is then scored by [`described`].
+    pub hints: Option<Hints>,
+}
+
+/// Score every title against a long description: how close its meaning is,
+/// the rare words they share, the era, the tone, the titles mentioned, and
+/// as much fame as the kind of post calls for.
+fn described(
+    ix: &Index,
+    p: &Parsed,
+    hints: &Hints,
+    query_vec: &[f32],
+    score: &mut [f32],
+    seen: &mut [u8],
+) {
+    let w = if hints.remembered {
+        &REMEMBERED
+    } else {
+        &WANTED
+    };
+    let mut sims = Vec::new();
+    ix.similarities(query_vec, &mut sims);
+    let (mean, sd) = spread(ix, &sims);
+    for (doc, &s) in sims.iter().enumerate() {
+        if ix.has_vector(doc as u32) {
+            let z = (s - mean) / sd / Z_FULL;
+            score[doc] += z;
+            if z > 0.6 {
+                seen[doc] |= 2;
+            }
+        }
+    }
+
+    let mut words = text::terms(&p.words);
+    words.sort_unstable();
+    words.dedup();
+    let common = (COMMON_TERM_SHARE * ix.len() as f32).max(50.0);
+    let mut terms: Vec<(u32, u32)> = words
+        .iter()
+        .filter_map(|w| ix.term_id(w))
+        .map(|t| (ix.df(t), t))
+        .filter(|&(df, _)| df as f32 <= common)
+        .collect();
+    terms.sort_unstable();
+    terms.truncate(MAX_DESCRIBED_TERMS);
+    for (df, term) in terms {
+        let idf = ix.idf(df);
+        for &packed in ix.postings(term) {
+            let in_title = packed & F_TITLE != 0;
+            score[(packed >> 3) as usize] +=
+                idf * (w.word - if in_title { w.title_word } else { 0.0 });
+        }
+    }
+
+    let strongest = p.lean.iter().map(|l| l.1).fold(0f32, f32::max);
+    let tones: Vec<(u32, f32)> = p
+        .lean
+        .iter()
+        .map(|&(g, t)| (genre_mask(g), if t > 0.0 { t / strongest } else { t }))
+        .collect();
+    let wrong = match (hints.says_film, hints.says_show) {
+        (true, false) => (0.0, w.wrong_kind),
+        (false, true) => (w.wrong_kind, 0.0),
+        _ => (0.0, w.unsaid_show),
+    };
+    for (doc, d) in ix.docs.iter().enumerate() {
+        let tone: f32 = tones
+            .iter()
+            .filter(|(mask, _)| d.genres & mask != 0)
+            .map(|t| t.1)
+            .sum();
+        score[doc] += w.tone * tone.min(1.0) + w.era * hints.era_fit(i32::from(d.year));
+        score[doc] -= match d.kind {
+            Kind::Movie => wrong.0,
+            Kind::Tv => wrong.1,
+        };
+        let (pop, rated) = standing(d.votes, d.rating);
+        score[doc] += w.popular * pop + w.rated * rated;
+    }
+
+    if w.like_keywords > 0.0 {
+        let share = 1.0 / p.like.len().max(1) as f32;
+        for anchor in &p.like {
+            like_facts(
+                ix,
+                anchor,
+                [
+                    share * w.like_keywords,
+                    share * w.like_era,
+                    share * w.like_genres,
+                ],
+                score,
+            );
+        }
+    }
+}
+
+/// What a title shares with an anchor besides its plot: keywords, era and
+/// genres, by the given weights.
+fn like_facts(
+    ix: &Index,
+    anchor: &TitleRef,
+    [w_keywords, w_era, w_genres]: [f32; 3],
+    score: &mut [f32],
+) {
+    let kws = ix.doc_keywords(anchor.doc);
+    let weight = |kw: u32| ix.idf(ix.keyword_docs(kw).len() as u32);
+    let total: f32 = kws.iter().map(|&kw| weight(kw)).sum();
+    if total > 0.0 {
+        for &kw in kws {
+            let w = weight(kw) / total;
+            for &doc in ix.keyword_docs(kw) {
+                score[doc as usize] += w_keywords * w;
+            }
+        }
+    }
+    // People who liked a film mostly liked others of its era.
+    if let Some(year) = anchor.year {
+        for (doc, d) in ix.docs.iter().enumerate() {
+            if d.year != 0 {
+                let gap = (i32::from(d.year) - year).abs() as f32;
+                score[doc] += w_era * (-gap / 12.0).exp();
+            }
+        }
+    }
+    let genres = ix.docs[anchor.doc as usize].genres;
+    if genres != 0 {
+        for (doc, d) in ix.docs.iter().enumerate() {
+            let both = (d.genres & genres).count_ones() as f32;
+            let either = (d.genres | genres).count_ones() as f32;
+            score[doc] += w_genres * both / either;
+        }
+    }
 }
 
 /// Rank the catalog for a parsed request.
@@ -188,6 +408,15 @@ pub fn rank(ix: &Index, p: &Parsed, view: &MemberView, ev: &Evidence, k: usize) 
     // 2 keyword from the lexicon, 3 named title.
     let mut seen = vec![0u8; n];
     let filter_only = p.is_filter_only() && query_vec.is_none();
+    if let (Some(hints), Some(q)) = (&ev.hints, query_vec) {
+        described(ix, p, hints, q, &mut score, &mut seen);
+        return best(ix, p, view, ev, (&score, &seen), 0.0, k);
+    }
+    let w = if ev.own_vectors {
+        &ON_OWN_VECTORS
+    } else {
+        &ON_FEATURES
+    };
     let mut sims: Vec<f32> = Vec::new();
 
     // ---- meaning ----
@@ -308,39 +537,17 @@ pub fn rank(ix: &Index, p: &Parsed, view: &MemberView, ev: &Evidence, k: usize) 
                 }
             }
         }
-        // Vectors encode plot; shared keywords and genres carry the rest.
-        let kws = ix.doc_keywords(anchor.doc);
-        let weight = |kw: u32| ix.idf(ix.keyword_docs(kw).len() as u32);
-        let total: f32 = kws.iter().map(|&kw| weight(kw)).sum();
-        if total > 0.0 {
-            for &kw in kws {
-                let w = weight(kw) / total;
-                for &doc in ix.keyword_docs(kw) {
-                    score[doc as usize] += share * 0.8 * w;
-                }
-            }
-        }
-        // People who liked a film mostly liked others of its era.
-        if let Some(year) = anchor.year {
-            for (doc, d) in ix.docs.iter().enumerate() {
-                if d.year != 0 {
-                    let gap = (i32::from(d.year) - year).abs() as f32;
-                    score[doc] += share * 0.8 * (-gap / 12.0).exp();
-                }
-            }
-        }
+        // Vectors encode plot; shared keywords, era and genres carry the rest.
+        like_facts(
+            ix,
+            anchor,
+            [share * w.like_keywords, share * w.like_era, share * 0.9],
+            &mut score,
+        );
         // A film's company is films, a show's is shows.
         for (doc, d) in ix.docs.iter().enumerate() {
             if d.kind == anchor.kind {
                 score[doc] += share * 0.4;
-            }
-        }
-        let genres = ix.docs[anchor.doc as usize].genres;
-        if genres != 0 {
-            for (doc, d) in ix.docs.iter().enumerate() {
-                let both = (d.genres & genres).count_ones() as f32;
-                let either = (d.genres | genres).count_ones() as f32;
-                score[doc] += share * 0.9 * both / either;
             }
         }
     }
@@ -393,9 +600,9 @@ pub fn rank(ix: &Index, p: &Parsed, view: &MemberView, ev: &Evidence, k: usize) 
                 best[doc as usize] = best[doc as usize].max(w);
             }
         }
-        for (doc, &w) in best.iter().enumerate() {
-            if w > 0.0 {
-                score[doc] += W_CONCEPT * w;
+        for (doc, &near) in best.iter().enumerate() {
+            if near > 0.0 {
+                score[doc] += w.concept * near;
                 seen[doc] |= 16;
             }
         }
@@ -412,12 +619,25 @@ pub fn rank(ix: &Index, p: &Parsed, view: &MemberView, ev: &Evidence, k: usize) 
     let w_quality = match (filter_only, p.prior) {
         (true, _) => 1.0,
         _ if p.title.is_some() || p.recall => 0.5,
-        (false, Prior::Default) if p.descriptive || !p.like.is_empty() => W_QUALITY_FUZZY,
-        (false, Prior::Default) => W_QUALITY,
-        (false, _) => W_QUALITY * 1.5,
+        (false, Prior::Default) if p.descriptive || !p.like.is_empty() => w.quality_fuzzy,
+        (false, Prior::Default) => w.quality,
+        (false, _) => W_QUALITY_ASKED,
     };
+    best(ix, p, view, ev, (&score, &seen), w_quality, k)
+}
+
+/// The k best titles that pass every filter, with the quality prior added.
+fn best(
+    ix: &Index,
+    p: &Parsed,
+    view: &MemberView,
+    ev: &Evidence,
+    (score, seen): (&[f32], &[u8]),
+    w_quality: f32,
+    k: usize,
+) -> Vec<Hit> {
     let mut top: Vec<(f32, u32)> = Vec::new();
-    for doc in 0..n as u32 {
+    for doc in 0..ix.len() as u32 {
         if !passes(ix, p, view, doc) {
             continue;
         }

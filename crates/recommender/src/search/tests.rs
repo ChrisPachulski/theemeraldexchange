@@ -7,6 +7,7 @@ use super::lexicon::Kind;
 use super::rank::{MemberView, passes};
 use super::*;
 use crate::db::{EMBED_DIM, serialize_f32};
+use index::{CreditRow, Rows, TitleRow};
 
 /// (id, kind, title, year, runtime, votes, rating, lang, cert, genres,
 /// keywords, cast, overview)
@@ -94,7 +95,7 @@ fn vector(id: i64, genres: &[i64]) -> Vec<f32> {
 /// catalog's members / watch_state and fills title_certifications; without
 /// them the product shape is exercised (user_feedback, and a certification
 /// still only in raw_json).
-async fn fixture(dev_tables: bool) -> (tempfile::TempDir, SqlitePool) {
+pub(super) async fn fixture(dev_tables: bool) -> (tempfile::TempDir, SqlitePool) {
     let dir = tempfile::tempdir().unwrap();
     let pool = crate::db::open(&dir.path().join("exchange.db"))
         .await
@@ -331,7 +332,7 @@ async fn hard_filters_hold_for_every_result() {
                 now_year: ix.now_year,
                 members: &names,
             };
-            let mut parsed = parse::parse(q, &*ix, &ctx);
+            let mut parsed = parse::parse(q, &ix.index, &ctx);
             if members.is_empty() {
                 parsed.watched = None;
             }
@@ -551,4 +552,146 @@ async fn response_json_has_the_contract_fields() {
     assert_eq!(v["parsed"]["people"][0], "Tom Hanks");
     assert_eq!(v["parsed"]["runtime"]["max"], 119);
     assert_eq!(v["parsed"]["genres"][0]["name"], "comedy");
+}
+
+/// CATALOG as plain rows: what a build without SQLite starts from.
+fn rows() -> Rows {
+    let mut out = Rows::default();
+    for &(id, kind, title, year, runtime, votes, rating, lang, cert, genres, kws, cast, plot) in
+        CATALOG
+    {
+        let k = Kind::from_name(kind).unwrap();
+        out.titles.push(TitleRow {
+            tmdb_id: id as u32,
+            kind: k,
+            title: title.into(),
+            overview: Some(plot.into()),
+            year: Some(year as i32),
+            runtime: Some(runtime as u32),
+            votes: votes as u32,
+            rating: rating as f32,
+            lang: Some(lang.into()),
+            certification: cert.map(Into::into),
+            vector: Some(index::quantize(&vector(id, genres))),
+            ..TitleRow::default()
+        });
+        out.genres.extend(genres.iter().map(|&g| (id, k, g)));
+        out.keywords
+            .extend(kws.iter().map(|&w| (id, k, w.to_string())));
+        out.credits
+            .extend(cast.iter().enumerate().map(|(i, name)| CreditRow {
+                tmdb_id: id,
+                kind: k,
+                person_id: (text::hash(name) >> 1) as i64,
+                name: name.to_string(),
+                order: Some(i as i64),
+                job: None,
+            }));
+    }
+    out
+}
+
+fn parsed_on(ix: &Index, query: &str) -> parse::Parsed {
+    let ctx = parse::Context {
+        now_year: ix.now_year,
+        members: &[],
+    };
+    parse::parse(query, ix, &ctx)
+}
+
+#[tokio::test]
+async fn plain_rows_and_sqlite_build_the_same_index() {
+    let plain = Index::from_rows(rows(), 2026);
+    let (_dir, svc) = service(true).await;
+    let loaded = svc.index().await.unwrap();
+    assert_eq!(plain.now_year, loaded.now_year);
+    for query in [
+        "tom hanks comedy under 2 hours",
+        "something like the matrix",
+        "chef show",
+        "a machine simulation",
+    ] {
+        let ask = |ix: &Index| -> Vec<String> {
+            let p = parsed_on(ix, query);
+            rank::rank(ix, &p, &MemberView::default(), &Evidence::default(), 5)
+                .into_iter()
+                .map(|h| h.title)
+                .collect()
+        };
+        assert_eq!(ask(&plain), ask(&loaded), "{query}");
+        assert!(!ask(&plain).is_empty());
+    }
+}
+
+#[test]
+fn a_description_is_scored_by_meaning_words_and_era() {
+    let ix = Index::from_rows(rows(), 2026);
+    let query = "I saw this on tv as a kid in the early 90s and forgot the name. A cop is stuck \
+                 in a tower with some thieves on christmas eve. He crawls through the vents and \
+                 there was a limousine driver waiting downstairs the whole time.";
+    let p = parsed_on(&ix, query);
+    assert!(p.descriptive);
+    let hints = hints::read(query, ix.now_year);
+    assert!(hints.remembered);
+    let q = vector(12, &[28, 53]);
+    let evidence = Evidence {
+        query_vec: Some(&q),
+        own_vectors: true,
+        hints: Some(hints),
+        ..Evidence::default()
+    };
+    let hits = rank::rank(&ix, &p, &MemberView::default(), &evidence, 5);
+    assert_eq!(hits[0].title, "Die Hard");
+    // A cap still binds: the filters come before any score.
+    let view = MemberView {
+        cap: Some(1),
+        ..MemberView::default()
+    };
+    let hits = rank::rank(&ix, &p, &view, &evidence, 5);
+    assert!(hits.iter().all(|h| rank::passes(&ix, &p, &view, h.doc)));
+    assert!(!hits.iter().any(|h| h.title == "Die Hard"));
+}
+
+#[tokio::test]
+async fn search_stays_on_the_recommender_vectors_without_its_own_model() {
+    let (dir, pool) = fixture(true).await;
+    let svc = Arc::new(
+        Service::new(pool, dir.path().join("no-model"))
+            .with_search_model(dir.path().join("no-search-model")),
+    );
+    assert_eq!(svc.keep_up_vectors().await.unwrap(), 0);
+    assert_eq!(svc.index().await.unwrap().source.space, Space::Features);
+    assert_eq!(titles(&ask(&svc, "the matrix", &[]).await)[0], "The Matrix");
+}
+
+/// The whole path with the real model: made in the background, picked up by a
+/// refresh, kept up when a title changes. Skips without EEX_GTE_DIR.
+#[tokio::test]
+async fn own_vectors_are_made_then_searched_then_kept_up() {
+    let Some(gte) = std::env::var_os("EEX_GTE_DIR") else {
+        return;
+    };
+    let (dir, pool) = fixture(true).await;
+    let svc = Arc::new(
+        Service::new(pool, dir.path().join("no-model")).with_search_model(PathBuf::from(gte)),
+    );
+    assert_eq!(svc.index().await.unwrap().source.space, Space::Features);
+    assert_eq!(svc.keep_up_vectors().await.unwrap(), CATALOG.len());
+    assert!(svc.refresh().await.unwrap());
+    assert_ne!(svc.index().await.unwrap().source.space, Space::Features);
+    let query = "Trying to remember a movie I saw years ago. An uptight waitress in France keeps \
+                 doing small kind things for strangers without telling them, and slowly falls in \
+                 love. The colours were very green and red and the music had an accordion.";
+    assert_eq!(titles(&ask(&svc, query, &[]).await)[0], "Amélie");
+
+    assert_eq!(svc.keep_up_vectors().await.unwrap(), 0, "nothing moved");
+    sqlx::query(
+        "UPDATE titles SET overview = 'Two brothers race pigeons.', fetched_at = '2026-06-02'
+         WHERE tmdb_id = 24",
+    )
+    .execute(&svc.pool)
+    .await
+    .unwrap();
+    assert_eq!(svc.keep_up_vectors().await.unwrap(), 1);
+    assert!(svc.refresh().await.unwrap());
 }

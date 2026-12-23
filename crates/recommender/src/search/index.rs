@@ -1,23 +1,18 @@
-//! The in-memory search index: one pass over exchange.db at startup builds
-//! everything a query needs, so answering never touches SQLite for catalog
-//! data. For ~120k titles it is about 150 MB: vectors quantised to i8
-//! (46 MB instead of 184), an inverted index over title / keywords /
-//! overview, people postings, and title-key tables kept as sorted hashes.
-//!
-//! Nothing is written back: no FTS table, no extra columns. Certificates
-//! come from `title_certifications` (migration 0009, filled by the ingest);
-//! a snapshot without the table falls back to a `certification` in
-//! `raw_json`.
+//! The in-memory search index, built from plain rows with [`Builder`] (or
+//! [`Index::from_rows`]) so it needs neither SQLite nor an async runtime:
+//! [`super::load`] feeds it from exchange.db. For ~120k titles it is about
+//! 150 MB: vectors quantised to i8 (46 MB instead of 184), an inverted index
+//! over title / keywords / overview, people postings, and title-key tables
+//! kept as sorted hashes.
 
 use std::collections::HashMap;
-
-use sqlx::{Row, SqlitePool};
 
 use super::lexicon::{Kind, genre_bit, severity};
 use super::parse::{Catalog, PersonRef, TitleRef};
 use super::text;
-use crate::Result;
-use crate::db::{EMBED_DIM, TableGeneration, table_generation};
+
+/// Width of every title and query vector.
+pub const DIM: usize = 384;
 
 /// Field bits of a posting.
 pub const F_TITLE: u32 = 1;
@@ -34,11 +29,6 @@ const ROLE_MASK: u32 = R_CAST | R_DIRECTOR | R_OTHER;
 /// `cert` of a title with no certification on the parental scale.
 pub const NO_CERT: u8 = u8::MAX;
 
-/// The crew jobs worth searching by name; the long tail (stunts, makeup)
-/// would triple the postings for no query anyone types.
-const CREW_JOBS: &str = "'Director','Writer','Screenplay','Story','Creator','Novel',\
-                         'Original Music Composer','Director of Photography'";
-
 /// Uncued, two ordinary words must not turn into an extra with one credit.
 const PERSON_STANDING: f32 = 15.0;
 const PERSON_STANDING_CUED: f32 = 3.0;
@@ -47,10 +37,6 @@ const SURNAME_STANDING: f32 = 120.0;
 const SURNAME_DOMINANCE: f32 = 2.5;
 /// Typo tolerance for names only reaches people someone would ask for.
 const FUZZY_PERSON_STANDING: f32 = 30.0;
-
-/// Rows per read: a page of titles carries overviews and 1.5 KB vectors, so
-/// small pages keep the load's peak memory near the finished index's size.
-const PAGE: i64 = 4_000;
 
 #[derive(Clone, Copy, Debug)]
 pub struct Doc {
@@ -89,10 +75,11 @@ struct People {
     fuzzy: Vec<(u64, u32)>,
 }
 
+#[derive(Default)]
 pub struct Index {
     pub docs: Vec<Doc>,
     titles: Vec<Box<str>>,
-    /// Row-major `docs.len() x EMBED_DIM`, each row scaled to fill i8.
+    /// Row-major `docs.len() x DIM`, each row scaled to fill i8.
     vecs: Vec<i8>,
     /// Multiply a row's i8 dot product by this to undo its scale; 0 when
     /// the title has no vector.
@@ -118,39 +105,55 @@ pub struct Index {
     people: People,
     /// The newest year the catalog really covers: what "recent" counts from.
     pub now_year: i32,
-    /// What the catalog tables looked like when this was built.
-    pub generation: Vec<TableGeneration>,
 }
 
-/// The tables whose change means the index is stale.
-const WATCHED_TABLES: &[(&str, Option<&str>)] = &[
-    ("titles", Some("fetched_at")),
-    ("title_features", Some("computed_at")),
-    ("title_keywords", None),
-    ("title_cast", None),
-    ("title_crew", None),
-];
-
-/// The catalog fingerprint [`Index::generation`] is compared with.
-/// Certificates count too (a backfill changes who may see what), where the
-/// table exists: a snapshot from before migration 0009 has none.
-pub async fn generation(pool: &SqlitePool) -> Result<Vec<TableGeneration>> {
-    let mut tables = WATCHED_TABLES.to_vec();
-    if has_table(pool, "title_certifications").await? {
-        tables.push(("title_certifications", None));
-    }
-    table_generation(pool, &tables).await
+/// One title as the index takes it in.
+#[derive(Clone, Debug, Default)]
+pub struct TitleRow {
+    pub tmdb_id: u32,
+    pub kind: Kind,
+    pub title: String,
+    pub original_title: Option<String>,
+    pub overview: Option<String>,
+    pub year: Option<i32>,
+    /// Minutes.
+    pub runtime: Option<u32>,
+    pub votes: u32,
+    pub rating: f32,
+    /// ISO 639-1.
+    pub lang: Option<String>,
+    /// US age certificate as written ("PG-13").
+    pub certification: Option<String>,
+    pub adult: bool,
+    /// The title's meaning, as [`quantize`] returns it.
+    pub vector: Option<Quantized>,
 }
 
-async fn has_table(pool: &SqlitePool, name: &str) -> Result<bool> {
-    Ok(
-        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM sqlite_master WHERE name = ?")
-            .bind(name)
-            .fetch_one(pool)
-            .await?
-            > 0,
-    )
+/// One credit. `job` is None for the cast.
+#[derive(Clone, Debug, Default)]
+pub struct CreditRow {
+    pub tmdb_id: i64,
+    pub kind: Kind,
+    pub person_id: i64,
+    pub name: String,
+    /// Billing position in the cast.
+    pub order: Option<i64>,
+    pub job: Option<String>,
 }
+
+/// A whole catalog held in memory, for [`Index::from_rows`].
+#[derive(Clone, Debug, Default)]
+pub struct Rows {
+    pub titles: Vec<TitleRow>,
+    /// (tmdb_id, kind, TMDB genre id).
+    pub genres: Vec<(i64, Kind, i64)>,
+    /// (tmdb_id, kind, keyword name).
+    pub keywords: Vec<(i64, Kind, String)>,
+    pub credits: Vec<CreditRow>,
+}
+
+/// A vector scaled to fill i8, with the factor that undoes it.
+pub type Quantized = (Vec<i8>, f32);
 
 fn range<'a, T: Copy>(off: &[u32], data: &'a [T], i: u32) -> &'a [T] {
     &data[off[i as usize] as usize..off[i as usize + 1] as usize]
@@ -178,181 +181,164 @@ fn lookup<K: Ord + Copy>(table: &[(K, u32)], h: K) -> impl Iterator<Item = u32> 
         .map(|&(_, v)| v)
 }
 
-impl Index {
-    /// Read the whole catalog. A few seconds and one pass per table; the
-    /// service swaps the result in when [`generation`] moves.
-    pub async fn load(pool: &SqlitePool) -> Result<Index> {
-        let generation = generation(pool).await?;
-        // Certifications: the dev catalog's own table when present, else the
-        // `certification` the TMDB payload carries.
-        let cert_sql = if has_table(pool, "title_certifications").await? {
-            "COALESCE((SELECT c.certification FROM title_certifications c
-                       WHERE c.tmdb_id = t.tmdb_id AND c.kind = t.kind),
-                      json_extract(t.raw_json, '$.certification'))"
-        } else {
-            "json_extract(t.raw_json, '$.certification')"
-        };
-        let sql = format!(
-            "SELECT t.rowid AS rid, t.tmdb_id, t.kind, t.title, t.original_title, t.year,
-                    t.overview, t.vote_average, t.vote_count, t.runtime, t.original_language, t.adult,
-                    {cert_sql} AS cert, f.embedding, f.feature_json
-             FROM titles t
-             LEFT JOIN title_features f ON f.kind = t.kind AND f.tmdb_id = t.tmdb_id
-                                       AND f.dim = {EMBED_DIM}
-             WHERE t.rowid > ? ORDER BY t.rowid LIMIT {PAGE}"
+/// Takes the catalog in one row at a time, titles first, so a loader can
+/// stream it and never hold the text of all titles at once.
+#[derive(Default)]
+pub struct Builder {
+    ix: Index,
+    /// (term, doc << 3 | fields).
+    term_pairs: Vec<(u32, u32)>,
+    fields: HashMap<u32, u32>,
+    kw_pairs: Vec<(u32, u32)>,
+    /// person_id -> dense slot; names kept from the first row seen.
+    slots: HashMap<i64, u32>,
+    credits: Vec<(u32, u32)>,
+}
+
+impl Builder {
+    pub fn title(&mut self, row: TitleRow) {
+        let ix = &mut self.ix;
+        let doc = ix.docs.len() as u32;
+        self.fields.clear();
+        for t in text::terms(&row.title) {
+            *self.fields.entry(ix.term(&t)).or_default() |= F_TITLE;
+        }
+        let title_terms = self.fields.len().min(255) as u8;
+        for t in text::terms(row.overview.as_deref().unwrap_or_default()) {
+            *self.fields.entry(ix.term(&t)).or_default() |= F_OVERVIEW;
+        }
+        self.term_pairs.extend(
+            self.fields
+                .iter()
+                .map(|(&t, &f)| (t, doc << FIELD_BITS | f)),
         );
 
-        let mut ix = Index {
-            docs: Vec::new(),
-            titles: Vec::new(),
-            vecs: Vec::new(),
-            vec_scale: Vec::new(),
-            vocab: HashMap::new(),
-            term_off: Vec::new(),
-            postings: Vec::new(),
-            keywords: HashMap::new(),
-            kw_off: Vec::new(),
-            kw_docs: Vec::new(),
-            doc_kw_off: Vec::new(),
-            doc_kws: Vec::new(),
-            title_keys: Vec::new(),
-            title_fuzzy: Vec::new(),
-            by_id: HashMap::new(),
-            people: People::default(),
-            now_year: 0,
-            generation,
-        };
-        // (term, doc << 3 | fields), merged per doc before it is pushed.
-        let mut term_pairs: Vec<(u32, u32)> = Vec::new();
-        let mut fields: HashMap<u32, u32> = HashMap::new();
-        let mut last = 0i64;
-        loop {
-            let rows = sqlx::query(sqlx::AssertSqlSafe(sql.clone()))
-                .bind(last)
-                .fetch_all(pool)
-                .await?;
-            let Some(tail) = rows.last() else { break };
-            last = tail.try_get("rid")?;
-            for r in &rows {
-                let kind = match r.try_get::<&str, _>("kind")? {
-                    "movie" => Kind::Movie,
-                    "tv" => Kind::Tv,
-                    _ => continue,
-                };
-                let Ok(tmdb_id) = u32::try_from(r.try_get::<i64, _>("tmdb_id")?) else {
-                    continue;
-                };
-                let doc = ix.docs.len() as u32;
-                let title: String = r.try_get("title")?;
-                let original: Option<String> = r.try_get("original_title")?;
-                let overview: Option<String> = r.try_get("overview")?;
-                let votes = r.try_get::<Option<i64>, _>("vote_count")?.unwrap_or(0);
-                let lang: Option<String> = r.try_get("original_language")?;
-                let lang = lang.map_or([0; 2], |l| {
-                    let b = l.as_bytes();
-                    if b.len() == 2 { [b[0], b[1]] } else { [0; 2] }
-                });
-
-                fields.clear();
-                for t in text::terms(&title) {
-                    *fields.entry(ix.term(&t)).or_default() |= F_TITLE;
-                }
-                let title_terms = fields.len().min(255) as u8;
-                for t in text::terms(overview.as_deref().unwrap_or_default()) {
-                    *fields.entry(ix.term(&t)).or_default() |= F_OVERVIEW;
-                }
-                term_pairs.extend(fields.iter().map(|(&t, &f)| (t, doc << FIELD_BITS | f)));
-
-                let key = text::squash(&title);
-                ix.title_keys.push((text::hash(&key), doc));
-                if let Some(o) = original.as_deref().map(text::squash)
-                    && o != key
-                    && !o.is_empty()
-                {
-                    ix.title_keys.push((text::hash(&o), doc));
-                }
-                if key.len() >= 5 {
-                    ix.title_fuzzy.extend(
-                        text::delete_hashes(&key)
-                            .into_iter()
-                            .map(|h| (h as u32, doc)),
-                    );
-                }
-
-                match r.try_get::<Option<&[u8]>, _>("embedding")? {
-                    Some(blob) if blob.len() == EMBED_DIM * 4 => {
-                        let stored: Vec<f32> = blob
-                            .chunks_exact(4)
-                            .map(|c| f32::from_ne_bytes([c[0], c[1], c[2], c[3]]))
-                            .collect();
-                        let features: Option<&str> = r.try_get("feature_json")?;
-                        let v = text_vector(&stored, features.unwrap_or_default());
-                        let (q, scale) = quantize(&v);
-                        ix.vecs.extend_from_slice(&q);
-                        ix.vec_scale.push(scale);
-                    }
-                    _ => {
-                        ix.vecs.resize(ix.vecs.len() + EMBED_DIM, 0);
-                        ix.vec_scale.push(0.0);
-                    }
-                }
-                let cert: Option<String> = r.try_get("cert")?;
-                ix.by_id.insert((kind, tmdb_id), doc);
-                ix.titles.push(title.into_boxed_str());
-                ix.docs.push(Doc {
-                    tmdb_id,
-                    votes: votes.clamp(0, i64::from(u32::MAX)) as u32,
-                    genres: 0,
-                    rating: r.try_get::<Option<f64>, _>("vote_average")?.unwrap_or(0.0) as f32,
-                    year: r
-                        .try_get::<Option<i64>, _>("year")?
-                        .map_or(0, |y| y.clamp(0, 9999) as i16),
-                    runtime: r
-                        .try_get::<Option<i64>, _>("runtime")?
-                        .map_or(0, |m| m.clamp(0, 60_000) as u16),
-                    lang,
-                    kind,
-                    cert: cert.as_deref().and_then(severity).unwrap_or(NO_CERT),
-                    title_terms,
-                    adult: r.try_get::<i64, _>("adult")? != 0,
-                });
+        let key = text::squash(&row.title);
+        ix.title_keys.push((text::hash(&key), doc));
+        if let Some(o) = row.original_title.as_deref().map(text::squash)
+            && o != key
+            && !o.is_empty()
+        {
+            ix.title_keys.push((text::hash(&o), doc));
+        }
+        if key.len() >= 5 {
+            ix.title_fuzzy.extend(
+                text::delete_hashes(&key)
+                    .into_iter()
+                    .map(|h| (h as u32, doc)),
+            );
+        }
+        match row.vector {
+            Some((v, scale)) if v.len() == DIM => {
+                ix.vecs.extend_from_slice(&v);
+                ix.vec_scale.push(scale);
+            }
+            _ => {
+                ix.vecs.resize(ix.vecs.len() + DIM, 0);
+                ix.vec_scale.push(0.0);
             }
         }
+        let lang = row.lang.map_or([0; 2], |l| {
+            let b = l.as_bytes();
+            if b.len() == 2 { [b[0], b[1]] } else { [0; 2] }
+        });
+        ix.by_id.insert((row.kind, row.tmdb_id), doc);
+        ix.titles.push(row.title.into_boxed_str());
+        ix.docs.push(Doc {
+            tmdb_id: row.tmdb_id,
+            votes: row.votes,
+            genres: 0,
+            rating: row.rating,
+            year: row.year.map_or(0, |y| y.clamp(0, 9999) as i16),
+            runtime: row.runtime.map_or(0, |m| m.min(60_000) as u16),
+            lang,
+            kind: row.kind,
+            cert: row
+                .certification
+                .as_deref()
+                .and_then(severity)
+                .unwrap_or(NO_CERT),
+            title_terms,
+            adult: row.adult,
+        });
+    }
+
+    fn doc(&self, kind: Kind, tmdb_id: i64) -> Option<u32> {
+        self.ix
+            .by_id
+            .get(&(kind, u32::try_from(tmdb_id).ok()?))
+            .copied()
+    }
+
+    pub fn genre(&mut self, tmdb_id: i64, kind: Kind, genre: i64) {
+        if let Some(doc) = self.doc(kind, tmdb_id) {
+            self.ix.docs[doc as usize].genres |= genre_bit(genre);
+        }
+    }
+
+    /// Whole names for the lexicon, their words for lexical match.
+    pub fn keyword(&mut self, tmdb_id: i64, kind: Kind, name: &str) {
+        let Some(doc) = self.doc(kind, tmdb_id) else {
+            return;
+        };
+        let name = text::fold(name);
+        let next = self.ix.keywords.len() as u32;
+        let slot = *self.ix.keywords.entry(name.trim().into()).or_insert(next);
+        self.kw_pairs.push((slot, doc));
+        for t in text::terms(&name) {
+            let t = self.ix.term(&t);
+            self.term_pairs.push((t, doc << FIELD_BITS | F_KEYWORD));
+        }
+    }
+
+    pub fn credit(
+        &mut self,
+        (tmdb_id, kind): (i64, Kind),
+        person_id: i64,
+        name: &str,
+        order: Option<i64>,
+        job: Option<&str>,
+    ) {
+        let Some(doc) = self.doc(kind, tmdb_id) else {
+            return;
+        };
+        let p = &mut self.ix.people;
+        let next = self.slots.len() as u32;
+        let person = *self.slots.entry(person_id).or_insert_with(|| {
+            p.name_off.push(p.names.len() as u32);
+            p.names.push_str(name);
+            p.standing.push(0.0);
+            next
+        });
+        let (role, weight) = match job {
+            None => (
+                R_CAST,
+                1.0 / (1.0 + order.unwrap_or(10).max(0) as f32 / 3.0),
+            ),
+            Some("Director") => (R_DIRECTOR, 1.0),
+            Some(_) => (R_OTHER, 0.4),
+        };
+        let votes = self.ix.docs[doc as usize].votes as f32;
+        p.standing[person as usize] += weight * (1.0 + votes).ln();
+        self.credits.push((person, doc | role));
+    }
+
+    /// Sort everything into its final shape. `this_year` is today's: a
+    /// catalog never counts "recent" from a year that has not happened.
+    pub fn finish(self, this_year: i32) -> Index {
+        let Builder {
+            mut ix,
+            mut term_pairs,
+            kw_pairs,
+            slots,
+            credits,
+            ..
+        } = self;
         let n = ix.docs.len();
         ix.title_keys.sort_unstable();
         ix.title_fuzzy.sort_unstable();
         ix.vecs.shrink_to_fit();
 
-        // Genres.
-        let rows: Vec<(i64, String, i64)> =
-            sqlx::query_as("SELECT tmdb_id, kind, genre_id FROM title_genres")
-                .fetch_all(pool)
-                .await?;
-        for (id, kind, genre) in rows {
-            if let Some(doc) = ix.doc_of(&kind, id) {
-                ix.docs[doc as usize].genres |= genre_bit(genre);
-            }
-        }
-
-        // Keywords: whole names for the lexicon, their words for lexical match.
-        let rows: Vec<(i64, String, Option<String>)> =
-            sqlx::query_as("SELECT tmdb_id, kind, keyword FROM title_keywords")
-                .fetch_all(pool)
-                .await?;
-        let mut kw_pairs: Vec<(u32, u32)> = Vec::with_capacity(rows.len());
-        for (id, kind, name) in rows {
-            let (Some(doc), Some(name)) = (ix.doc_of(&kind, id), name) else {
-                continue;
-            };
-            let name = text::fold(&name);
-            let next = ix.keywords.len() as u32;
-            let slot = *ix.keywords.entry(name.trim().into()).or_insert(next);
-            kw_pairs.push((slot, doc));
-            for t in text::terms(&name) {
-                let t = ix.term(&t);
-                term_pairs.push((t, doc << FIELD_BITS | F_KEYWORD));
-            }
-        }
         let flipped: Vec<(u32, u32)> = kw_pairs.iter().map(|&(k, d)| (d, k)).collect();
         (ix.kw_off, ix.kw_docs) = csr(kw_pairs, ix.keywords.len());
         (ix.doc_kw_off, ix.doc_kws) = csr(flipped, n);
@@ -377,12 +363,10 @@ impl Index {
         }
         postings.shrink_to_fit();
         (ix.term_off, ix.postings) = (off, postings);
-
-        ix.load_people(pool).await?;
+        ix.finish_people(slots.len(), credits);
 
         // "Recent" counts back from the newest year with real coverage, so a
         // stale catalog still has recent titles; never from the future.
-        let this_year = chrono::Datelike::year(&chrono::Utc::now());
         ix.now_year = ix
             .docs
             .iter()
@@ -391,7 +375,31 @@ impl Index {
             .filter(|&y| y <= this_year)
             .max()
             .unwrap_or(this_year);
-        Ok(ix)
+        ix
+    }
+}
+
+impl Index {
+    /// The index of a catalog already in memory.
+    pub fn from_rows(rows: Rows, this_year: i32) -> Index {
+        let mut b = Builder::default();
+        rows.titles.into_iter().for_each(|t| b.title(t));
+        for (id, kind, genre) in rows.genres {
+            b.genre(id, kind, genre);
+        }
+        for (id, kind, name) in rows.keywords {
+            b.keyword(id, kind, &name);
+        }
+        for c in rows.credits {
+            b.credit(
+                (c.tmdb_id, c.kind),
+                c.person_id,
+                &c.name,
+                c.order,
+                c.job.as_deref(),
+            );
+        }
+        b.finish(this_year)
     }
 
     fn term(&mut self, t: &str) -> u32 {
@@ -403,68 +411,10 @@ impl Index {
         id
     }
 
-    async fn load_people(&mut self, pool: &SqlitePool) -> Result<()> {
-        // person_id -> dense slot; names kept from the first row seen.
-        let mut slot: HashMap<i64, u32> = HashMap::new();
-        let mut pairs: Vec<(u32, u32)> = Vec::new();
-        let mut p = People::default();
-        let queries = [
-            format!(
-                "SELECT rowid AS rid, tmdb_id, kind, person_id, name, order_idx, NULL AS job
-                 FROM title_cast WHERE rowid > ? ORDER BY rowid LIMIT {}",
-                PAGE * 10
-            ),
-            format!(
-                "SELECT rowid AS rid, tmdb_id, kind, person_id, name, NULL AS order_idx, job
-                 FROM title_crew WHERE rowid > ? AND job IN ({CREW_JOBS})
-                 ORDER BY rowid LIMIT {}",
-                PAGE * 10
-            ),
-        ];
-        for sql in queries {
-            let mut last = 0i64;
-            loop {
-                let rows = sqlx::query(sqlx::AssertSqlSafe(sql.clone()))
-                    .bind(last)
-                    .fetch_all(pool)
-                    .await?;
-                let Some(tail) = rows.last() else { break };
-                last = tail.try_get("rid")?;
-                for r in &rows {
-                    let Some(doc) = self.doc_of(r.try_get("kind")?, r.try_get("tmdb_id")?) else {
-                        continue;
-                    };
-                    let Some(name) = r.try_get::<Option<&str>, _>("name")? else {
-                        continue;
-                    };
-                    let next = slot.len() as u32;
-                    let person = *slot.entry(r.try_get("person_id")?).or_insert_with(|| {
-                        p.name_off.push(p.names.len() as u32);
-                        p.names.push_str(name);
-                        p.standing.push(0.0);
-                        next
-                    });
-                    let job: Option<&str> = r.try_get("job")?;
-                    let order: Option<i64> = r.try_get("order_idx")?;
-                    let (role, weight) = match job {
-                        None => (
-                            R_CAST,
-                            1.0 / (1.0 + order.unwrap_or(10).max(0) as f32 / 3.0),
-                        ),
-                        Some("Director") => (R_DIRECTOR, 1.0),
-                        Some(_) => (R_OTHER, 0.4),
-                    };
-                    let votes = self.docs[doc as usize].votes as f32;
-                    p.standing[person as usize] += weight * (1.0 + votes).ln();
-                    pairs.push((person, doc | role));
-                }
-            }
-        }
+    fn finish_people(&mut self, people: usize, mut pairs: Vec<(u32, u32)>) {
+        let p = &mut self.people;
         p.name_off.push(p.names.len() as u32);
         p.names.shrink_to_fit();
-        let people = slot.len();
-        drop(slot);
-
         // Merge the role bits of one person's several credits on one title.
         pairs.sort_unstable_by_key(|&(person, packed)| (person, packed & !ROLE_MASK));
         let mut off = vec![0u32; people + 1];
@@ -523,8 +473,6 @@ impl Index {
                 i += 1;
             }
         }
-        self.people = p;
-        Ok(())
     }
 
     pub fn len(&self) -> usize {
@@ -540,13 +488,8 @@ impl Index {
     }
 
     pub fn doc_of(&self, kind: &str, tmdb_id: i64) -> Option<u32> {
-        let kind = match kind {
-            "movie" => Kind::Movie,
-            "tv" => Kind::Tv,
-            _ => return None,
-        };
         self.by_id
-            .get(&(kind, u32::try_from(tmdb_id).ok()?))
+            .get(&(Kind::from_name(kind)?, u32::try_from(tmdb_id).ok()?))
             .copied()
     }
 
@@ -630,7 +573,7 @@ impl Index {
     }
 
     fn row(&self, doc: u32) -> &[i8] {
-        &self.vecs[doc as usize * EMBED_DIM..(doc as usize + 1) * EMBED_DIM]
+        &self.vecs[doc as usize * DIM..(doc as usize + 1) * DIM]
     }
 
     /// Cosine of `query` (unit length) with every title, brute force: 46M
@@ -641,7 +584,7 @@ impl Index {
         out.clear();
         out.extend(
             self.vecs
-                .chunks_exact(EMBED_DIM)
+                .chunks_exact(DIM)
                 .zip(&self.vec_scale)
                 .map(|(row, &scale)| dot_i8(row, &q) as f32 * scale * q_scale),
         );
@@ -786,56 +729,10 @@ impl Catalog for Index {
     }
 }
 
-/// The pure "title — overview" embedding behind a stored feature vector.
-///
-/// featurize stores `normalize(text + 0.30 genre + 0.15 keyword)`, which
-/// clusters titles by genre set: right for taste neighbours, wrong for a
-/// typed request, whose vector has no perturbation (measured: clean vectors
-/// answer about three times as many plain-text requests). The perturbations
-/// are a pure function of the ids `feature_json` records, and the text
-/// vector had unit length, so it can be recovered exactly, with no second
-/// vector column and no re-encoding: with `s` the stored vector and `p` the
-/// perturbation, `text = n s - p` where `|n s - p| = 1`.
-fn text_vector(stored: &[f32], feature_json: &str) -> Vec<f32> {
-    #[derive(serde::Deserialize)]
-    struct Features {
-        #[serde(default)]
-        genres: Vec<i64>,
-        #[serde(default)]
-        keywords: Vec<i64>,
-    }
-    let Ok(f) = serde_json::from_str::<Features>(feature_json) else {
-        return stored.to_vec();
-    };
-    if f.genres.is_empty() && f.keywords.is_empty() {
-        return stored.to_vec();
-    }
-    let g = crate::featurize::genre_perturbation(&f.genres);
-    let k = crate::featurize::keyword_perturbation(&f.keywords);
-    let p: Vec<f32> = g
-        .iter()
-        .zip(&k)
-        .map(|(g, k)| crate::featurize::GENRE_WEIGHT * g + crate::featurize::KEYWORD_WEIGHT * k)
-        .collect();
-    let sp: f32 = stored.iter().zip(&p).map(|(s, p)| s * p).sum();
-    let pp: f32 = p.iter().map(|p| p * p).sum();
-    let disc = sp * sp - pp + 1.0;
-    if disc < 0.0 {
-        return stored.to_vec();
-    }
-    let n = sp + disc.sqrt();
-    let mut text: Vec<f32> = stored.iter().zip(&p).map(|(s, p)| n * s - p).collect();
-    let norm = crate::embed::l2_norm(&text);
-    if norm > 0.0 {
-        text.iter_mut().for_each(|x| *x /= norm);
-    }
-    text
-}
-
 /// Scale a vector so its largest component is 127, and return the factor
 /// that undoes it. Rank order against the f32 original is preserved to well
 /// under a percent at 384 dimensions.
-fn quantize(v: &[f32]) -> (Vec<i8>, f32) {
+pub fn quantize(v: &[f32]) -> Quantized {
     let max = v.iter().fold(0f32, |m, x| m.max(x.abs()));
     if max == 0.0 || !max.is_finite() {
         return (vec![0; v.len()], 0.0);
@@ -867,7 +764,7 @@ mod tests {
         // Two deterministic pseudo-random unit vectors.
         let make = |seed: u32| -> Vec<f32> {
             let mut s = seed;
-            let mut v: Vec<f32> = (0..EMBED_DIM)
+            let mut v: Vec<f32> = (0..DIM)
                 .map(|_| {
                     s = s.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
                     (s >> 8) as f32 / (1u32 << 24) as f32 - 0.5
@@ -889,38 +786,6 @@ mod tests {
             assert!((exact - approx).abs() < 0.01, "{exact} vs {approx}");
         }
         assert_eq!(quantize(&[0.0; 4]).1, 0.0);
-    }
-
-    #[test]
-    fn text_vector_undoes_the_featurize_perturbation() {
-        let mut s = 7u32;
-        let mut text: Vec<f32> = (0..EMBED_DIM)
-            .map(|_| {
-                s = s.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
-                (s >> 8) as f32 / (1u32 << 24) as f32 - 0.5
-            })
-            .collect();
-        let n = crate::embed::l2_norm(&text);
-        text.iter_mut().for_each(|x| *x /= n);
-        let (genres, keywords) = (vec![18i64, 35, 10749], vec![10_000_004i64, 10_000_250, 818]);
-        let g = crate::featurize::genre_perturbation(&genres);
-        let k = crate::featurize::keyword_perturbation(&keywords);
-        let mut stored: Vec<f32> = (0..EMBED_DIM)
-            .map(|i| text[i] + 0.30 * g[i] + 0.15 * k[i])
-            .collect();
-        let n = crate::embed::l2_norm(&stored);
-        stored.iter_mut().for_each(|x| *x /= n);
-        let json = r#"{"genres": [18, 35, 10749], "keywords": [818, 10000004, 10000250], "text_norm": 1.0}"#;
-        let back = text_vector(&stored, json);
-        let worst = back
-            .iter()
-            .zip(&text)
-            .map(|(a, b)| (a - b).abs())
-            .fold(0f32, f32::max);
-        assert!(worst < 1e-4, "{worst}");
-        // No recorded features: the stored vector is the text vector.
-        assert_eq!(text_vector(&stored, "{}"), stored);
-        assert_eq!(text_vector(&stored, "not json"), stored);
     }
 
     #[test]

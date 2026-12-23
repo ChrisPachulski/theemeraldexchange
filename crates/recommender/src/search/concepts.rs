@@ -8,36 +8,33 @@
 //! Built at index load with the same encoder as the title vectors: a few
 //! thousand short strings, tens of seconds on two threads. Names already
 //! embedded are kept across index refreshes, so a refresh only pays for
-//! keywords that are new. A production migration could persist them next to
-//! `title_features`; nothing requires it.
+//! keywords that are new.
 
 use std::collections::HashMap;
 
-use super::index::Index;
+use super::index::{DIM, Index, Quantized, quantize};
 use crate::Result;
-use crate::db::EMBED_DIM;
 use crate::embed::Embedder;
 
 /// Keywords on fewer titles than this are too thin to vouch for anything.
 const MIN_TITLES: usize = 8;
-/// Cosine below which a keyword is not about the request at all.
-const MIN_COSINE: f32 = 0.5;
-/// Cosine at which a keyword counts in full.
-const FULL_COSINE: f32 = 0.8;
-const NEAREST: usize = 8;
-
-/// A keyword's unit vector scaled to fill i8, with the factor that undoes
-/// it: a quarter of the f32 size, and ranking keywords needs no more.
-pub type Quantized = (Vec<i8>, f32);
-
-fn quantize(v: &[f32]) -> Quantized {
-    let max = v.iter().fold(0f32, |m, x| m.max(x.abs()));
-    if max == 0.0 || !max.is_finite() {
-        return (vec![0; v.len()], 0.0);
-    }
-    let k = 127.0 / max;
-    (v.iter().map(|x| (x * k).round() as i8).collect(), 1.0 / k)
+/// Which cosines mean something, model by model: below `min` a keyword is not
+/// about the request at all, at `full` it counts in full.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Scale {
+    min: f32,
+    full: f32,
 }
+pub const MINILM: Scale = Scale {
+    min: 0.5,
+    full: 0.8,
+};
+/// gte-small puts unrelated words near 0.75 already.
+pub const GTE: Scale = Scale {
+    min: 0.84,
+    full: 0.95,
+};
+const NEAREST: usize = 8;
 
 const CACHE_MAGIC: &[u8; 8] = b"EEXKWV01";
 /// The cache file inside the search cache directory.
@@ -70,7 +67,7 @@ pub fn load_cache(path: &std::path::Path, model: &str) -> HashMap<String, Quanti
             let n = u32::from_le_bytes(take(4)?.try_into().ok()?) as usize;
             let name = std::str::from_utf8(take(n)?).ok()?.to_string();
             let scale = f32::from_le_bytes(take(4)?.try_into().ok()?);
-            let v: Vec<i8> = take(EMBED_DIM)?.iter().map(|&b| b as i8).collect();
+            let v: Vec<i8> = take(DIM)?.iter().map(|&b| b as i8).collect();
             out.insert(name, (v, scale));
         }
         Some(())
@@ -88,7 +85,7 @@ pub fn save_cache(
     model: &str,
     cache: &HashMap<String, Quantized>,
 ) -> std::io::Result<()> {
-    let mut bytes = Vec::with_capacity(cache.len() * (EMBED_DIM + 32));
+    let mut bytes = Vec::with_capacity(cache.len() * (DIM + 32));
     bytes.extend_from_slice(CACHE_MAGIC);
     bytes.extend_from_slice(&(model.len() as u32).to_le_bytes());
     bytes.extend_from_slice(model.as_bytes());
@@ -113,6 +110,7 @@ pub struct KeywordVectors {
     /// Row-major quantised vectors, one per entry of `slots`.
     vecs: Vec<i8>,
     scales: Vec<f32>,
+    cosines: Scale,
 }
 
 impl KeywordVectors {
@@ -122,6 +120,7 @@ impl KeywordVectors {
         ix: &Index,
         embedder: &Embedder,
         cache: &mut HashMap<String, Quantized>,
+        cosines: Scale,
     ) -> Result<Self> {
         let wanted: Vec<(u32, &str)> = ix
             .keyword_names()
@@ -137,7 +136,10 @@ impl KeywordVectors {
             let vecs = embedder.encode(chunk)?;
             cache.extend(chunk.iter().cloned().zip(vecs.iter().map(|v| quantize(v))));
         }
-        let mut out = KeywordVectors::default();
+        let mut out = KeywordVectors {
+            cosines,
+            ..KeywordVectors::default()
+        };
         for (slot, name) in wanted {
             if let Some((v, scale)) = cache.get(name) {
                 out.slots.push(slot);
@@ -160,18 +162,19 @@ impl KeywordVectors {
     pub fn nearest(&self, query: &[f32]) -> Vec<(u32, f32)> {
         let mut hits: Vec<(u32, f32)> = self
             .vecs
-            .chunks_exact(EMBED_DIM)
+            .chunks_exact(DIM)
             .zip(self.slots.iter().zip(&self.scales))
             .filter_map(|(v, (&slot, &scale))| {
                 let dot: f32 = v.iter().zip(query).map(|(&a, b)| f32::from(a) * b).sum();
                 let cos = dot * scale;
-                (cos >= MIN_COSINE).then_some((slot, cos))
+                (cos >= self.cosines.min).then_some((slot, cos))
             })
             .collect();
         hits.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
         hits.truncate(NEAREST);
         for h in &mut hits {
-            h.1 = ((h.1 - MIN_COSINE) / (FULL_COSINE - MIN_COSINE)).clamp(0.15, 1.0);
+            let Scale { min, full } = self.cosines;
+            h.1 = ((h.1 - min) / (full - min)).clamp(0.15, 1.0);
         }
         hits
     }
@@ -186,8 +189,8 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("nested").join(CACHE_FILE);
         let mut cache: HashMap<String, Quantized> = HashMap::new();
-        cache.insert("heist".into(), (vec![7i8; EMBED_DIM], 0.01));
-        cache.insert("time travel".into(), (vec![-3i8; EMBED_DIM], 0.02));
+        cache.insert("heist".into(), (vec![7i8; DIM], 0.01));
+        cache.insert("time travel".into(), (vec![-3i8; DIM], 0.02));
         save_cache(&path, "model@rev", &cache).unwrap();
         assert_eq!(load_cache(&path, "model@rev"), cache);
         // Vectors of another model are not this model's vectors.

@@ -3,7 +3,9 @@
 # PRs). Never builds; the image must already be loaded.
 #
 #   1. verify-embedding: the baked MiniLM files reproduce the committed baseline
-#      (1e-4 / 1e-5 / top-3 gates, sha256 of the baseline, a fresh-DB persist).
+#      (1e-4 / 1e-5 / top-3 gates, sha256 of the baseline, a fresh-DB persist);
+#      verify-search-embedding: the baked gte-small files give the Python
+#      vectors (cosine at least 0.999).
 #   2. cold-volume boot: an empty /data under the exact compose hardening
 #      (cap_drop ALL + SETUID/SETGID/CHOWN, no-new-privileges, read-only rootfs,
 #      tmpfs /tmp) in the production posture must serve /health with an empty
@@ -21,6 +23,11 @@ docker run --rm --user 10001:10001 \
   -v "$BASELINE:/ci/baseline.json:ro" \
   --entrypoint eex-recommender \
   "$IMAGE" verify-embedding /ci/baseline.json
+
+docker run --rm --user 10001:10001 \
+  -v "$ROOT/crates/recommender/tests/fixtures/gte_small_embedding_baseline.json:/ci/gte.json:ro" \
+  --entrypoint eex-recommender \
+  "$IMAGE" verify-search-embedding /ci/gte.json
 
 secret() { head -c 48 /dev/urandom | base64 | tr -d '\n'; }
 DATA="$(mktemp -d)"

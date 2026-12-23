@@ -32,6 +32,7 @@ pub const MIGRATIONS: &[(i64, &str, &str)] = &[
     migration!(7, "0007_drop_iptv_kinds"),
     migration!(8, "0008_user_feedback_watched"),
     migration!(9, "0009_title_certifications"),
+    migration!(10, "0010_title_search_vectors"),
 ];
 
 /// MiniLM-L6 output width.
@@ -161,6 +162,37 @@ pub async fn open_read_only(path: &std::path::Path) -> Result<SqlitePool> {
         .busy_timeout(std::time::Duration::from_secs(5));
     Ok(SqlitePoolOptions::new()
         .max_connections(2)
+        .connect_with(opts)
+        .await?)
+}
+
+/// [`open_read_only`] with a second file attached as `side`, for tables a
+/// shared catalog does not carry itself.
+pub async fn open_read_only_with(
+    path: &std::path::Path,
+    side: &std::path::Path,
+) -> Result<SqlitePool> {
+    if !side.is_file() {
+        return Err(Error::Invalid(format!("{} is not a file", side.display())));
+    }
+    register_sqlite_vec();
+    let side = side.to_string_lossy().into_owned();
+    let opts = SqliteConnectOptions::new()
+        .filename(path)
+        .read_only(true)
+        .busy_timeout(std::time::Duration::from_secs(5));
+    Ok(SqlitePoolOptions::new()
+        .max_connections(2)
+        .after_connect(move |conn, _| {
+            let side = side.clone();
+            Box::pin(async move {
+                sqlx::query("ATTACH DATABASE ? AS side")
+                    .bind(side)
+                    .execute(conn)
+                    .await?;
+                Ok(())
+            })
+        })
         .connect_with(opts)
         .await?)
 }

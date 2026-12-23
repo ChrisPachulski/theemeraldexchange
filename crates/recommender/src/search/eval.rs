@@ -6,10 +6,12 @@
 //! out: `{"id", "results": [{"tmdb_id", "kind"}]}`
 //!
 //! The catalog is opened read-only and never migrated. `--cache DIR` keeps the
-//! keyword vectors between runs.
+//! keyword vectors between runs. `--search-model DIR` turns search's own model
+//! on; its title vectors come from the catalog's `title_search_vectors`, or
+//! from another SQLite file's with `--vectors FILE`.
 
 use std::io::{BufRead, Write};
-use std::path::Path;
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use serde_json::{Value, json};
@@ -40,12 +42,30 @@ fn request(line: &Value) -> Request {
     }
 }
 
-pub async fn run(db: &Path, model_dir: &Path, cache_dir: Option<&Path>) -> Result<()> {
-    let pool = crate::db::open_read_only(db).await?;
-    let mut service = Service::new(pool.clone(), model_dir.to_path_buf());
+#[derive(Default)]
+pub struct Opts {
+    pub db: PathBuf,
+    pub model_dir: PathBuf,
+    pub search_model_dir: Option<PathBuf>,
+    pub vectors: Option<PathBuf>,
+    pub cache_dir: Option<PathBuf>,
+}
+
+pub async fn run(opts: Opts) -> Result<()> {
+    let pool = match &opts.vectors {
+        Some(file) => crate::db::open_read_only_with(&opts.db, file).await?,
+        None => crate::db::open_read_only(&opts.db).await?,
+    };
+    let mut service = Service::new(pool.clone(), opts.model_dir);
+    if let Some(dir) = opts.search_model_dir {
+        service = service.with_search_model(dir);
+    }
+    if opts.vectors.is_some() {
+        service = service.with_vectors_table(&format!("side.{}", super::vectors::TABLE));
+    }
     // Nothing is written next to a catalog unless a cache directory is named.
-    if let Some(dir) = cache_dir {
-        service = service.with_cache_dir(dir.to_path_buf());
+    if let Some(dir) = opts.cache_dir {
+        service = service.with_cache_dir(dir);
     }
     let service = Arc::new(service);
     service.warm().await?;
