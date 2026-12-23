@@ -27,6 +27,17 @@ use crate::plan::SidecarSubtitle;
 /// [`subs_playlist`], served by `routes::session_segment`).
 pub(crate) const SUBS_PLAYLIST_NAME: &str = "subs.m3u8";
 
+/// `value` as it may stand inside a quoted playlist attribute, which has no
+/// escape for a quote or a line break.
+pub(crate) fn quoted(value: &str) -> String {
+    let kept: String = value
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .filter(|c| *c != '"')
+        .collect();
+    kept.trim().to_string()
+}
+
 /// The `#EXT-X-MEDIA` line advertising the sidecar as a subtitle rendition.
 ///
 /// `NAME` is required; the probe's language tag doubles as the display name
@@ -35,8 +46,8 @@ pub(crate) const SUBS_PLAYLIST_NAME: &str = "subs.m3u8";
 /// manifest. `FORCED` mirrors the chosen track so AVPlayer can auto-apply
 /// forced narrative subs.
 pub(crate) fn media_tag(subs: &SidecarSubtitle) -> String {
-    let lang = subs.language.as_deref().unwrap_or("").trim();
-    let name = if lang.is_empty() { "Subtitles" } else { lang };
+    let lang = quoted(subs.language.as_deref().unwrap_or(""));
+    let name = if lang.is_empty() { "Subtitles" } else { &lang };
     let language_attr = if lang.is_empty() {
         String::new()
     } else {
@@ -114,5 +125,25 @@ mod tests {
         assert!(subs_playlist(0.0).is_none());
         assert!(subs_playlist(-3.0).is_none());
         assert!(subs_playlist(f64::NAN).is_none());
+    }
+
+    #[test]
+    fn a_track_name_stays_inside_its_attribute() {
+        let name = "The \"Director's\"\ncut";
+        let subs = SidecarSubtitle {
+            source_index: 2,
+            language: Some(name.into()),
+            forced: false,
+        };
+        let audio = crate::trickplay::AudioRendition {
+            name: name.into(),
+            language: Some(name.into()),
+            is_default: true,
+            uri: None,
+        };
+        for line in [media_tag(&subs), crate::trickplay::audio_media_tag(&audio)] {
+            assert!(line.contains("NAME=\"The Director's cut\""), "{line}");
+            assert_eq!(line.matches('\n').count(), 1, "{line}");
+        }
     }
 }
