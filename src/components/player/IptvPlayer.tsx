@@ -88,7 +88,8 @@ export type IptvPlayerProps = {
   /** Fired on the <video> `playing` event (the engine is actually advancing). */
   onPlaying?: () => void
   /** Live IPTV whose owner can mint a fresh grant: a swept session (410), a
-   *  spent network-retry budget, or an off-air channel is handed to the owner
+   *  spent network-retry budget, a stream hls.js can no longer parse or
+   *  decode, or an off-air channel is handed to the owner
    *  (to re-grant, or show its offline card) instead of an in-player dead end.
    *  Retrying the same grant can't recover a swept session. */
   onLiveLost?: (reason: LiveLostReason) => void
@@ -391,9 +392,12 @@ export function buildHlsConfig(vodHls: boolean) {
 //             the ladder so an occasional transient glitch never kills a
 //             long session.
 //   other   — unrecoverable; destroy and surface a message.
+// A live owner (onLost) is handed the two dead ends instead of the message:
+// a fresh grant gets a fresh server session, which is what plays again after
+// a provider changes codec mid-stream.
 
 export type FatalHlsErrorKind = 'network' | 'media' | 'other'
-export type LiveLostReason = 'offline' | 'gone' | 'exhausted'
+export type LiveLostReason = 'offline' | 'gone' | 'exhausted' | 'undecodable'
 
 // Minimal structural slice of the hls.js instance the handler drives; kept
 // local so tests need no hls.js import (same convention as HlsTrackController).
@@ -688,12 +692,12 @@ export function createFatalHlsErrorHandler(opts: {
 
   const onFatalError = (kind: FatalHlsErrorKind, response?: FatalHlsErrorResponse) => {
     if (isCancelled()) return
+    const giveUp = (reason: LiveLostReason, message: string) => {
+      hls.destroy()
+      if (onLost) onLost(reason)
+      else setError(message)
+    }
     if (kind === 'network') {
-      const giveUp = (reason: LiveLostReason, message: string) => {
-        hls.destroy()
-        if (onLost) onLost(reason)
-        else setError(message)
-      }
       // Terminal off-air state: don't consume the retry budget or show the
       // warming-up copy — surface the accurate, non-spinning message at once.
       if (isChannelOfflineUpstream(response)) {
@@ -732,13 +736,13 @@ export function createFatalHlsErrorHandler(opts: {
         hls.swapAudioCodec()
         hls.recoverMediaError()
       } else {
-        setError('Playback failed; this stream couldn’t be decoded. Close and re-open to retry.')
-        hls.destroy()
+        giveUp('undecodable', 'Playback failed; this stream couldn’t be decoded. Close and re-open to retry.')
       }
       return
     }
-    setError('Playback failed.')
-    hls.destroy()
+    // E.g. the demuxer throwing on a segment whose video is no longer the
+    // codec the stream started with.
+    giveUp('undecodable', 'Playback failed.')
   }
 
   return { onFatalError, notifyProgress }
@@ -995,6 +999,9 @@ export default function IptvPlayer({
           ...buildHlsConfig(vodHls),
           xhrSetup: (xhr: XMLHttpRequest) => {
             xhr.addEventListener('readystatechange', () => {
+              // A segment request is an arraybuffer, and reading its
+              // responseText throws: every refused segment was a page error.
+              if (xhr.responseType !== '' && xhr.responseType !== 'text') return
               if (xhr.readyState >= 3 && xhr.status >= 400 && xhr.responseText) {
                 lastErrorResponse = { code: xhr.status, body: xhr.responseText }
               }
