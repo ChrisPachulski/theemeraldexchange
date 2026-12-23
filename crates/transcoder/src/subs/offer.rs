@@ -98,15 +98,23 @@ pub fn in_household_order(offers: Vec<Offer>) -> Vec<Offer> {
 }
 
 fn order_by(mut offers: Vec<Offer>, languages: &[String]) -> Vec<Offer> {
-    let code = media_core::lang_gate::whisper_code;
-    offers.sort_by_key(|o| {
-        let tag = o.language.as_deref().and_then(code);
-        languages
-            .iter()
-            .position(|l| tag.is_some() && code(l) == tag)
-            .unwrap_or(languages.len())
-    });
+    offers.sort_by_key(|o| rank(o.language.as_deref(), languages));
     offers
+}
+
+/// Where a track's language stands in the household's order; those it does not
+/// name come last.
+pub(super) fn language_rank(tag: Option<&str>) -> usize {
+    rank(tag, preferred_languages())
+}
+
+fn rank(tag: Option<&str>, languages: &[String]) -> usize {
+    let code = media_core::lang_gate::whisper_code;
+    let tag = tag.and_then(code);
+    languages
+        .iter()
+        .position(|l| tag.is_some() && code(l) == tag)
+        .unwrap_or(languages.len())
 }
 
 /// The offers of every track in `manifest` a player may be shown, the

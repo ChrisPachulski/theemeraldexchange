@@ -544,6 +544,7 @@ async fn decode(
         "s16le",
         "pipe:1",
     ]);
+    cmd.args(crate::args::clock_anchor(&input.to_string_lossy()));
     cmd.stdout(std::process::Stdio::piped());
     cmd.stderr(std::process::Stdio::piped());
     let out = output_within(&mut cmd, DECODE_TIMEOUT)

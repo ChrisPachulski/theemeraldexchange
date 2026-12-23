@@ -31,7 +31,7 @@ use serde::{Deserialize, Serialize};
 use super::external;
 use super::generate::{self, GenError, GenTools};
 use super::ocr::{self, ImageCodec, OcrError, OcrTools};
-use super::offer::{is_valid_key, source_label};
+use super::offer::{is_valid_key, language_rank, source_label};
 use super::sync::{self, SpeechActivity};
 use super::{Manifest, PreparedTrack, SyncVerdict, TrackSource, embedded, vtt};
 
@@ -243,15 +243,24 @@ fn summarize(track: &PreparedTrack) -> TrackSummary {
 /// them.
 async fn cached_tracks(env: PrepareEnv<'_>, req: &PrepareRequest) -> Vec<PreparedTrack> {
     let path = Path::new(&req.path);
-    let finished = crate::subcache::load_manifest(env.cache_root, path)
+    let (finished, first_play) = crate::subcache::load_manifest(env.cache_root, path)
         .await
-        .filter(|m| m.complete);
+        .map_or((None, None), |m| match m.complete {
+            true => (Some(m), None),
+            false => (None, Some(m)),
+        });
     let unfinished = crate::subcache::load_progress(env.cache_root, path).await;
+    // Pictures read while somebody watched need no second reading.
+    let read_at_play = first_play
+        .into_iter()
+        .flat_map(|m| m.tracks)
+        .filter(|t| matches!(t.source, TrackSource::Ocr { .. }));
     [finished, unfinished]
         .into_iter()
         .flatten()
         .filter(|m| m.rule == req.rule)
         .flat_map(|m| m.tracks)
+        .chain(read_at_play)
         .filter(|t| t.cues > 0)
         .collect()
 }
@@ -353,12 +362,111 @@ fn not_checked() -> SyncVerdict {
     }
 }
 
+/// The image streams among a file's probed subtitle tracks, in the order worth
+/// reading them: forced ones (they are meant to show unasked), then the
+/// household's languages, then the rest.
+pub fn image_streams(tracks: &[SubtitleTrack]) -> Vec<SubtitleTrack> {
+    let mut seen = std::collections::HashSet::new();
+    let mut streams: Vec<SubtitleTrack> = tracks
+        .iter()
+        .filter(|t| t.index >= 0 && image_codec(t).is_some() && seen.insert(t.index))
+        .cloned()
+        .collect();
+    for t in &mut streams {
+        t.forced |= embedded::title_marks_forced(t.title.as_deref());
+    }
+    streams.sort_by_key(|t| (!t.forced, language_rank(t.language.as_deref())));
+    streams
+}
+
+fn image_codec(track: &SubtitleTrack) -> Option<ImageCodec> {
+    ImageCodec::from_name(track.codec.as_deref().unwrap_or("").trim())
+}
+
+/// The key of the track read from image stream `index`.
+pub fn image_key(index: i64) -> String {
+    format!("ocr-{index}")
+}
+
+/// Reads a file's image streams into text one after another, having copied
+/// them all out in one pass over the file.
+pub struct ImageReader<'a> {
+    tools: &'a OcrTools,
+    source: &'a Path,
+    shared: Option<ocr::ExtractedStreams>,
+}
+
+impl<'a> ImageReader<'a> {
+    pub async fn open(tools: &'a OcrTools, source: &'a Path, streams: &[SubtitleTrack]) -> Self {
+        let wanted: Vec<(i64, ImageCodec)> = streams
+            .iter()
+            .filter_map(|s| Some((s.index, image_codec(s)?)))
+            .collect();
+        // One stream that cannot be copied fails the shared pass; the others
+        // are then read on their own.
+        let shared = match ocr::extract(tools, source, &wanted).await {
+            Ok(streams) => Some(streams),
+            Err(e) => {
+                tracing::warn!(path = %source.display(), error = %e, "image subtitles not copied out together");
+                None
+            }
+        };
+        ImageReader {
+            tools,
+            source,
+            shared,
+        }
+    }
+
+    /// One stream as a track, and the error when it failed in a way that may
+    /// pass. A stream that could not be read has no cues and the reason in its
+    /// verdict, and is never offered.
+    pub async fn read(&self, stream: &SubtitleTrack) -> (PreparedTrack, Option<String>) {
+        let codec = stream.codec.as_deref().unwrap_or("").trim();
+        let language = stream.language.as_deref();
+        let read = match &self.shared {
+            Some(s) => s.read(self.tools, stream.index, codec, language).await,
+            None => {
+                ocr::read_image_track(self.tools, self.source, stream.index, codec, language).await
+            }
+        };
+        let mut retry = None;
+        let (cues, sync) = match read {
+            Ok(cues) => (cues, not_checked()),
+            Err(e) => {
+                tracing::warn!(path = %self.source.display(), index = stream.index, error = %e, "image subtitles not read");
+                let reason = e.to_string();
+                if matches!(
+                    e,
+                    OcrError::Extract(_) | OcrError::Engine(_) | OcrError::Io(_)
+                ) {
+                    retry = Some(reason.clone());
+                }
+                (Vec::new(), SyncVerdict::Rejected { reason })
+            }
+        };
+        let track = PreparedTrack {
+            key: image_key(stream.index),
+            source: TrackSource::Ocr {
+                index: stream.index,
+            },
+            language: stream.language.clone(),
+            title: stream.title.clone(),
+            forced: stream.forced,
+            sdh: embedded::title_marks_sdh(stream.title.as_deref()),
+            sync,
+            cues: cues.len(),
+            vtt: vtt::write(&cues),
+        };
+        (track, retry)
+    }
+}
+
 // stage: ocr
-/// Image subtitle streams read into text ([`super::ocr`]), appended to
-/// `tracks`. A stream that could not be read is recorded with the reason and
-/// never offered; `retry` is set when the reason may pass. Each finished stream
-/// is saved at once, so a disc with dozens of them gets done over several
-/// nights if one is not enough.
+/// Image subtitle streams read into text ([`ImageReader`]), appended to
+/// `tracks`; `retry` is set when one failed for a reason that may pass. Each
+/// finished stream is saved at once, so a disc with dozens of them gets done
+/// over several nights if one is not enough.
 async fn stage_ocr(
     env: PrepareEnv<'_>,
     req: &PrepareRequest,
@@ -372,66 +480,25 @@ async fn stage_ocr(
     };
     let source = Path::new(&req.path);
     let mut unread = Vec::new();
-    for stream in &req.subtitle_tracks {
-        let codec = stream.codec.as_deref().unwrap_or("").trim();
-        let Some(codec) = ImageCodec::from_name(codec) else {
-            continue;
-        };
+    for stream in image_streams(&req.subtitle_tracks) {
         let origin = TrackSource::Ocr {
             index: stream.index,
         };
         match cached.iter().find(|t| t.source == origin) {
             Some(track) => tracks.push(track.clone()),
-            None => unread.push((stream, codec)),
+            None => unread.push(stream),
         }
     }
     if unread.is_empty() {
         return;
     }
-    let wanted: Vec<(i64, ImageCodec)> = unread.iter().map(|(s, c)| (s.index, *c)).collect();
-    // One stream that cannot be copied fails the shared pass; the others are
-    // then read on their own.
-    let shared = match ocr::extract(tools, source, &wanted).await {
-        Ok(streams) => Some(streams),
-        Err(e) => {
-            tracing::warn!(path = %req.path, error = %e, "image subtitles not copied out together");
-            None
+    let reader = ImageReader::open(tools, source, &unread).await;
+    for stream in &unread {
+        let (track, failed) = reader.read(stream).await;
+        tracks.push(track);
+        if failed.is_some() {
+            *retry = failed;
         }
-    };
-    for (stream, _) in unread {
-        let codec = stream.codec.as_deref().unwrap_or("").trim();
-        let language = stream.language.as_deref();
-        let read = match &shared {
-            Some(streams) => streams.read(tools, stream.index, codec, language).await,
-            None => ocr::read_image_track(tools, source, stream.index, codec, language).await,
-        };
-        let (cues, sync) = match read {
-            Ok(cues) => (cues, not_checked()),
-            Err(e) => {
-                tracing::warn!(path = %req.path, index = stream.index, error = %e, "image subtitles not read");
-                if matches!(
-                    e,
-                    OcrError::Extract(_) | OcrError::Engine(_) | OcrError::Io(_)
-                ) {
-                    *retry = Some(e.to_string());
-                }
-                let reason = e.to_string();
-                (Vec::new(), SyncVerdict::Rejected { reason })
-            }
-        };
-        tracks.push(PreparedTrack {
-            key: format!("ocr-{}", stream.index),
-            source: TrackSource::Ocr {
-                index: stream.index,
-            },
-            language: stream.language.clone(),
-            title: stream.title.clone(),
-            forced: stream.forced || embedded::title_marks_forced(stream.title.as_deref()),
-            sdh: embedded::title_marks_sdh(stream.title.as_deref()),
-            sync,
-            cues: cues.len(),
-            vtt: vtt::write(&cues),
-        });
         let so_far = Manifest {
             tracks: tracks.clone(),
             complete: false,

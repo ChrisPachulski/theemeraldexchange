@@ -431,6 +431,159 @@ async fn a_title_with_only_picture_subtitles_shows_text_after_preparation() {
     assert!(two < one / 2.0, "read again: {two} s after {one} s");
 }
 
+/// Start and text of every cue in a WebVTT document.
+fn cues(vtt: &str) -> Vec<(u64, String)> {
+    transcoder::subs::vtt::parse(vtt)
+        .into_iter()
+        .map(|c| (c.start_ms, c.text))
+        .collect()
+}
+
+/// Ask until nothing more is on its way.
+async fn until_done(app: &axum::Router, method: &str, uri: &str, body: Option<Value>) -> Value {
+    for _ in 0..300 {
+        let (status, text) = call(app, method, uri, false, body.clone()).await;
+        assert_eq!(status, StatusCode::OK, "{text}");
+        let list: Value = serde_json::from_str(&text).unwrap();
+        if list["pending"] == false {
+            return list;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    panic!("still pending: {uri}");
+}
+
+/// First play of a title nobody prepared, whose only subtitles are pictures:
+/// Blu-ray, DVD and broadcast formats, flagged forced, and resumed part-way.
+/// The grant does not wait for them; the text turns up in the session's list
+/// at the times the picture track has.
+#[tokio::test(flavor = "multi_thread")]
+async fn picture_subtitles_turn_up_during_a_first_play() {
+    if !subs_fixture::tools_present() || tools().ocr.is_none() {
+        eprintln!("SKIP: needs ffmpeg and tesseract");
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let app = build_router(state(&tmp.path().join("scratch")));
+    let (bluray, dvd) = ("hdmv_pgs_subtitle", "dvd_subtitle");
+    for (name, from, codec, probed, forced, start) in [
+        ("pgs.mkv", "pgs", "copy", bluray, false, 0),
+        ("pgs-forced.mkv", "pgs", "copy", bluray, true, 0),
+        ("pgs-resumed.mkv", "pgs", "copy", bluray, true, 5),
+        ("disc.m2ts", "pgs", "copy", bluray, false, 0),
+        ("vobsub.mkv", "dvd", "copy", dvd, false, 0),
+        ("dvb.ts", "dvd", "dvbsub", "dvb_subtitle", false, 0),
+    ] {
+        let pictures = format!(
+            "{}/tests/fixtures/ocr/synthetic_{from}.mkv",
+            env!("CARGO_MANIFEST_DIR")
+        );
+        // No line at zero: a track read on its own clock would put the first
+        // one there and still look right.
+        let expected = match from {
+            "pgs" => [3_000, 7_004, 8_714],
+            _ => [8_047, 9_798, 17_264],
+        };
+        let movie = tmp.path().join(name);
+        let args = format!(
+            "-v error -nostdin -f lavfi -i testsrc=s=720x576:r=25:d=24 -f lavfi -i sine=d=24 \
+             -itsoffset 3 -i {pictures} -map 0:v -map 1:a -map 2:0 -c:v libx264 -preset ultrafast -c:a aac \
+             -c:s {codec}"
+        );
+        let mut args: Vec<String> = args.split_whitespace().map(String::from).collect();
+        args.push(movie.to_string_lossy().into_owned());
+        run_ffmpeg(&args);
+        let tracks = json!([{ "index": 2, "codec": probed, "language": "eng", "forced": forced }]);
+        let mut body = grant_body(&movie, 20, &tracks);
+        body["start_secs"] = json!(start);
+
+        let asked = Instant::now();
+        let v = grant(&app, body).await;
+        let took = asked.elapsed();
+        assert!(
+            took < Duration::from_secs(2),
+            "{name}: the grant took {took:?}"
+        );
+        assert_eq!(v["subtitles"], json!([]), "{name}: not read yet");
+
+        let list = until_done(&app, "GET", v["subtitlesUrl"].as_str().unwrap(), None).await;
+        eprintln!("{name}: text after {:?}", asked.elapsed());
+        let listed = list["subtitles"].as_array().unwrap();
+        assert_eq!(listed.len(), 1, "{name}: {list}");
+        assert_eq!(listed[0]["source"], "ocr");
+        assert_eq!(listed[0]["forced"], forced, "{name}");
+        let (_, vtt) = call(&app, "GET", listed[0]["url"].as_str().unwrap(), false, None).await;
+        let got = cues(&vtt);
+        assert_eq!(got.len(), 3, "{name}: {vtt}");
+        for ((at, _), want) in got.iter().zip(expected) {
+            assert!(at.abs_diff(want) <= 60, "{name}: {at} for {want}");
+        }
+
+        // The next play has it from the start.
+        let sid = v["sessionId"].as_str().unwrap();
+        let stop = format!("/api/transcode/session/{sid}/stop");
+        call(&app, "POST", &stop, false, None).await;
+        let again = grant(&app, grant_body(&movie, 20, &tracks)).await;
+        assert_eq!(again["subtitles"].as_array().unwrap().len(), 1, "{name}");
+        let sid = again["sessionId"].as_str().unwrap();
+        let stop = format!("/api/transcode/session/{sid}/stop");
+        call(&app, "POST", &stop, false, None).await;
+    }
+}
+
+/// An mp4 a browser plays directly has no session; its tracks are asked for by
+/// file, and the first question starts reading them.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_direct_played_mp4_offers_its_text_track() {
+    if !subs_fixture::tools_present() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let srt = tmp.path().join("s.srt");
+    std::fs::write(
+        &srt,
+        "1\n00:00:01,000 --> 00:00:03,000\nOne\n\n2\n00:00:04,000 --> 00:00:07,000\nTwo\n",
+    )
+    .unwrap();
+    let movie = tmp.path().join("movie.mp4");
+    let args = format!(
+        "-v error -nostdin -f lavfi -i testsrc=s=320x180:r=24:d=8 -f lavfi -i sine=d=8 -i {} \
+         -map 0:v -map 1:a -map 2 -c:v libx264 -preset ultrafast -pix_fmt yuv420p -c:a aac \
+         -c:s mov_text -movflags +faststart {}",
+        srt.display(),
+        movie.display()
+    );
+    run_ffmpeg(
+        &args
+            .split_whitespace()
+            .map(String::from)
+            .collect::<Vec<_>>(),
+    );
+    let app = build_router(state(&tmp.path().join("scratch")));
+    let ask = json!({
+        "path": movie, "extract": true,
+        "subtitle_tracks": [{ "index": 2, "codec": "mov_text", "language": "eng" }],
+    });
+    let list = until_done(&app, "POST", "/api/transcode/subtitles/tracks", Some(ask)).await;
+    assert_eq!(list["tracks"][0]["key"], "emb-2", "{list}");
+    let one = json!({ "path": movie, "key": "emb-2" });
+    let (status, vtt) = call(
+        &app,
+        "POST",
+        "/api/transcode/subtitles/track",
+        false,
+        Some(one),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let got = cues(&vtt);
+    assert_eq!(
+        got.iter().map(|c| c.1.as_str()).collect::<Vec<_>>(),
+        ["One", "Two"]
+    );
+    assert!(got[0].0.abs_diff(1000) <= 60, "{got:?}");
+}
+
 /// A resumed re-encode begins on the segment grid, before the offset asked
 /// for, and the grant says where, so subtitles can be placed exactly.
 #[tokio::test(flavor = "multi_thread")]

@@ -138,6 +138,26 @@ const MASTER_SUBTITLE_POLL: Duration = Duration::from_millis(100);
 /// 7.4 GB remux takes 42 s on the NAS; this only bounds a wedged read.
 const QUICK_SUBTITLES_TIMEOUT: Duration = Duration::from_secs(15 * 60);
 
+/// Files whose image subtitles may be read or wait at once. Each is a read of
+/// the whole file, and someone trying title after title must not queue up an
+/// evening of them.
+const MAX_IMAGE_READS: usize = 3;
+
+/// A file's entry in `image_reads`, removed however its reading ends.
+struct ImageRead {
+    reads: Arc<std::sync::Mutex<std::collections::HashSet<String>>>,
+    path: String,
+}
+
+impl Drop for ImageRead {
+    fn drop(&mut self) {
+        self.reads
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&self.path);
+    }
+}
+
 fn now_secs() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -826,6 +846,10 @@ pub struct SessionManager {
     /// files that have one running.
     quick_slot: Arc<tokio::sync::Semaphore>,
     quick_subs: Arc<std::sync::Mutex<std::collections::HashSet<String>>>,
+    /// First-play reading of image subtitles: one file at a time, and the
+    /// files running or waiting (see [`Self::spawn_image_subtitles`]).
+    image_slot: Arc<tokio::sync::Semaphore>,
+    image_reads: Arc<std::sync::Mutex<std::collections::HashSet<String>>>,
 }
 
 impl SessionManager {
@@ -855,6 +879,8 @@ impl SessionManager {
             subprep: Arc::new(tokio::sync::Semaphore::new(1)),
             quick_slot: Arc::new(tokio::sync::Semaphore::new(1)),
             quick_subs: Arc::new(std::sync::Mutex::new(std::collections::HashSet::new())),
+            image_slot: Arc::new(tokio::sync::Semaphore::new(1)),
+            image_reads: Arc::new(std::sync::Mutex::new(std::collections::HashSet::new())),
         }
     }
 
@@ -2120,11 +2146,111 @@ impl SessionManager {
     /// available, and whether an extraction is still adding to them. `None`
     /// for an unknown session.
     pub async fn subtitles(&self, id: &str) -> Option<(Vec<Offer>, bool)> {
-        let subs = self.sessions.lock().await.get(id)?.subs.clone();
+        let (subs, dir, input) = {
+            let sessions = self.sessions.lock().await;
+            let s = sessions.get(id)?;
+            (s.subs.clone(), s.dir.clone(), s.input_path.clone())
+        };
         // Read `pending` first: a track published in between is then still
         // reported, never a finished list that misses it.
-        let pending = subs.pending();
+        let pending = subs.pending() || self.image_subtitles_running(&input);
+        // Tracks that reached the cache since the session began (read from
+        // images, or by a preparation) join it here.
+        if let Some(manifest) = self.cached_subtitles(&input).await {
+            let ready: Vec<String> = subs.ready().into_iter().map(|o| o.key).collect();
+            for track in manifest.offered() {
+                if !ready.contains(&track.key)
+                    && crate::subs::offer::is_valid_key(&track.key)
+                    && publish_file(&dir, &track_file_name(&track.key), track.vtt.as_bytes()).await
+                {
+                    subs.add(Offer::of(track));
+                }
+            }
+        }
         Some((subs.ready(), pending))
+    }
+
+    /// Whether `path`'s image subtitles are being read, or wait their turn.
+    pub fn image_subtitles_running(&self, path: &str) -> bool {
+        self.image_reads
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains(path)
+    }
+
+    /// Start reading the image subtitles of a file somebody is playing, unless
+    /// they were read before. Text needs only the quick pass; pictures take a
+    /// minute or more for a film, so this is its own niced task that nothing
+    /// waits for, and every track is cached, and offered, as soon as it is
+    /// read. One file at a time; it finishes even if the viewer leaves, so the
+    /// next play has it. Returns whether the file is now being read or waits.
+    pub async fn spawn_image_subtitles(
+        &self,
+        path: &str,
+        tracks: &[media_core::models::SubtitleTrack],
+        tools: Option<&crate::subs::ocr::OcrTools>,
+    ) -> bool {
+        let Some(tools) = tools.cloned() else {
+            return false;
+        };
+        let streams = crate::subs::prepare::image_streams(tracks);
+        if streams.is_empty() || !self.is_source_path_allowed(path) {
+            return false;
+        }
+        let manifest = self.cached_subtitles(path).await.unwrap_or_default();
+        if manifest.complete {
+            return false;
+        }
+        let unread: Vec<_> = streams
+            .into_iter()
+            .filter(|s| {
+                let key = crate::subs::prepare::image_key(s.index);
+                !manifest.tracks.iter().any(|t| t.key == key)
+            })
+            .collect();
+        if unread.is_empty() {
+            return false;
+        }
+        {
+            let mut reads = self.image_reads.lock().unwrap_or_else(|e| e.into_inner());
+            if reads.contains(path) {
+                return true;
+            }
+            if reads.len() >= MAX_IMAGE_READS {
+                return false;
+            }
+            reads.insert(path.to_string());
+        }
+        let guard = ImageRead {
+            reads: self.image_reads.clone(),
+            path: path.to_string(),
+        };
+        let slot = self.image_slot.clone();
+        let cache_root = self.subtitle_cache_root();
+        tokio::spawn(async move {
+            let source = std::path::Path::new(&guard.path);
+            let Ok(_slot) = slot.acquire_owned().await else {
+                return;
+            };
+            let Some(made_from) = crate::subcache::source_identity(source).await else {
+                return;
+            };
+            let reader = crate::subs::prepare::ImageReader::open(&tools, source, &unread).await;
+            for stream in &unread {
+                let (track, failed) = reader.read(stream).await;
+                // Cached even when nothing could be read from it, so the next
+                // play does not try again; only a passing failure is left out.
+                if failed.is_none() {
+                    let read = crate::subs::Manifest {
+                        tracks: vec![track],
+                        complete: false,
+                        rule: 0,
+                    };
+                    crate::subcache::merge_manifest(&cache_root, source, read, made_from).await;
+                }
+            }
+        });
+        true
     }
 
     /// The file of the ready subtitle track `key` of session `id`. `None` for

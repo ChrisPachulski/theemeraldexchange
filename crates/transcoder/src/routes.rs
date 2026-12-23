@@ -677,7 +677,9 @@ async fn grant(
     let sidecar = plan_sidecar_subtitle(&row);
     // Every text stream is offered, not only that one: `sidecar` stays the
     // single track older clients read from the grant's `subtitle` field.
-    let subtitle_tracks = crate::subs::embedded::text_streams(&row.subtitle_tracks());
+    let probed_subtitles = row.subtitle_tracks();
+    let subtitle_tracks = crate::subs::embedded::text_streams(&probed_subtitles);
+    let source_path = row.path.clone();
 
     let opts = StartOpts {
         media_kind,
@@ -702,6 +704,14 @@ async fn grant(
 
     match state.sessions.start(opts).await {
         Ok(session_id) => {
+            state
+                .sessions
+                .spawn_image_subtitles(
+                    &source_path,
+                    &probed_subtitles,
+                    state.subtitle_tools.ocr.as_ref(),
+                )
+                .await;
             // Advertise the sidecar so the player can attach a <track>. The file
             // is written best-effort by the detached extraction; the URL is the
             // same asset route the segments use.
@@ -1346,6 +1356,22 @@ async fn subtitles_tracks(
         state.sessions.spawn_quick_subtitles(&req.path, streams)
     } else {
         state.sessions.quick_subtitles_running(&req.path)
+    };
+    let reading = if req.extract {
+        let ocr = state.subtitle_tools.ocr.as_ref();
+        let sessions = &state.sessions;
+        sessions
+            .spawn_image_subtitles(&req.path, &req.subtitle_tracks, ocr)
+            .await
+    } else {
+        state.sessions.image_subtitles_running(&req.path)
+    };
+    let pending = pending || reading;
+    // Read again: a track may have been cached since, by a reading that is
+    // over now and so no longer counts as pending.
+    let manifest = match pending {
+        true => manifest,
+        false => state.sessions.cached_subtitles(&req.path).await,
     };
     let manifest = manifest.unwrap_or_default();
     Json(json!({

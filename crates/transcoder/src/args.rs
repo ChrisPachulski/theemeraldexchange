@@ -923,7 +923,36 @@ pub fn subtitle_tracks_vtt_args(input: &str, outputs: &[(i64, String)]) -> Vec<S
             out_path.clone(),
         ]);
     }
+    args.extend(clock_anchor(input));
     args
+}
+
+/// Output arguments to append to an ffmpeg run that maps only SOME streams of
+/// `input` and whose timestamps must be the film's.
+///
+/// ffmpeg starts the output clock at the file's first timestamp, except for
+/// containers whose timestamps may jump (MPEG-TS, MPEG-PS): there it takes the
+/// first timestamp of the streams the run uses. Subtitles read alone from a
+/// Blu-ray `.m2ts` then begin at zero, however late the first line is spoken,
+/// and so does an audio track that starts late. Copying picture and sound to
+/// nowhere keeps them in use. Empty for every other container, where it would
+/// only cost time.
+pub fn clock_anchor(input: &str) -> Vec<String> {
+    const JUMPING: &[&str] = &[
+        "ts", "m2ts", "mts", "m2t", "tp", "trp", "mpg", "mpeg", "vob", "evo", "m2p", "ps",
+    ];
+    let jumps = std::path::Path::new(input)
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| JUMPING.contains(&e.to_ascii_lowercase().as_str()));
+    if !jumps {
+        return Vec::new();
+    }
+    [
+        "-map", "0:v:0?", "-map", "0:a:0?", "-c", "copy", "-f", "null", "-",
+    ]
+    .map(String::from)
+    .to_vec()
 }
 
 /// Compose the `-vf` filtergraph from scale / tone-map / burn-in. Returns

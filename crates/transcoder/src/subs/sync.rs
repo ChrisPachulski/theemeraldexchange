@@ -249,6 +249,7 @@ impl SpeechActivity {
             "s16le",
             "pipe:1",
         ]);
+        cmd.args(crate::args::clock_anchor(&input.to_string_lossy()));
         cmd.stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -1245,48 +1246,51 @@ mod tests {
                 .collect::<Vec<u8>>(),
         )
         .unwrap();
-        let mkv = dir.path().join("delayed.mkv");
-        let status = std::process::Command::new("ffmpeg")
-            .args(["-v", "error", "-y", "-f", "lavfi", "-i"])
-            .arg("color=c=black:s=64x64:r=5:d=14")
-            .args([
-                "-itsoffset",
-                "2",
-                "-f",
-                "s16le",
-                "-ar",
-                "8000",
-                "-ac",
-                "1",
-                "-i",
-            ])
-            .arg(&raw)
-            .args([
-                "-map", "0:v", "-map", "1:a", "-c:v", "mpeg4", "-c:a", "flac",
-            ])
-            .arg(&mkv)
-            .status()
-            .unwrap();
-        assert!(status.success());
-        for index in [None, Some(1)] {
-            let a = SpeechActivity::decode("ffmpeg", &mkv, index).await.unwrap();
-            assert!((a.duration_ms() as i64 - 14_000).abs() <= 100);
-            let f = a.frames();
-            assert!(f[0..290].iter().all(|&v| v < 0.2), "padding is silent");
+        // MPEG-TS too, where ffmpeg would start the clock at the audio itself.
+        for (name, codec) in [("delayed.mkv", "flac"), ("delayed.ts", "ac3")] {
+            let mkv = dir.path().join(name);
+            let status = std::process::Command::new("ffmpeg")
+                .args(["-v", "error", "-y", "-f", "lavfi", "-i"])
+                .arg("color=c=black:s=64x64:r=5:d=14")
+                .args([
+                    "-itsoffset",
+                    "2",
+                    "-f",
+                    "s16le",
+                    "-ar",
+                    "8000",
+                    "-ac",
+                    "1",
+                    "-i",
+                ])
+                .arg(&raw)
+                .args([
+                    "-map", "0:v", "-map", "1:a", "-c:v", "mpeg4", "-ar", "48000", "-c:a", codec,
+                ])
+                .arg(&mkv)
+                .status()
+                .unwrap();
+            assert!(status.success());
+            for index in [None, Some(1)] {
+                let a = SpeechActivity::decode("ffmpeg", &mkv, index).await.unwrap();
+                assert!((a.duration_ms() as i64 - 14_000).abs() <= 100);
+                let f = a.frames();
+                assert!(f[0..290].iter().all(|&v| v < 0.2), "padding is silent");
+                assert!(
+                    f[310..440].iter().all(|&v| v > 0.8),
+                    "first burst at 3.0-4.5 s"
+                );
+                assert!(f[470..590].iter().all(|&v| v < 0.2));
+            }
+            assert!(matches!(
+                SpeechActivity::decode("ffmpeg", &mkv, Some(7)).await,
+                Err(SyncError::Decode(_))
+            ));
             assert!(
-                f[310..440].iter().all(|&v| v > 0.8),
-                "first burst at 3.0-4.5 s"
+                SpeechActivity::decode("ffmpeg", &dir.path().join("missing.mkv"), None)
+                    .await
+                    .is_err()
             );
-            assert!(f[470..590].iter().all(|&v| v < 0.2));
         }
-        assert!(matches!(
-            SpeechActivity::decode("ffmpeg", &mkv, Some(7)).await,
-            Err(SyncError::Decode(_))
-        ));
-        assert!(
-            SpeechActivity::decode("ffmpeg", &dir.path().join("missing.mkv"), None)
-                .await
-                .is_err()
-        );
     }
 }

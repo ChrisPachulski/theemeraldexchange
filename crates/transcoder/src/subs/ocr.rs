@@ -1239,6 +1239,7 @@ pub async fn extract(
     for (index, codec) in streams {
         cmd.args(output_args(*index, *codec, &out.path(*index)));
     }
+    cmd.args(crate::args::clock_anchor(&input.to_string_lossy()));
     cmd.stdout(std::process::Stdio::null());
     cmd.stderr(std::process::Stdio::piped());
     let done = output_within(&mut cmd, EXTRACT_TIMEOUT)

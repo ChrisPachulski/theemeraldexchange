@@ -758,6 +758,20 @@ describe('MediaPlayer (mounted) — subtitles', () => {
     expect(subtitleTracksMock).toHaveBeenCalledTimes(2)
   })
 
+  it('a forced track that turns up during playback shows unasked', async () => {
+    const forced = track('ocr-2', { source: 'ocr', forced: true })
+    playbackMock.mockResolvedValue(hlsGrant({ subtitles: [], subtitlesUrl: LIST_URL }))
+    subtitleTracksMock
+      .mockResolvedValueOnce({ tracks: [], pending: true })
+      .mockResolvedValue({ tracks: [track('ocr-3', { source: 'ocr' }), forced], pending: false })
+    mount()
+    await tick(0)
+    attachVideo()
+    expect(shown()).toBeNull()
+    await tick(1000)
+    expect(shown()).toBe(forced.url)
+  })
+
   it('foreign-audio mode follows the audio language the engine reports', async () => {
     setPlaybackPrefs({ subtitleMode: 'foreignOnly' })
     playbackMock.mockResolvedValue(hlsGrant({ subtitles: [EN] }))
