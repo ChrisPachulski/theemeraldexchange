@@ -556,7 +556,12 @@ pub async fn persist_detail(conn: &mut SqliteConnection, kind: &str, p: &Value) 
         }
     };
     let kids = children(p)?;
-    let raw_json = serde_json::to_string(p).map_err(|e| Error::Invalid(e.to_string()))?;
+    // The certificate block lists every country's releases, some 10 KB a
+    // title; what is read from it goes to title_certifications.
+    let block = crate::tmdb::certification_block(kind);
+    let raw: std::collections::BTreeMap<&String, &Value> =
+        obj.iter().filter(|(k, _)| *k != block).collect();
+    let raw_json = serde_json::to_string(&raw).map_err(|e| Error::Invalid(e.to_string()))?;
 
     let mut tx = conn.begin_with("BEGIN IMMEDIATE").await?;
     let mut q = sqlx::query(

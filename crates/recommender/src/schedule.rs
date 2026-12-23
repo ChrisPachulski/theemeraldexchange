@@ -96,6 +96,17 @@ pub fn start(pool: SqlitePool, config: Arc<Config>, caches: Arc<Caches>) -> Vec<
     )
 }
 
+/// Titles hydrated before certificates were ingested: one bounded batch a
+/// night until none is left (then this is a single cheap query). Only search
+/// reads them, so with search off nobody pays for twenty minutes of requests.
+async fn certificates(pool: &SqlitePool, config: &Config) -> crate::Result<(u64, u64)> {
+    if !config.search_enabled {
+        return Ok((0, 0));
+    }
+    let client = crate::tmdb::TmdbClient::from_config(config)?;
+    crate::ingest::backfill_certifications(pool, &client, None).await
+}
+
 /// TMDB changes, then featurize so changed overviews/genres/keywords reach
 /// the embeddings. Featurize runs even when the ingest fails (they were two
 /// independent cron lines).
@@ -109,13 +120,7 @@ async fn nightly(pool: &SqlitePool, config: &Config) {
     if let Err(e) = changes.await {
         tracing::error!("nightly TMDB changes ingest failed: {e}");
     }
-    // Titles hydrated before certificates were ingested: one bounded batch
-    // a night until none is left (then this is a single cheap query).
-    let certificates = async {
-        let client = crate::tmdb::TmdbClient::from_config(config)?;
-        crate::ingest::backfill_certifications(pool, &client, None).await
-    };
-    match certificates.await {
+    match certificates(pool, config).await {
         Ok((0, 0)) => {}
         Ok((stored, failed)) => {
             tracing::info!("nightly certificates: stored={stored} failed={failed}");
@@ -156,6 +161,24 @@ mod tests {
         assert_eq!(next(OPTIMIZE_CRON), at("2026-10-18 03:30"));
         assert_eq!(next(NIGHTLY_CRON), at("2026-10-18 04:00"));
         assert_eq!(next(HOURLY_CRON), at("2026-10-18 03:00"));
+    }
+
+    /// With search off the night asks TMDB for nothing more than before: no
+    /// client is even made (this config has no credentials to make one).
+    #[tokio::test]
+    async fn certificates_are_fetched_only_for_search() {
+        let dir = tempfile::tempdir().unwrap();
+        let pool = crate::db::open(&dir.path().join("exchange.db"))
+            .await
+            .unwrap();
+        let config = |on: &'static str| {
+            Config::from_lookup(move |k| {
+                (k == "RECOMMENDER_SEARCH_ENABLED").then(|| on.to_string())
+            })
+            .unwrap()
+        };
+        assert_eq!(certificates(&pool, &config("0")).await.unwrap(), (0, 0));
+        assert!(certificates(&pool, &config("1")).await.is_err());
     }
 
     // spawn() runs the hourly job at boot and each job at its own first
