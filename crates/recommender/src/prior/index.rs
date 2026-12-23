@@ -97,6 +97,45 @@ pub fn dot(a: &[f32], b: &[f32]) -> f32 {
     a.iter().zip(b).map(|(x, y)| x * y).sum()
 }
 
+/// Vectors side by side, so one dot product per lane runs at once. Each lane
+/// adds in [`dot`]'s order, so each result is `dot`'s to the last bit.
+pub struct Lanes {
+    n: usize,
+    dim: usize,
+    /// Blocks of `dim` steps, eight vectors each (padded with zeros).
+    data: Vec<[f32; 8]>,
+}
+
+impl Lanes {
+    pub fn new<'a>(dim: usize, vectors: impl ExactSizeIterator<Item = &'a [f32]>) -> Self {
+        let n = vectors.len();
+        let mut data = vec![[0f32; 8]; n.div_ceil(8) * dim];
+        for (j, v) in vectors.enumerate() {
+            for (c, x) in v.iter().enumerate() {
+                data[j / 8 * dim + c][j % 8] = *x;
+            }
+        }
+        Self { n, dim, data }
+    }
+
+    /// `dot(q, v)` for every vector v, in order, into `out`.
+    pub fn dots(&self, q: &[f32], out: &mut Vec<f32>) {
+        assert_eq!(q.len(), self.dim);
+        out.clear();
+        for block in self.data.chunks_exact(self.dim) {
+            // The empty f32 sum `dot` starts from.
+            let mut acc = [-0.0f32; 8];
+            for (x, lanes) in q.iter().zip(block) {
+                for (a, y) in acc.iter_mut().zip(lanes) {
+                    *a += x * y;
+                }
+            }
+            out.extend_from_slice(&acc);
+        }
+        out.truncate(self.n);
+    }
+}
+
 impl PriorIndex {
     #[allow(clippy::too_many_arguments)]
     pub fn new(
@@ -318,12 +357,43 @@ impl PriorIndex {
         hh: &Household,
         tmdb_id: i64,
         own: Own,
-        mut cos: Option<&mut Vec<f32>>,
+        cos: Option<&mut Vec<f32>>,
+    ) -> [f64; NP] {
+        let mut own_cos = Vec::new();
+        self.features_by(hh, tmdb_id, own, cos.unwrap_or(&mut own_cos), |u, out| {
+            out.extend(hh.pos.iter().map(|p| dot(u, self.unit(*p))));
+        })
+    }
+
+    /// The household's positives laid out for [`features_lanes`](Self::features_lanes).
+    pub fn lanes(&self, hh: &Household) -> Lanes {
+        Lanes::new(self.dim, hh.pos.iter().map(|p| self.unit(*p)))
+    }
+
+    /// [`features_cos`](Self::features_cos) with the positives' [`Lanes`]:
+    /// the same values, for scoring many titles.
+    pub fn features_lanes(
+        &self,
+        hh: &Household,
+        lanes: &Lanes,
+        tmdb_id: i64,
+        own: Own,
+        cos: &mut Vec<f32>,
+    ) -> [f64; NP] {
+        self.features_by(hh, tmdb_id, own, cos, |u, out| lanes.dots(u, out))
+    }
+
+    /// `cosines` writes the cosine of a unit vector to each of `hh.pos`.
+    fn features_by(
+        &self,
+        hh: &Household,
+        tmdb_id: i64,
+        own: Own,
+        cos: &mut Vec<f32>,
+        cosines: impl FnOnce(&[f32], &mut Vec<f32>),
     ) -> [f64; NP] {
         let mut x = [f64::NAN; NP];
-        if let Some(c) = cos.as_deref_mut() {
-            c.clear();
-        }
+        cos.clear();
         let row = self.row.get(&tmdb_id).copied();
         x[MISSING] = f64::from(u8::from(row.is_none()));
         if let Some(&(q, lc)) = self.scalars.get(&tmdb_id) {
@@ -339,15 +409,11 @@ impl PriorIndex {
         let others = hh.pos.len() - usize::from(own == Own::Positive);
         if others > 0 {
             x[AFFINITY] = self.affinity(hh, r, own);
-            let u = self.unit(r);
+            cosines(self.unit(r), cos);
             let mut best = f32::NEG_INFINITY;
-            for &p in &hh.pos {
-                let c = dot(u, self.unit(p));
+            for (&p, &c) in hh.pos.iter().zip(cos.iter()) {
                 if !(own == Own::Positive && p == r) {
                     best = best.max(c);
-                }
-                if let Some(out) = cos.as_deref_mut() {
-                    out.push(c);
                 }
             }
             x[NN] = f64::from(best);
@@ -416,5 +482,42 @@ impl PriorIndex {
         self.scalars
             .get(&tmdb_id)
             .map_or(0.0, |s| 10f64.powf(f64::from(s.1)) - 1.0)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::prior::movielens::{splitmix64, unit};
+
+    #[test]
+    fn lanes_give_the_scalar_dot_bit_for_bit() {
+        let mut k = 0u64;
+        let mut draw = |n: usize| -> Vec<f32> {
+            (0..n)
+                .map(|_| {
+                    k += 1;
+                    // One in eight a signed zero: a sum of nothing but
+                    // negative zeros keeps its sign.
+                    match splitmix64(k) % 16 {
+                        0 => 0.0,
+                        1 => -0.0,
+                        _ => (unit(splitmix64(k)) * 2.0 - 1.0) as f32,
+                    }
+                })
+                .collect()
+        };
+        for dim in [1, 2, 8, 64, 65] {
+            for n in [0, 1, 7, 8, 9, 33] {
+                let vectors: Vec<Vec<f32>> = (0..n).map(|_| draw(dim)).collect();
+                let lanes = Lanes::new(dim, vectors.iter().map(Vec::as_slice));
+                let q = draw(dim);
+                let mut out = vec![1.0; 3];
+                lanes.dots(&q, &mut out);
+                let bits = |v: Vec<f32>| v.into_iter().map(f32::to_bits).collect::<Vec<_>>();
+                let want = vectors.iter().map(|v| dot(&q, v)).collect();
+                assert_eq!(bits(out), bits(want), "{n} x {dim}");
+            }
+        }
     }
 }
