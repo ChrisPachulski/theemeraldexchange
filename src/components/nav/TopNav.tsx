@@ -86,7 +86,10 @@ export function TopNav({ active }: Props) {
       (!t.unrated || !ratingGate.capped) &&
       // Optional integrations (plan 006 Phase 3): default true so older
       // backends without the flags keep every tab.
-      (!t.needs || limits.data?.[t.needs] !== false) &&
+      (!t.needs ||
+        limits.data?.[t.needs] !== false ||
+        // The media folder fills these two without Sonarr / Radarr.
+        (t.needs !== 'sabEnabled' && limits.data?.mediaEnabled !== false)) &&
       (!t.library || limits.data?.[t.library] === true) &&
       t.route !== active,
   )

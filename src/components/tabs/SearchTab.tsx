@@ -81,6 +81,13 @@ export function SearchTab() {
 
   const movieLibrary = useRadarrLibrary(radarrOn)
   const showLibrary = useSonarrLibrary(sonarrOn)
+  // Without Radarr / Sonarr, the titles in the media folder itself.
+  const localMovies = useQuery({
+    queryKey: ['media', 'movies', 'index'],
+    queryFn: ({ signal }) => mediaApi.allMovies({ signal }),
+    staleTime: 60_000,
+    enabled: mediaOn && active && !radarrOn,
+  })
   const movies = useMemo(
     () =>
       active
@@ -123,6 +130,16 @@ export function SearchTab() {
       }),
     [episodeSearch.data, showIndex.data, ratingGate],
   )
+  const local = useMemo(() => {
+    const pick = <T extends { title: string; contentRating: string | null }>(rows: Iterable<T> | undefined) =>
+      ranked([...(rows ?? [])], q, (t) => t.title)
+        .filter((t) => ratingGate.allows(t.contentRating))
+        .slice(0, LIBRARY_HITS)
+    return {
+      movies: active && !radarrOn ? pick(localMovies.data) : [],
+      shows: active && !sonarrOn ? pick(showIndex.data?.values()) : [],
+    }
+  }, [active, radarrOn, sonarrOn, localMovies.data, showIndex.data, q, ratingGate])
   const watch = useMediaWatch(mediaOn && active)
   const [playing, setPlaying] = useState<{ id: number; title: string; startPositionSecs?: number } | null>(null)
 
@@ -164,9 +181,9 @@ export function SearchTab() {
   const [programmes, setProgrammes] = useState<number | null>(0)
   const searching =
     (liveOn && programmes === null) ||
-    [movieLibrary, showLibrary, episodeSearch, channelSearch, movieLookup, showLookup].some((r) => r.isFetching)
+    [movieLibrary, showLibrary, localMovies, showIndex, episodeSearch, channelSearch, movieLookup, showLookup].some((r) => r.isFetching)
   const found =
-    movies.length + shows.length + episodes.length + channels.length + (programmes ?? 0) + discover.length > 0
+    local.movies.length + local.shows.length + movies.length + shows.length + episodes.length + channels.length + (programmes ?? 0) + discover.length > 0
 
   return (
     <section className="search-tab" aria-label="Search">
@@ -218,6 +235,25 @@ export function SearchTab() {
               ))}
             </ResultGrid>
           </SearchSection>
+        )}
+
+        {(['movies', 'shows'] as const).map(
+          (kind) =>
+            local[kind].length > 0 && (
+              <SearchSection key={kind} label={kind === 'movies' ? 'Movies' : 'TV Shows'} count={local[kind].length}>
+                <ResultGrid>
+                  {local[kind].map((t) => (
+                    <MediaCard
+                      key={t.id}
+                      poster={t.posterPath ?? undefined}
+                      title={t.title}
+                      year={t.year ?? undefined}
+                      onClick={() => openIntent(kind === 'movies' ? 'movies' : 'tv', t.id)}
+                    />
+                  ))}
+                </ResultGrid>
+              </SearchSection>
+            ),
         )}
 
         {episodes.length > 0 && (

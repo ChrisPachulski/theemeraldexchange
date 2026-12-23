@@ -182,6 +182,9 @@ export type MediaEpisode = {
   fileId: number
 }
 
+/** `unreadable`: files and folders the server may not read, as a closed NAS share. */
+export type ScanStatus = { scanning: boolean; unreadable: number; unreadableSample: string | null }
+
 export type MediaListResponse<T> = { items: T[]; total: number }
 
 /** A YouTube-library video (ytdl-sub channel folders). `thumbUrl` is already
@@ -789,6 +792,17 @@ export const mediaApi = {
   /** Every local show (paged) — for the show "Watch episodes" index. */
   allShows: (req?: RequestOpts): Promise<MediaShow[]> =>
     fetchAllPages<RawShowRow, MediaShow>('/shows', normShow, req),
+  /** The library scan as an administrator sees it. */
+  scanStatus: (req?: RequestOpts): Promise<ScanStatus> =>
+    get<{ state: string; last_report?: { unreadable?: number; unreadable_sample?: string | null } | null }>(
+      '/scan/status',
+      undefined,
+      req,
+    ).then((raw) => ({
+      scanning: raw.state === 'running',
+      unreadable: raw.last_report?.unreadable ?? 0,
+      unreadableSample: raw.last_report?.unreadable_sample ?? null,
+    })),
   episodes: (showId: number, req?: RequestOpts) =>
     get<RawListResponse<RawEpisodeRow>>(`/shows/${showId}/episodes`, undefined, req).then(
       (raw) => normList(raw, normEpisode),
