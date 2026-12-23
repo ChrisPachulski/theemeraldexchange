@@ -435,8 +435,10 @@ async fn antenna_two_overlapping_recordings_on_two_tuners() {
 async fn antenna_one_tuner_two_recordings_the_higher_priority_records() {
     let air = air(1, &["5.1", "7.1"], vec![]).await;
     let svc = air.boot().await;
-    let low = air.record(&svc, "5.1", 0, 12, 0).await;
+    // The winner first: scheduled the other way round, a tick between the
+    // two could start the low one and then take the tuner from it.
     let high = air.record(&svc, "7.1", 0, 12, 5).await;
+    let low = air.record(&svc, "5.1", 0, 12, 0).await;
     let done = svc.completed(&high.id).await;
     let m = measure(&air, &svc, "one tuner, high priority", &done, "7.1").await;
     assert!(m.gaps.is_empty() && m.on_disk > 9.0, "{:?}", m.gaps);
