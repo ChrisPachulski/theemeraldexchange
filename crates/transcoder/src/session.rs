@@ -32,6 +32,12 @@ use crate::subs_manifest::SubtitleRendition;
 use crate::trickplay::AudioRendition;
 use media_core::models::AudioTrack;
 
+/// Serving a pre-encoded title as a session (see the module's own docs). A
+/// child module so it can build a [`Session`]; the logic lives with the rest
+/// of the feature under `preencode/`.
+#[path = "preencode/session_hook.rs"]
+mod preencode_hook;
+
 /// 30s with no heartbeat → reap (mirrors `IDLE_MS` in iptvRemux.ts).
 const IDLE_TIMEOUT: Duration = Duration::from_secs(30);
 /// Idle sweep cadence.
@@ -325,6 +331,8 @@ pub struct SessionInfo {
     pub manifest_path: String,
     /// Verified-principal owner; `None` for sessions created without one.
     pub owner: Option<String>,
+    /// Served from the pre-encode store: no ffmpeg, no concurrency slot.
+    pub preencoded: bool,
 }
 
 /// Live session state. Not `Clone` — the manager holds it behind the map mutex.
@@ -400,7 +408,10 @@ struct Session {
     /// Command channel to the supervisor (kill/respawn the real ffmpeg).
     ctl: mpsc::UnboundedSender<SessionCmd>,
     /// Held for the session's lifetime; dropping it frees the concurrency slot.
-    _permit: Permit,
+    /// `None` only for a pre-encoded session, which runs no encoder.
+    _permit: Option<Permit>,
+    /// The leased store entry this session is served from, if any.
+    preencoded: Option<preencode_hook::Preencoded>,
     plan: TranscodePlan,
     input_path: String,
     /// Source video codec, carried for the supervisor respawn so the full-HW
@@ -547,7 +558,7 @@ async fn clear_pipeline_outputs(dir: &PathBuf, id: &str) {
 
 impl Session {
     fn manifest_path(&self) -> PathBuf {
-        self.dir.join("index.m3u8")
+        self.asset_dir("index.m3u8").join("index.m3u8")
     }
 
     fn info(&self, id: &str) -> SessionInfo {
@@ -558,10 +569,11 @@ impl Session {
             sub: self.sub.clone(),
             started_at: self.started_at,
             last_seen: self.last_seen,
-            start_secs: self.start_secs,
+            start_secs: self.position_secs(),
             restarts: self.restarts,
             manifest_path: self.manifest_path().to_string_lossy().into_owned(),
             owner: self.owner.clone(),
+            preencoded: self.is_preencoded(),
         }
     }
 
@@ -1187,10 +1199,13 @@ impl Default for Scratch {
 /// twentieth of a small disk. Unknown reads as room: the restart cap bounds
 /// what follows.
 fn disk_has_room(dir: &std::path::Path) -> bool {
+    disk_space(dir).is_none_or(|(free, total)| free >= (total / 20).min(512 << 20))
+}
+
+/// Free and total bytes of the file system holding `dir`.
+pub(crate) fn disk_space(dir: &std::path::Path) -> Option<(u64, u64)> {
     use std::os::unix::ffi::OsStrExt;
-    let Ok(path) = std::ffi::CString::new(dir.as_os_str().as_bytes()) else {
-        return true;
-    };
+    let path = std::ffi::CString::new(dir.as_os_str().as_bytes()).ok()?;
     // SAFETY: `path` is NUL-terminated and outlives the call; statvfs only
     // writes the struct it is given, for which all-zero is a valid value.
     let (rc, fs) = unsafe {
@@ -1198,11 +1213,11 @@ fn disk_has_room(dir: &std::path::Path) -> bool {
         (libc::statvfs(path.as_ptr(), &mut fs), fs)
     };
     if rc != 0 {
-        return true;
+        return None;
     }
     #[allow(clippy::unnecessary_cast)] // u32 on macOS, u64 on Linux
     let (free, total, unit) = (fs.f_bavail as u64, fs.f_blocks as u64, fs.f_frsize as u64);
-    free.saturating_mul(unit) >= (total.saturating_mul(unit) / 20).min(512 << 20)
+    Some((free.saturating_mul(unit), total.saturating_mul(unit)))
 }
 
 /// Whether the playlist at `manifest` lists segments and none of them holds
@@ -1287,6 +1302,11 @@ pub struct SessionManager {
     /// encode chain works (see [`crate::encoders::vaapi_full_hw_supported`]); off
     /// by default so the manager falls back to the proven software-decode path.
     vaapi_hw_decode: bool,
+    /// Codecs a video re-encode may target beyond H.264 (default: none). Set
+    /// by `main.rs` from `TRANSCODER_REENCODE_CODECS` AFTER the boot probe
+    /// proved the selected family's encoder for each one; the grant route
+    /// hands it to the planner. See [`crate::plan::ReencodePolicy`].
+    reencode_policy: Arc<crate::plan::ReencodePolicy>,
     /// Per-identity async gates that serialize same-title `start` calls so a
     /// duplicate / rapid-retry grant coalesces onto one session instead of each
     /// racing for a slot. Keyed by [`SessionManager::coalesce_key`]; entries are
@@ -1342,6 +1362,11 @@ pub struct SessionManager {
     image_asked: Arc<std::sync::Mutex<HashMap<String, std::time::Instant>>>,
     /// `None`: picture subtitles are read by the nightly pass only.
     play_ocr: Option<PlayOcr>,
+    /// The pre-encode store, when `TRANSCODER_PREENCODE_DIR` is set. `None`
+    /// leaves every code path exactly as it was.
+    preencode: Option<Arc<crate::preencode::Handle>>,
+    /// Play counters (live vs pre-encoded, time to first segment, busy).
+    play_metrics: Arc<crate::preencode::PlayMetrics>,
 }
 
 impl SessionManager {
@@ -1362,6 +1387,7 @@ impl SessionManager {
             encoder,
             media_roots: Vec::new(),
             vaapi_hw_decode: false,
+            reencode_policy: Arc::default(),
             start_gates: Arc::new(Mutex::new(HashMap::new())),
             cache_root,
             warming: Arc::new(Mutex::new(std::collections::HashSet::new())),
@@ -1380,6 +1406,8 @@ impl SessionManager {
             play_ocr: PlayOcr::from_setting(
                 std::env::var("TRANSCODER_PLAY_OCR_MBPS").ok().as_deref(),
             ),
+            preencode: None,
+            play_metrics: Arc::new(crate::preencode::PlayMetrics::default()),
         }
     }
 
@@ -1428,6 +1456,18 @@ impl SessionManager {
     /// (only meaningful when the resolved encoder is VAAPI).
     pub fn set_vaapi_hw_decode(&mut self, on: bool) {
         self.vaapi_hw_decode = on;
+    }
+
+    /// Set the RESOLVED re-encode codec policy (flag ∩ boot probe). Called
+    /// once from `main.rs` before the manager is shared; the default is
+    /// H.264 only.
+    pub fn set_reencode_policy(&mut self, policy: crate::plan::ReencodePolicy) {
+        self.reencode_policy = Arc::new(policy);
+    }
+
+    /// The re-encode codec policy the grant route plans with.
+    pub fn reencode_policy(&self) -> &crate::plan::ReencodePolicy {
+        &self.reencode_policy
     }
 
     /// Construct from the environment: `TRANSCODER_FFMPEG_BIN` (default
@@ -1500,6 +1540,7 @@ impl SessionManager {
             // are DURABLE — they are not session dirs and must survive a restart.
             if entry.file_name() == crate::keyframes::KFCACHE_DIRNAME
                 || entry.file_name() == crate::subcache::SUBCACHE_DIRNAME
+                || self.is_preencode_dir(&entry.path())
             {
                 continue;
             }
@@ -1557,7 +1598,7 @@ impl SessionManager {
     /// software route it ran at 0.47x realtime for The Polar Express and 0.56x
     /// for a 4K Profile 8 title, so every 4K DV title stalled every few seconds
     /// and held the household's only CPU slot (2026-11-23).
-    fn uses_full_hw_pipeline(
+    pub fn uses_full_hw_pipeline(
         &self,
         plan: &TranscodePlan,
         source_codec: Option<&str>,
@@ -1578,29 +1619,25 @@ impl SessionManager {
             codec_lc.as_deref(),
             None | Some("hevc" | "h265" | "h264" | "avc" | "avc1")
         );
+        // The plain re-encode (H.264 or opt-in HEVC/AV1: one pipeline, only the
+        // encoder differs) or the Dolby Vision libplacebo route.
+        let (video_ok, needs_vulkan) = match plan {
+            TranscodePlan::Transcode {
+                video: VideoOp::EncodeDolbyVision { .. },
+                ..
+            } => (true, true),
+            TranscodePlan::Transcode { video, .. } => match video.reencode() {
+                Some(r) => (r.burn_subtitle_index.is_none(), r.tone_map),
+                None => (false, false),
+            },
+            TranscodePlan::DirectPlay { .. } => (false, false),
+        };
         self.vaapi_hw_decode
             && matches!(self.encoder, HwEncoder::Vaapi)
             && source_codec.is_some_and(is_vaapi_hw_decodable)
             && !h264_10bit
-            && matches!(
-                plan,
-                TranscodePlan::Transcode {
-                    video: VideoOp::EncodeH264 {
-                        burn_subtitle_index: None,
-                        ..
-                    } | VideoOp::EncodeDolbyVision { .. },
-                    ..
-                }
-            )
-            && (vulkan_hwmap_safe
-                || !matches!(
-                    plan,
-                    TranscodePlan::Transcode {
-                        video: VideoOp::EncodeH264 { tone_map: true, .. }
-                            | VideoOp::EncodeDolbyVision { .. },
-                        ..
-                    }
-                ))
+            && video_ok
+            && (vulkan_hwmap_safe || !needs_vulkan)
     }
 
     /// Spawn one ffmpeg child for a session directory. Shared by `start` and the
@@ -2022,6 +2059,14 @@ impl SessionManager {
             None => {}
         }
 
+        // Pre-encoded hit: the title is already on disk under the exact argv
+        // this session would run, so serve it — no ffmpeg, and no permit, so a
+        // full house can never refuse it. `None` (feature off, or any miss)
+        // falls through to the live path below unchanged.
+        if let Some(session_id) = self.try_start_preencoded(&opts).await {
+            return Ok(session_id);
+        }
+
         // Charge the stricter CPU cap for every session that does REAL work on
         // the CPU. Two rules, both load-based (not encoder-family-based):
         //
@@ -2190,7 +2235,8 @@ impl SessionManager {
             restart_refused: false,
             restarts: 0,
             ctl: ctl_tx,
-            _permit: permit,
+            _permit: Some(permit),
+            preencoded: None,
             plan: opts.plan,
             input_path: opts.input_path,
             source_codec: opts.source_codec,
@@ -2326,6 +2372,9 @@ impl SessionManager {
     /// at whichever one precedes the offset, and a crash moved the recorded start past
     /// what the playlist still begins with.
     pub async fn media_start_secs(&self, id: &str) -> Option<f64> {
+        if let Some(start) = self.preencoded_start_secs(id).await {
+            return Some(start);
+        }
         let sessions = self.sessions.lock().await;
         let s = sessions.get(id).filter(|s| s.crash_junctions.is_empty())?;
         if s.start_secs == 0 || s.plan.reencodes_video() {
@@ -2390,6 +2439,9 @@ impl SessionManager {
     }
 
     pub async fn seek(&self, id: &str, to_secs: u64) -> bool {
+        if let Some(done) = self.preencoded_seek(id, to_secs).await {
+            return done;
+        }
         let ctl = {
             let mut guard = self.sessions.lock().await;
             let Some(s) = guard.get_mut(id) else {
@@ -2540,6 +2592,10 @@ impl SessionManager {
     /// the segments and gains `#EXT-X-ENDLIST` (LIVE badge → finite scrubber)
     /// once the faster-than-realtime remux completes.
     pub async fn vod_manifest(&self, id: &str) -> Option<String> {
+        // A pre-encoded session serves its entry's real, finished playlist.
+        if let Some(playlist) = self.preencoded_manifest(id, true).await {
+            return Some(playlist);
+        }
         // Snapshot what synthesis needs, then drop the map lock — the copy path
         // touches the keyframe cache (disk IO) and must not hold it across that.
         let (reencodes, fmp4, duration_opt, start_secs, input_path, junctions, on_grid) = {
@@ -2615,7 +2671,7 @@ impl SessionManager {
     /// data transform. `RESOLUTION` is omitted rather than fabricated (the source
     /// aspect isn't carried here); the variant plays fine without it.
     pub async fn trickplay_master(&self, id: &str) -> Option<String> {
-        let (bandwidth_bps, subtitle, audio) = {
+        let (bandwidth_bps, subtitle, audio, codecs) = {
             let guard = self.sessions.lock().await;
             let s = guard.get(id)?;
             if !s.plan.reencodes_video() || s.duration_secs.filter(|d| *d > 0).is_none() {
@@ -2632,17 +2688,17 @@ impl SessionManager {
                 bandwidth_bps,
                 (s.subtitle.clone(), s.subs.clone(), s.dir.clone()),
                 s.alt_audio_renditions(),
+                // `Some` only for an HEVC/AV1 re-encode; an H.264 session's
+                // master stays byte-identical.
+                crate::codec_string::variant_codecs(&s.plan, &s.audio_tracks),
             )
         };
         let subtitles = Self::advertisable_subtitles(subtitle).await;
         // The I-frame rendition is real here (re-encode ⇒ the thumbnail pass runs
         // on the same gate). Alternate audio joins it when the flag is on.
-        Some(crate::trickplay::master(
-            bandwidth_bps,
-            None,
-            true,
-            &subtitles,
-            &audio,
+        Some(crate::codec_string::with_codecs(
+            crate::trickplay::master(bandwidth_bps, None, true, &subtitles, &audio),
+            codecs.as_deref(),
         ))
     }
 
@@ -2655,7 +2711,7 @@ impl SessionManager {
     /// cache) — the caller then falls through to the plain media playlist.
     /// Served to NATIVE clients only; web keeps the EVENT playlist + `<track>`.
     pub async fn native_master(&self, id: &str) -> Option<String> {
-        let (subtitle, audio, bandwidth_bps) = {
+        let (subtitle, audio, bandwidth_bps, codecs) = {
             let guard = self.sessions.lock().await;
             let s = guard.get(id)?;
             let has_subtitles =
@@ -2670,10 +2726,12 @@ impl SessionManager {
                 .source_avg_kbps
                 .map(|kbps| kbps.saturating_mul(1000))
                 .unwrap_or(6_000_000);
+            let codecs = crate::codec_string::variant_codecs(&s.plan, &s.audio_tracks);
             (
                 (s.subtitle.clone(), s.subs.clone(), s.dir.clone()),
                 audio,
                 bandwidth_bps,
+                codecs,
             )
         };
         let subtitles = Self::advertisable_subtitles(subtitle).await;
@@ -2686,12 +2744,9 @@ impl SessionManager {
         // only advertise the master when that will actually resolve. No I-frame
         // rendition: this path has no thumbnail pass (copy-remux / trick-play off).
         self.vod_manifest(id).await?;
-        Some(crate::trickplay::master(
-            bandwidth_bps,
-            None,
-            false,
-            &subtitles,
-            &audio,
+        Some(crate::codec_string::with_codecs(
+            crate::trickplay::master(bandwidth_bps, None, false, &subtitles, &audio),
+            codecs.as_deref(),
         ))
     }
 
@@ -3256,7 +3311,10 @@ impl SessionManager {
             .source_avg_kbps
             .map(|kbps| kbps.saturating_mul(1000))
             .unwrap_or(6_000_000);
-        Some(crate::trickplay::audio_master(bandwidth_bps, &audio))
+        Some(crate::codec_string::with_codecs(
+            crate::trickplay::audio_master(bandwidth_bps, &audio),
+            crate::codec_string::variant_codecs(&s.plan, &s.audio_tracks).as_deref(),
+        ))
     }
 
     /// Make sure the browser JPEG for trick-play thumbnail `name`
@@ -3288,7 +3346,11 @@ impl SessionManager {
         if tokio::fs::try_exists(&jpg).await.unwrap_or(false) {
             return true;
         }
-        let ts = jpg.with_file_name(format!("{stem}.ts"));
+        // Resolved like any asset: beside the JPEG for a live session, in the
+        // store entry for a pre-encoded one.
+        let Some(ts) = self.asset_path(id, &format!("{stem}.ts")).await else {
+            return false;
+        };
         if !tokio::fs::try_exists(&ts).await.unwrap_or(false) {
             return false;
         }
@@ -3476,7 +3538,12 @@ impl SessionManager {
         if !is_safe_segment_name(name) {
             return None;
         }
-        let dir = self.sessions.lock().await.get(id).map(|s| s.dir.clone())?;
+        let dir = self
+            .sessions
+            .lock()
+            .await
+            .get(id)
+            .map(|s| s.asset_dir(name))?;
         Some(dir.join(name))
     }
 
@@ -3746,7 +3813,7 @@ impl SessionManager {
             s.source_codec.as_deref(),
             s.source_profile.as_deref(),
         );
-        if cpu && !s._permit.charge_cpu() {
+        if cpu && s._permit.as_mut().is_some_and(|p| !p.charge_cpu()) {
             let (_, cpu_active) = self.limiter.active();
             tracing::warn!(
                 session = %id,
@@ -5657,7 +5724,7 @@ mod tests {
         let guard = mgr.sessions.lock().await;
         let s = guard.get(&id).expect("session still there");
         assert!(!s.tolerant);
-        assert!(!s._permit.is_cpu());
+        assert!(!s._permit.as_ref().unwrap().is_cpu());
         drop(guard);
         mgr.stop(&id).await;
     }
@@ -6007,7 +6074,7 @@ mod tests {
         let guard = mgr.sessions.lock().await;
         let s = guard.get(&id).expect("session is still running");
         let repaired = s.tolerant;
-        assert_eq!(repaired, s._permit.is_cpu());
+        assert_eq!(repaired, s._permit.as_ref().unwrap().is_cpu());
         assert_eq!(repaired, audio_op_of(&s.plan) != AudioOp::Copy);
         drop(guard);
         mgr.stop(&id).await;
@@ -8212,6 +8279,330 @@ mod tests {
             mgr.is_empty().await,
             "crashing ffmpeg must be reaped after the restart cap"
         );
+    }
+
+    // ── Opt-in HEVC/AV1 re-encode (VideoOp::Encode, fMP4) ───────────────────
+
+    fn hevc_plan(tone_map: bool) -> TranscodePlan {
+        TranscodePlan::Transcode {
+            segment_format: crate::plan::SegmentFormat::Fmp4,
+            video: VideoOp::Encode {
+                codec: crate::plan::VideoCodec::Hevc,
+                scale_to_height: Some(1080),
+                tone_map,
+                burn_subtitle_index: None,
+                source_height: Some(2160),
+            },
+            audio: AudioOp::EncodeAac { bitrate_kbps: 192 },
+            subtitle: SubtitleOp::None,
+            audio_index: 0,
+            extra_audio: Vec::new(),
+            alt_audio: Vec::new(),
+            reason: "test".into(),
+        }
+    }
+
+    fn hevc_opts_id(input: &str, media_id: i64) -> StartOpts {
+        StartOpts {
+            plan: hevc_plan(false),
+            duration_secs: Some(600),
+            ..encode_opts_id(input, media_id)
+        }
+    }
+
+    #[test]
+    fn reencode_policy_defaults_to_h264_only_and_is_settable() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut mgr = cap_matrix_manager(&tmp, HwEncoder::Vaapi, true);
+        assert!(mgr.reencode_policy().codecs.is_empty());
+        mgr.set_reencode_policy(crate::plan::ReencodePolicy {
+            codecs: vec![crate::plan::VideoCodec::Hevc],
+        });
+        assert_eq!(
+            mgr.reencode_policy().codecs,
+            vec![crate::plan::VideoCodec::Hevc]
+        );
+        // Clones (the manager is shared by cloning) see the same policy.
+        assert_eq!(mgr.clone().reencode_policy(), mgr.reencode_policy());
+    }
+
+    #[test]
+    fn hevc_reencode_rides_the_full_hw_pipeline_like_h264() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mgr = cap_matrix_manager(&tmp, HwEncoder::Vaapi, true);
+        for (plan, label) in [(hevc_plan(false), "plain"), (hevc_plan(true), "tone-map")] {
+            assert!(
+                mgr.uses_full_hw_pipeline(&plan, Some("hevc"), Some("Main 10")),
+                "{label}"
+            );
+            assert!(
+                mgr.uses_full_hw_pipeline(&plan, Some("h264"), Some("High")),
+                "{label}"
+            );
+            assert!(
+                !mgr.uses_full_hw_pipeline(&plan, Some("h264"), Some("High 10")),
+                "{label}: no fixed-function 10-bit AVC decode"
+            );
+            assert!(
+                !mgr.uses_full_hw_pipeline(&plan, Some("mpeg4"), None),
+                "{label}: undecodable source"
+            );
+        }
+        // AV1/VP9 SOURCE: never full-HW, exactly as for an H.264 re-encode.
+        assert!(!mgr.uses_full_hw_pipeline(&hevc_plan(false), Some("av1"), None));
+        assert!(!mgr.uses_full_hw_pipeline(&hevc_plan(true), Some("vp9"), None));
+        // The answer is the H.264 plan's answer for every source.
+        let h264_plan = encode_opts_id("/lib/source.mkv", 7).plan;
+        for (codec, profile) in [
+            (Some("hevc"), Some("Main 10")),
+            (Some("h264"), Some("High")),
+            (Some("h264"), Some("High 10")),
+            (Some("av1"), None),
+            (Some("mpeg4"), None),
+            (None, None),
+        ] {
+            assert_eq!(
+                mgr.uses_full_hw_pipeline(&hevc_plan(false), codec, profile),
+                mgr.uses_full_hw_pipeline(&h264_plan, codec, profile),
+                "{codec:?} {profile:?}"
+            );
+        }
+        // Probe failed or another family: never.
+        let off = cap_matrix_manager(&tmp, HwEncoder::Vaapi, false);
+        assert!(!off.uses_full_hw_pipeline(&hevc_plan(false), Some("hevc"), None));
+        let cpu = cap_matrix_manager(&tmp, HwEncoder::Cpu, true);
+        assert!(!cpu.uses_full_hw_pipeline(&hevc_plan(false), Some("hevc"), None));
+    }
+
+    #[tokio::test]
+    async fn hevc_reencode_charges_the_cpu_cap_like_any_reencode() {
+        // CPU family (libx265): real CPU work, one slot.
+        let tmp = tempfile::tempdir().unwrap();
+        let mgr = cap_matrix_manager(&tmp, HwEncoder::Cpu, false);
+        let _a = mgr.start(hevc_opts_id("/lib/a.mkv", 7)).await.unwrap();
+        assert_eq!(mgr.limiter().active(), (1, 1));
+        let err = mgr
+            .start(hevc_opts_id("/lib/b.mkv", 8))
+            .await
+            .expect_err("an HEVC re-encode holds the only cpu slot");
+        assert!(matches!(err, StartError::Busy(Busy { cpu_cap: true })));
+
+        // Full-HW VAAPI (hevc_vaapi): no CPU charge, both fit under max_cpu=1.
+        let tmp = tempfile::tempdir().unwrap();
+        let mgr = cap_matrix_manager(&tmp, HwEncoder::Vaapi, true);
+        let _a = mgr.start(hevc_opts_id("/lib/a.mkv", 7)).await.unwrap();
+        let _b = mgr.start(hevc_opts_id("/lib/b.mkv", 8)).await.unwrap();
+        assert_eq!(mgr.limiter().active(), (2, 0));
+    }
+
+    #[tokio::test]
+    async fn hevc_session_spawns_fmp4_argv_and_seeks_on_the_grid() {
+        let tmp = tempfile::tempdir().unwrap();
+        // manager_with_stub resolves the VideoToolbox family.
+        let mgr = manager_with_stub(&tmp, write_stub(tmp.path(), "run"));
+        let id = mgr.start(hevc_opts_id("/lib/a.mkv", 7)).await.unwrap();
+        let dir = mgr
+            .manifest_path(&id)
+            .await
+            .unwrap()
+            .parent()
+            .unwrap()
+            .to_path_buf();
+        let args = wait_for_args(&dir.join("args.txt"), |a| a.iter().any(|s| s == "-c:v"))
+            .await
+            .join("\n");
+        assert!(args.contains("-c:v\nhevc_videotoolbox\n"), "{args}");
+        assert!(args.contains("-tag:v\nhvc1\n"), "{args}");
+        assert!(
+            args.contains("-hls_segment_type\nfmp4\n-hls_fmp4_init_filename\ninit.mp4\n"),
+            "{args}"
+        );
+        assert!(args.contains("/seg_%05d.m4s\n"), "{args}");
+        assert!(!args.contains("-start_number"), "fresh session: {args}");
+
+        // A seek re-spawns on the synthesized manifest's 2 s grid, still fMP4.
+        std::fs::remove_file(dir.join("args.txt")).unwrap();
+        assert!(mgr.seek(&id, 125).await);
+        let args = wait_for_args(&dir.join("args.txt"), |a| {
+            a.iter().any(|s| s == "-start_number")
+        })
+        .await;
+        let after = |flag: &str| args[args.iter().position(|s| s == flag).unwrap() + 1].clone();
+        assert_eq!(after("-ss"), "124", "{args:?}");
+        assert_eq!(after("-start_number"), "62", "{args:?}");
+        assert_eq!(after("-c:v"), "hevc_videotoolbox", "{args:?}");
+        assert_eq!(after("-hls_segment_type"), "fmp4", "{args:?}");
+        assert_eq!(after("-hls_fmp4_init_filename"), "init.mp4", "{args:?}");
+        mgr.stop(&id).await;
+    }
+
+    #[tokio::test]
+    async fn hevc_reencode_gets_a_uniform_fmp4_vod_manifest() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mgr = manager_with_stub(&tmp, write_stub(tmp.path(), "run"));
+        let id = mgr
+            .start(StartOpts {
+                duration_secs: Some(601),
+                ..hevc_opts_id("/lib/a.mkv", 7)
+            })
+            .await
+            .unwrap();
+        let m = mgr
+            .vod_manifest(&id)
+            .await
+            .expect("an HEVC re-encode forces keyframes, so it synthesizes");
+        assert!(
+            m.starts_with(
+                "#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-TARGETDURATION:2\n#EXT-X-MEDIA-SEQUENCE:0\n\
+                 #EXT-X-PLAYLIST-TYPE:VOD\n#EXT-X-MAP:URI=\"init.mp4\"\n\
+                 #EXTINF:2.000000,\nseg_00000.m4s\n"
+            ),
+            "{m}"
+        );
+        // ceil(601 / 2) uniform segments, the last one carrying the remainder.
+        assert_eq!(m.matches("#EXTINF:").count(), 301);
+        assert!(
+            m.ends_with("#EXTINF:1.000000,\nseg_00300.m4s\n#EXT-X-ENDLIST\n"),
+            "{m}"
+        );
+        assert!(!m.contains(".ts"), "{m}");
+        mgr.stop(&id).await;
+    }
+
+    #[tokio::test]
+    async fn hevc_crash_respawn_appends_to_the_fmp4_timeline() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mgr = manager_with_stub(&tmp, write_stub(tmp.path(), "run"));
+        let id = mgr.start(hevc_opts_id("/lib/a.mkv", 7)).await.unwrap();
+        let dir = mgr
+            .manifest_path(&id)
+            .await
+            .unwrap()
+            .parent()
+            .unwrap()
+            .to_path_buf();
+        wait_for(|| dir.join("args.txt").exists()).await;
+        std::fs::remove_file(dir.join("args.txt")).unwrap();
+        let mut listed = String::from("#EXTM3U\n#EXT-X-MAP:URI=\"init.mp4\"\n");
+        std::fs::write(dir.join("init.mp4"), b"init").unwrap();
+        for i in 10..16u64 {
+            std::fs::write(dir.join(format!("seg_{i:05}.m4s")), b"seg").unwrap();
+            if i < 15 {
+                listed.push_str(&format!("#EXTINF:2.0,\nseg_{i:05}.m4s\n"));
+            }
+        }
+        std::fs::write(dir.join("index.m3u8"), listed).unwrap();
+
+        let Respawn::Ok(mut child) = mgr.respawn(&id, RespawnMode::Crash).await else {
+            panic!("crash respawn failed")
+        };
+        for i in 10..15 {
+            assert!(
+                dir.join(format!("seg_{i:05}.m4s")).exists(),
+                "finished fMP4 segment {i} must survive"
+            );
+        }
+        assert!(
+            !dir.join("seg_00015.m4s").exists(),
+            "the half-written segment is re-encoded"
+        );
+        assert!(
+            dir.join("init.mp4").exists(),
+            "the init segment the surviving segments need stays"
+        );
+        let args = wait_for_args(&dir.join("args.txt"), |a| {
+            a.iter().any(|s| s == "-start_number")
+        })
+        .await
+        .join("\n");
+        assert!(args.contains("-start_number\n10\n"), "{args}");
+        assert!(args.contains("append_list"), "{args}");
+        assert!(args.contains("-hls_segment_type\nfmp4\n"), "{args}");
+        assert!(args.contains("-c:v\nhevc_videotoolbox\n"), "{args}");
+        // The next segment (15) is 15 segments past this session's first
+        // (0, spawned at 0 s): the new child resumes at 30 s.
+        assert!(args.contains("-ss\n30\n"), "{args}");
+        assert_eq!(mgr.sessions.lock().await[&id].crash_junctions, vec![15]);
+        // The synthesized native manifest marks the seam before segment 15.
+        let m = mgr.vod_manifest(&id).await.unwrap();
+        assert!(
+            m.contains("seg_00014.m4s\n#EXT-X-DISCONTINUITY\n#EXTINF:2.000000,\nseg_00015.m4s\n"),
+            "{m}"
+        );
+        kill_child(&mut child, &id).await;
+        mgr.stop(&id).await;
+    }
+
+    #[tokio::test]
+    async fn masters_declare_codecs_for_hevc_and_stay_silent_for_h264() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mgr = manager_with_stub(&tmp, write_stub(tmp.path(), "run"));
+        let tracks = vec![
+            audio_track(Some("eng"), None),
+            audio_track(Some("spa"), None),
+        ];
+        let with_alt = |mut plan: TranscodePlan| {
+            if let TranscodePlan::Transcode { alt_audio, .. } = &mut plan {
+                alt_audio.push((1, AudioOp::EncodeAac { bitrate_kbps: 192 }));
+            }
+            plan
+        };
+
+        let hevc = mgr
+            .start(StartOpts {
+                plan: with_alt(hevc_plan(false)),
+                audio_tracks: tracks.clone(),
+                source_avg_kbps: Some(5_000),
+                ..hevc_opts_id("/lib/hevc.mkv", 7)
+            })
+            .await
+            .unwrap();
+        // Scaled to 1080p: level 4.1, plus the AAC every audio slot delivers.
+        let codecs = "CODECS=\"hvc1.1.6.L123.90,mp4a.40.2\"";
+        let trick = mgr.trickplay_master(&hevc).await.unwrap();
+        assert!(
+            trick.contains(&format!(
+                "#EXT-X-STREAM-INF:BANDWIDTH=5000000,{codecs}\nmedia.m3u8\n"
+            )),
+            "{trick}"
+        );
+        assert!(
+            trick.contains("#EXT-X-I-FRAME-STREAM-INF:BANDWIDTH=120000,URI=\"iframe.m3u8\"\n"),
+            "the I-frame rendition line is untouched: {trick}"
+        );
+        let web = mgr.web_master(&hevc).await.unwrap();
+        assert!(
+            web.ends_with(&format!(
+                "#EXT-X-STREAM-INF:BANDWIDTH=5000000,AUDIO=\"aud\",{codecs}\nindex.m3u8\n"
+            )),
+            "{web}"
+        );
+
+        let h264 = mgr
+            .start(StartOpts {
+                plan: with_alt(encode_opts_id("/lib/h264.mkv", 8).plan),
+                audio_tracks: tracks,
+                source_avg_kbps: Some(5_000),
+                duration_secs: Some(600),
+                ..encode_opts_id("/lib/h264.mkv", 8)
+            })
+            .await
+            .unwrap();
+        for master in [
+            mgr.trickplay_master(&h264).await.unwrap(),
+            mgr.web_master(&h264).await.unwrap(),
+        ] {
+            assert!(!master.contains("CODECS"), "H.264 master changed: {master}");
+        }
+        assert_eq!(
+            mgr.web_master(&h264).await.unwrap(),
+            crate::trickplay::audio_master(5_000_000, &{
+                let guard = mgr.sessions.lock().await;
+                guard[&h264].web_audio_renditions()
+            })
+        );
+        mgr.stop(&hevc).await;
+        mgr.stop(&h264).await;
     }
 }
 

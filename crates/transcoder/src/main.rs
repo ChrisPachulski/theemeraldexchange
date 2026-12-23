@@ -5,10 +5,30 @@ use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::util::SubscriberInitExt;
 use transcoder::args::HwEncoder;
 use transcoder::encoders;
+use transcoder::plan::ReencodePolicy;
 use transcoder::{AppState, build_router};
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    // `transcoder print-args`: print the ffmpeg argv for a grant-shaped JSON
+    // request on stdin and exit; the service is not started (see print_args.rs).
+    if std::env::args().nth(1).as_deref() == Some("print-args") {
+        return transcoder::print_args::run_stdio();
+    }
+
+    // The pre-encode tools are links to this binary in the image, so that it
+    // carries one program (scripts/ci-build-binaries.sh hands over just this).
+    let called = std::env::args().next().unwrap_or_default();
+    match called.rsplit('/').next() {
+        Some("preencode-plan") => {
+            std::process::exit(transcoder::preencode::plan_cli::main().into())
+        }
+        Some("preencode-replay") => {
+            std::process::exit(transcoder::preencode::replay_cli::main().into())
+        }
+        _ => {}
+    }
+
     // §15 telemetry: initialize Glitchtip BEFORE the tracing subscriber so the
     // sentry-tracing layer has a live client to forward to. The guard must live
     // for the whole of main (dropping it flushes + disables reporting), so we
@@ -97,6 +117,44 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
 
+    // Opt-in HEVC/AV1 re-encode (TRANSCODER_REENCODE_CODECS, default h264 =
+    // off). Each requested codec is smoke-tested on the RESOLVED family with
+    // the production encoder options; one that fails is dropped (logged once,
+    // inside the probe) and its sessions stay H.264. Nothing runs when the
+    // flag is unset.
+    let requested = ReencodePolicy::requested_from_env();
+    if !requested.is_empty() {
+        let policy = encoders::probe_reencode_codecs(&ffmpeg_bin, resolved, &requested).await;
+        tracing::info!(
+            ?requested,
+            usable = ?policy.codecs,
+            "re-encode codecs beyond H.264 (clients must also advertise fMP4 decode)"
+        );
+        state.sessions.set_reencode_policy(policy);
+    }
+
+    // Pre-encode store (TRANSCODER_PREENCODE_DIR; unset = feature fully off).
+    // Opened BEFORE the scratch boot-sweep so a store placed inside the scratch
+    // root is recognized and kept. A store that cannot be opened disables the
+    // feature for this boot; playback is unaffected.
+    let preencode = match transcoder::preencode::Config::from_env() {
+        Some(cfg) => match transcoder::preencode::Store::open(cfg.dir.clone(), cfg.max_bytes).await
+        {
+            Ok(store) => {
+                state
+                    .sessions
+                    .set_preencode(transcoder::preencode::Handle::new(store.clone()));
+                store.spawn_guard();
+                Some((store, cfg.worker))
+            }
+            Err(e) => {
+                tracing::error!(dir = %cfg.dir.display(), error = %e, "pre-encode store unavailable; feature disabled");
+                None
+            }
+        },
+        None => None,
+    };
+
     // Durable scratch (not RAM tmpfs anymore): clear any session dirs orphaned
     // by a prior crash/restart before serving, so disk stays bounded by ACTIVE
     // sessions and a finished VOD title's segments never linger across restarts.
@@ -115,6 +173,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         tracing::info!("keyframe warmer disabled via TRANSCODER_KEYFRAME_WARM=0");
         None
     };
+
+    // Overnight pre-encode worker: encodes queued titles into the store inside
+    // TRANSCODER_PREENCODE_WINDOW (no window = serve-only, the task exits).
+    let _preencode_worker = preencode.map(|(store, worker_cfg)| {
+        transcoder::preencode::Worker::new(state.sessions.clone(), store, worker_cfg).spawn()
+    });
 
     let host = std::env::var("TRANSCODER_HOST").unwrap_or_else(|_| "127.0.0.1".into());
     let port: u16 = std::env::var("TRANSCODER_PORT")

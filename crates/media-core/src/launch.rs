@@ -91,7 +91,8 @@ const FLAGS: &[&str] = &[
 
 /// Options followed by one value, without their `:stream` suffix. None of
 /// them makes ffmpeg read a file or run a script named by the value, except
-/// `vf`, whose only caller-influenced part is escaped by the transcoder.
+/// `vf`, whose only caller-influenced part is escaped by the transcoder, and
+/// the encoder `-params` lists, which are constants there.
 const VALUED: &[&str] = &[
     "ac",
     "af",
@@ -113,6 +114,8 @@ const VALUED: &[&str] = &[
     "filter_hw_device",
     "filter_threads",
     "force_key_frames",
+    "forced-idr",
+    "forced_idr",
     "format_whitelist",
     "fps_mode",
     "frames",
@@ -124,6 +127,7 @@ const VALUED: &[&str] = &[
     "hls_list_size",
     "hls_playlist_type",
     "hls_segment_filename",
+    "hls_segment_options",
     "hls_segment_type",
     "hls_time",
     "http_proxy",
@@ -157,6 +161,7 @@ const VALUED: &[&str] = &[
     "ss",
     "start_number",
     "strict",
+    "svtav1-params",
     "t",
     "tag",
     "threads",
@@ -164,6 +169,7 @@ const VALUED: &[&str] = &[
     "v",
     "vaapi_device",
     "vf",
+    "x265-params",
 ];
 
 fn check_input(

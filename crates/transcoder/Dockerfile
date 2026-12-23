@@ -161,6 +161,11 @@ RUN apt-get update \
 # From the persisted copy made in the builder (the `target/` cache mount that
 # produced it is ephemeral and not present in the builder layer).
 COPY --from=bin /usr/local/bin/transcoder-bin /usr/local/bin/transcoder
+# The same binary under two more names: the nightly pre-encode queue refresh,
+# run from the host's cron through `docker exec` (scripts/preencode-refresh.sh),
+# and the predictor's grader (scripts/grade-preencode.sh). Neither opens a socket.
+RUN ln -s transcoder /usr/local/bin/preencode-plan \
+ && ln -s transcoder /usr/local/bin/preencode-replay
 # Language identification (see the whisper stage): binary and model, read-only.
 COPY --from=whisper /usr/local/bin/whisper-cli /usr/local/bin/whisper-cli
 COPY --from=whisper /opt/whisper /opt/whisper

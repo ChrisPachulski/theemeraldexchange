@@ -14,6 +14,7 @@
 //! scope here.
 
 pub mod args;
+mod codec_string;
 pub mod concurrency;
 pub mod dovi;
 pub mod encoders;
@@ -22,6 +23,8 @@ pub mod fuzz_api;
 pub mod keyframes;
 pub mod langid;
 pub mod plan;
+pub mod preencode;
+pub mod print_args;
 pub mod routes;
 pub mod session;
 mod subcache;

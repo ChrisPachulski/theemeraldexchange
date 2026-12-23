@@ -12,6 +12,20 @@ publish = false
 name = "transcoder"
 path = "src/main.rs"
 
+# The nightly pre-encode refresh: reads a watch-history export on stdin, the
+# play log and the entries in TRANSCODER_PREENCODE_DIR, and replaces queue.json
+# there. Run from cron through `docker exec` (scripts/preencode-refresh.sh).
+[[bin]]
+name = "preencode-plan"
+path = "src/bin/preencode_plan.rs"
+
+# The offline replay grader for the pre-encode predictor. Shipped in the image
+# so the owner can grade on the NAS without compiling there
+# (scripts/grade-preencode.sh); it reads files and prints, nothing else.
+[[bin]]
+name = "preencode-replay"
+path = "src/bin/preencode_replay.rs"
+
 [lib]
 name = "transcoder"
 path = "src/lib.rs"
@@ -42,6 +56,9 @@ serde_json.workspace = true
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 thiserror = "2"
+# Stable content hash for the pre-encode store keys / argv fingerprint (a
+# `DefaultHasher` value may change between Rust releases; these live on disk).
+sha2.workspace = true
 # §15 telemetry: self-report crashes/errors to Glitchtip when a DSN is present.
 # rustls (not native-tls/OpenSSL) matches the repo's no-OpenSSL posture; the
 # tracing feature bridges existing tracing::error!/warn! into Glitchtip issues.
