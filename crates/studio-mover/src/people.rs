@@ -1036,11 +1036,11 @@ impl People {
                 }
             }
         }
-        // Padding widths that are a habit of the file, not an accident of
-        // one row: at least a fifth of the rows, and at least two.
+        // Padding widths that are a habit of the file, not an accident of a
+        // few rows: more than half of the rows, and at least three.
         let systematic = pad
             .into_iter()
-            .filter(|(_, n)| *n >= 2 && *n * 5 >= n_rows)
+            .filter(|(_, n)| *n >= 3 && *n * 2 > n_rows)
             .map(|(k, _)| k)
             .collect();
         Ok((ev, systematic))
@@ -1050,7 +1050,11 @@ impl People {
     /// tenth of their non-empty cells (and at least one is always allowed)
     /// fail validation. Read from rows of the header's width, with or
     /// without empty padding.
-    fn customers_reliability(bundle: &dyn Bundle, name: &str) -> io::Result<Vec<bool>> {
+    fn customers_reliability(
+        bundle: &dyn Bundle,
+        name: &str,
+        padding: &[usize],
+    ) -> io::Result<Vec<bool>> {
         let mut reliable = vec![true; NCOLS];
         let mut rd = CsvReader::new(bundle.open(name)?, &customers_header_score)?;
         let (Some(mut header), _, _) = find_header(&mut rd, &customers_header_ok)? else {
@@ -1068,7 +1072,10 @@ impl People {
         let mut bad = [0u64; NCOLS];
         while let Some(rec) = rd.next_record()? {
             let n = rec.fields.len();
-            if n < width || !rec.fields[width..].iter().all(|f| clean_cell(f).is_empty()) {
+            let padded = n > width
+                && padding.contains(&(n - width))
+                && rec.fields[width..].iter().all(|f| clean_cell(f).is_empty());
+            if n != width && !padded {
                 continue;
             }
             for c in TYPED {
@@ -1337,7 +1344,7 @@ impl People {
         )?;
         // Day/month evidence comes from exactly the cells the main pass will
         // read: the same header, the same row repairs.
-        let reliable = Self::customers_reliability(bundle, name)?;
+        let reliable = Self::customers_reliability(bundle, name, &padding)?;
         let ev = Self::customers_evidence(bundle, name, &padding, &reliable)?;
         let rd = CsvReader::new(bundle.open(name)?, &customers_header_score)?;
         let mut rows = Rows { rd, peeked: None };

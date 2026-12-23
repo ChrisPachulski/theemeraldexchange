@@ -200,8 +200,8 @@ part of reading a cell and are not reported.
       not mistaken for a file of slipped rows;
     - a row split over two lines by an unquoted line break is rejoined when
       the two halves fit the header exactly and validate;
-    - empty padding fields are removed when at least a fifth of the file's
-      rows carry the same padding; a padded row in which several typed
+    - empty padding fields are removed when more than half of the file's
+      rows (and at least three) carry the same padding; a padded row in which several typed
       columns then hold values that cannot be theirs is flagged
       `row_possibly_misaligned`;
     - a short row, a row with a stray quote, a last row not ended by a line
