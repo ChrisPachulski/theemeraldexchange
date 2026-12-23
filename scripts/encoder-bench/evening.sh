@@ -201,6 +201,7 @@ record() {  # name, exit code
   local status
   case "$2" in
     0) status=ok ;;
+    3) status=no-results-in-time ;;
     4) status=stopped-early ;;
     skip) status=skipped ;;
     none) status=not-configured ;;

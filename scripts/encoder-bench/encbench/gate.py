@@ -68,16 +68,21 @@ def fetch_plex_sessions(url, token, timeout=3.0):
         return int(json.loads(resp.read().decode())["MediaContainer"].get("size", 0))
 
 
-def process_running(name):
-    """True when a process whose command line contains `name` is visible."""
-    needle = name.encode()
-    for pid in os.listdir("/proc"):
+def process_running(name, proc="/proc"):
+    """True when a program called `name` is running.
+
+    The program itself, not its arguments: the bench's own `docker run ...
+    --yield-on-process NAME` is a visible process too, and matching it made
+    the bench yield to itself for a whole rehearsal.
+    """
+    for pid in os.listdir(proc):
         if not pid.isdigit() or int(pid) == os.getpid():
             continue
         try:
-            with open(f"/proc/{pid}/cmdline", "rb") as fh:
-                if needle in fh.read().replace(b"\0", b" "):
-                    return True
+            with open(f"{proc}/{pid}/cmdline", "rb") as fh:
+                program = fh.read().split(b"\0", 1)[0]
+            if os.path.basename(program) == name.encode():
+                return True
         except OSError:
             continue
     return False

@@ -1,5 +1,9 @@
 """The yield gate, with every probe mocked."""
 import datetime
+import os
+import shutil
+import subprocess
+import tempfile
 import unittest
 
 from encbench import gate
@@ -131,6 +135,29 @@ class GateTest(unittest.TestCase):
         )
         with self.assertRaises(ValueError):
             gate.parse_until("21:00", now)  # 22.5 h away: a typo or another timezone
+
+
+class ProcessTest(unittest.TestCase):
+    """Real processes: the name must be the program, not a word it was given."""
+
+    def test_a_command_line_that_mentions_the_name_is_not_it(self):
+        name = "Plex Transcoder Test"
+        with tempfile.TemporaryDirectory() as tmp:
+            proc = subprocess.Popen(["sh", "-c", "sleep 30; :", "--yield-on-process", name])
+            try:
+                self.assertFalse(gate.process_running(name))
+            finally:
+                proc.kill()
+                proc.wait()
+            program = os.path.join(tmp, name)
+            shutil.copy(shutil.which("sleep"), program)
+            proc = subprocess.Popen([program, "30"])
+            try:
+                self.assertTrue(gate.process_running(name))
+            finally:
+                proc.kill()
+                proc.wait()
+            self.assertFalse(gate.process_running(name))
 
 
 if __name__ == "__main__":
