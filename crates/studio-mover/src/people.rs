@@ -564,7 +564,9 @@ fn plausible(cols: &Columns, fields: &[String]) -> bool {
 /// Read `extra + 1` neighbouring fields starting at `i` as one field that
 /// held unquoted delimiters. `None` when that cannot be what happened:
 /// a quoted field has certain boundaries, and a split field is ordinary
-/// text, so none of its pieces is empty, a timestamp or an email address.
+/// text, so none of its pieces is empty, a timestamp, an email address or
+/// a word that belongs in a typed column (`true`, `enabled`, `monthly`,
+/// `web`).
 fn rejoin_at(rec: &Record, i: usize, extra: usize, delim: char) -> Option<Vec<String>> {
     let pieces = rec.fields.get(i..=i + extra)?;
     if rec.quoted.get(i..=i + extra)?.iter().any(|q| *q) {
@@ -572,7 +574,13 @@ fn rejoin_at(rec: &Record, i: usize, extra: usize, delim: char) -> Option<Vec<St
     }
     if pieces.iter().any(|p| {
         let c = clean_cell(p);
-        c.is_empty() || parse_ts(c).is_ok() || normalise_email(c).is_ok()
+        c.is_empty()
+            || parse_ts(c).is_ok()
+            || normalise_email(c).is_ok()
+            || parse_bool(c).is_some()
+            || parse_status(c).is_some()
+            || !matches!(parse_freq(c), Freq::Unknown | Freq::None)
+            || billing_platform(c).is_some()
     }) {
         return None;
     }
@@ -1130,13 +1138,14 @@ impl People {
                             rejoin_at(&rec, i, n - width, delim)
                                 .is_some_and(|f| plausible(&cols, &f))
                         });
-                    if !rejoinable {
+                    // One odd value in a padded row is an odd value. Several,
+                    // or one together with another possible reading, and the
+                    // row is not trusted.
+                    if !rejoinable || trim_faults == 1 {
                         rec.fields.truncate(n - k);
                         rec.quoted.truncate(n - k);
                         trailing += 1;
-                        if trim_faults >= 2 {
-                            // Padding is the only reading, yet several typed
-                            // columns are off: not to be trusted.
+                        if trim_faults >= 2 || rejoinable {
                             damaged = Some(Code::RowMisaligned);
                             rep.add(
                                 Entity::Row,

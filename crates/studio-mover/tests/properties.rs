@@ -171,6 +171,82 @@ proptest! {
     }
 }
 
+/// JSON shaped loosely like API pages, with every kind of wrong value.
+fn jsonish() -> impl Strategy<Value = serde_json::Value> {
+    use serde_json::{Value, json};
+    let leaf = prop_oneof![
+        Just(Value::Null),
+        any::<bool>().prop_map(Value::from),
+        any::<i64>().prop_map(Value::from),
+        any::<u64>().prop_map(Value::from),
+        any::<f64>().prop_map(|f| json!(f)),
+        Just(json!(18446744073709551615u64)),
+        "[a-z0-9:/?=&._$, -]{0,20}".prop_map(Value::from),
+        Just(json!("https://api.vhx.tv/videos?page=18446744073709551615")),
+        Just(json!("https://api.vhx.tv/collections/7/items?page=2")),
+        Just(json!("99999999999999999:99:99")),
+        Just(json!("2027-03-04T15:30:00Z")),
+        Just(json!("$9.99")),
+    ];
+    let key = prop_oneof![
+        Just("id".to_string()),
+        Just("_embedded".to_string()),
+        Just("_links".to_string()),
+        Just("videos".to_string()),
+        Just("products".to_string()),
+        Just("collections".to_string()),
+        Just("items".to_string()),
+        Just("self".to_string()),
+        Just("next".to_string()),
+        Just("last".to_string()),
+        Just("href".to_string()),
+        Just("total".to_string()),
+        Just("price".to_string()),
+        Just("monthly".to_string()),
+        Just("cents".to_string()),
+        Just("currency".to_string()),
+        Just("formatted".to_string()),
+        Just("duration".to_string()),
+        Just("seconds".to_string()),
+        Just("title".to_string()),
+        Just("name".to_string()),
+        Just("files".to_string()),
+        Just("source".to_string()),
+        Just("plans".to_string()),
+        Just("scheduled_at".to_string()),
+        Just("items_count".to_string()),
+        Just("type".to_string()),
+        Just("updated_at".to_string()),
+        "[a-z_]{1,6}",
+    ];
+    leaf.prop_recursive(5, 80, 8, move |inner| {
+        prop_oneof![
+            proptest::collection::vec(inner.clone(), 0..6).prop_map(Value::from),
+            proptest::collection::vec((key.clone(), inner), 0..8)
+                .prop_map(|kv| Value::Object(kv.into_iter().collect())),
+        ]
+    })
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig { cases: 1500, .. ProptestConfig::default() })]
+
+    #[test]
+    fn catalogue_never_panics_and_always_balances(a in jsonish(), b in jsonish(), c in jsonish()) {
+        let mut bundle = MemBundle::default();
+        for (name, v) in [("videos.json", &a), ("products_2.json", &b), ("collections.json", &c), ("collection_7_items.json", &a), ("other.json", &b)] {
+            bundle.0.insert(name.into(), serde_json::to_vec(v).expect("json"));
+        }
+        let (plan, rep) = run_move(&bundle, &Options { tenant: "p".into(), ..Default::default() }).expect("in-memory");
+        prop_assert!(rep.reconciliation.all_balanced);
+        // A video in the plan always has an id, and flagged ones are reported.
+        for v in &plan.videos {
+            prop_assert!(!v.source_id.is_empty());
+            prop_assert!(v.needs_human.is_empty() || rep.entries.iter().any(|e| e.source_ref.as_deref() == Some(v.source_id.as_str())));
+        }
+    }
+}
+
 proptest! {
     #![proptest_config(ProptestConfig { cases: 300, .. ProptestConfig::default() })]
 

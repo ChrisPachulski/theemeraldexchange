@@ -173,8 +173,8 @@ impl Paging {
                 }
             }
             for p in &self.next_from {
-                if !self.seen.contains_key(&(p + 1)) {
-                    gaps.insert(p + 1);
+                if !self.seen.contains_key(&p.saturating_add(1)) {
+                    gaps.insert(p.saturating_add(1));
                 }
             }
         }
@@ -492,7 +492,7 @@ impl Catalog {
                         if p.is_empty() || !p.bytes().all(|b| b.is_ascii_digit()) {
                             return None;
                         }
-                        total = total * 60 + p.parse::<i64>().ok()?;
+                        total = total.checked_mul(60)?.checked_add(p.parse::<i64>().ok()?)?;
                     }
                     Some(total)
                 })

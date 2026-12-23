@@ -180,7 +180,9 @@ part of reading a cell and are not reported.
     - a row split over two lines by an unquoted line break is rejoined when
       the two halves fit the header exactly and validate;
     - empty padding fields are removed when at least a fifth of the file's
-      rows carry the same padding;
+      rows carry the same padding; a padded row in which several typed
+      columns then hold values that cannot be theirs is flagged
+      `row_possibly_misaligned`;
     - a short row, a row with a stray quote, a last row not ended by a line
       break (unless it ends in a complete `true`/`false`), and a row whose
       two copies of a column disagree are damaged: the member is kept by
@@ -237,7 +239,8 @@ cargo run --release -p studio-mover --bin mover-check -- --big 1000000 /tmp/stud
   physical line; well-formed tables round-trip in every dialect; the mover on
   arbitrary and on mutated exports always balances; small generated bundles
   have nothing silently wrong); `tests/idempotency.rs`, stable ids, second
-  pass, and a test that the scorer catches deliberately wrong plans.
+  pass, and a test that the scorer catches deliberately wrong plans;
+  `tests/cli.rs`, the command line.
 - `mover-check --bundles N --seed S`: the main check. For each bundle it
   invents a customer with known truth, renders a clean export, applies a
   random stack of damage (the classes are listed in its output), runs the
