@@ -547,3 +547,94 @@ fn a_wall_clock_that_jumped_cannot_stretch_the_health_wait() {
     );
     assert_eq!(inst.live_text().as_bytes(), binary_bytes("1.0.0", true));
 }
+
+/// Freeze attack: an old, correctly signed manifest served for good.
+#[test]
+fn an_expired_manifest_is_not_believed() {
+    let (_t, rel, inst) = setup("1.0.0");
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let updater = || {
+        inst.updater(
+            &rel.manifest_path(),
+            rel.signer.public(),
+            "1.0.0",
+            FailPoints::none(),
+        )
+        .unwrap()
+    };
+    rel.expires_at.set(now - 5);
+    rel.publish("1.1.0", now - 100, true);
+    let e = updater().apply().unwrap_err();
+    assert!(matches!(e, Error::Expired(_)), "{e}");
+    assert_eq!(inst.live_text().as_bytes(), binary_bytes("1.0.0", true));
+
+    // Signed again, for longer: believed.
+    rel.expires_at.set(now + 1000);
+    rel.publish("1.1.0", now, true);
+    assert!(matches!(
+        updater().apply().unwrap(),
+        Outcome::Updated { .. }
+    ));
+    let confirmed = updater().status().unwrap().state.confirmed_at;
+    assert!(confirmed.is_some());
+
+    // One that does not say is not one of ours.
+    rel.expires_at.set(0);
+    rel.publish("1.2.0", now + 6000, true);
+    assert!(matches!(updater().apply(), Err(Error::BadManifest(_))));
+}
+
+#[test]
+fn an_update_waits_for_its_moment_and_is_asked_about_twice() {
+    use emerald_updater::Go;
+    use std::sync::Arc;
+    use std::sync::atomic::AtomicUsize;
+    let (_t, rel, inst) = setup("1.0.0");
+    rel.publish("1.1.0", 1000, true);
+    let asked = Arc::new(AtomicUsize::new(0));
+    // Quiet on the first question; by the second someone pressed play.
+    let gate = |busy_from: usize, busy_to: usize| {
+        let asked = asked.clone();
+        move |_since: u64| {
+            let n = asked.fetch_add(1, Ordering::SeqCst);
+            if (busy_from..busy_to).contains(&n) {
+                Go::Wait("someone is watching".into())
+            } else {
+                Go::Now
+            }
+        }
+    };
+    let mk = |from, to| {
+        inst.updater(
+            &rel.manifest_path(),
+            rel.signer.public(),
+            "1.0.0",
+            FailPoints::none(),
+        )
+        .unwrap()
+        .with_gate(Box::new(gate(from, to)))
+    };
+    let mut up = mk(1, 3);
+    let out = up.apply().unwrap();
+    assert!(
+        matches!(out, Outcome::Waiting { ref reason, .. } if reason == "someone is watching"),
+        "{out:?}"
+    );
+    assert_eq!(inst.live_text().as_bytes(), binary_bytes("1.0.0", true));
+    let st = up.status().unwrap().state;
+    let since = st.waiting.as_ref().unwrap().since;
+    assert!(st.pending.is_none());
+
+    // A newer release meanwhile does not restart the clock.
+    rel.publish("1.1.1", 2000, true);
+    assert!(matches!(up.apply().unwrap(), Outcome::Waiting { .. }));
+    let w = up.status().unwrap().state.waiting.unwrap();
+    assert_eq!((w.version.as_str(), w.since), ("1.1.1", since));
+
+    assert_eq!(up.ask_again().unwrap(), Some(Go::Now));
+    assert!(matches!(up.apply().unwrap(), Outcome::Updated { .. }));
+    assert_eq!(up.ask_again().unwrap(), None);
+}

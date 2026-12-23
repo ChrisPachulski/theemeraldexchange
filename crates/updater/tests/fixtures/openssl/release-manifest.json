@@ -3,6 +3,7 @@
   "product": "emerald",
   "version": "0.10.0",
   "released_at": 1797982680,
+  "expires_at": 1803166680,
   "git_sha": "2c15579dbfd1abdd098a033b97a11b320ac6c1f3",
   "artifacts": [
     {

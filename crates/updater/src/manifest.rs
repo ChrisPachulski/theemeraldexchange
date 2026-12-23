@@ -88,6 +88,13 @@ pub struct Manifest {
     /// Unix seconds. Together with `version` this is the anti-rollback
     /// ordering: both must be monotonic across accepted manifests.
     pub released_at: u64,
+    /// Unix seconds after which this manifest is no longer believed. Whoever
+    /// controls the download host can keep serving an old, correctly signed
+    /// manifest so that a household never hears of a fix; the expiry turns
+    /// that silence into something the admin is told about. The release key
+    /// signs the same release again before it runs out (docs/RELEASING.md).
+    #[serde(default)]
+    pub expires_at: u64,
     #[serde(default)]
     pub git_sha: Option<String>,
     #[serde(default)]
@@ -184,6 +191,11 @@ pub fn verify_and_parse(
         )));
     }
     m.semver()?;
+    if m.expires_at <= m.released_at {
+        return Err(Error::BadManifest(
+            "it does not say until when it is valid".into(),
+        ));
+    }
     for a in &m.artifacts {
         if a.sha256.len() != 64
             || !a
