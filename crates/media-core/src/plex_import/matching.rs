@@ -90,6 +90,8 @@ impl Miss {
 }
 
 pub type Found = Result<(i64, Evidence), Miss>;
+/// The same for a play, which can cover both halves of a double episode.
+pub type Targets = Result<(Kind, Vec<i64>, Evidence), Miss>;
 
 struct Title {
     ids: HashSet<Id>,
@@ -600,11 +602,7 @@ impl<'a> Matcher<'a> {
     /// A play whose title Plex no longer lists: its guid (old agents) or its
     /// line in the viewing history may still say what it was. The name to
     /// report it under comes with the answer; None is not a movie or episode.
-    pub fn gone(
-        &self,
-        guid: &str,
-        view: Option<&View>,
-    ) -> Option<(Label, Result<(Kind, Vec<i64>, Evidence), Miss>)> {
+    pub fn gone(&self, guid: &str, view: Option<&View>) -> Option<(Label, Targets)> {
         let parsed = parse_guid(guid);
         let kind = match (view, &parsed) {
             (Some(v), _) => v.kind,

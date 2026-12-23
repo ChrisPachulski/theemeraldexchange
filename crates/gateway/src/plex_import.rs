@@ -279,8 +279,8 @@ pub async fn run(
             "  {name}: {} -> {}{}",
             count(*titles, "title"),
             member.name,
-            if *id == PLEX_OWNER {
-                " (the owner of both servers, unless you say otherwise)"
+            if *id == PLEX_OWNER && !chosen.contains_key(id) {
+                " (the owner of each server; --plex-user changes it)"
             } else {
                 ""
             }
@@ -782,7 +782,9 @@ fn collection_text(c: &import::Matched, change: &import::CollectionChange) -> St
 fn misses_text(t: &mut String, misses: &import::Misses, limit: Option<usize>) {
     for (miss, labels) in misses {
         let _ = writeln!(t, "    {} {}:", labels.len(), miss.explain());
-        let mut titles: BTreeMap<(&str, Option<i64>), Vec<(i64, i64)>> = BTreeMap::new();
+        // Title and year, to season and episode numbers.
+        type Titles<'a> = BTreeMap<(&'a str, Option<i64>), Vec<(i64, i64)>>;
+        let mut titles = Titles::new();
         for l in labels {
             titles
                 .entry((&l.title, l.year))

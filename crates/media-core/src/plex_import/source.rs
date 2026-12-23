@@ -250,8 +250,8 @@ pub fn find_db(given: &Path) -> Result<PathBuf, String> {
 fn cannot_read(path: &Path, e: &std::io::Error) -> String {
     let hint = if e.kind() == std::io::ErrorKind::PermissionDenied {
         format!(
-            "\n  This program's user may not read it. Copy {DB_NAME} (and the files\n  beside it that \
-             end in -wal and -shm, if any) somewhere it can, and give that copy."
+            "\n  This program's user may not read it. Copy {DB_NAME}\n  (and the \
+             -wal file beside it, if there is one) somewhere it can, and give that copy."
         )
     } else {
         String::new()
@@ -417,9 +417,13 @@ impl Scratch {
         let mut builder = std::fs::DirBuilder::new();
         #[cfg(unix)]
         std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
-        builder
-            .create(&dir)
-            .map_err(|e| format!("cannot make the folder {}: {e}", dir.display()))?;
+        builder.create(&dir).map_err(|e| {
+            format!(
+                "cannot write in {}, where Emerald's library is kept: {e}. Run this as the user \
+                 the server runs as.",
+                parent.display()
+            )
+        })?;
         Ok(Scratch(dir))
     }
 }
@@ -904,7 +908,8 @@ async fn load_settings(
         views = s.int(T, "w", "view_count"),
         offset = s.int(T, "w", "view_offset"),
     );
-    let rows: Vec<(i64, Text, Option<i64>, Option<i64>, Text)> = sqlx::query_as(AssertSqlSafe(sql))
+    type SettingRow = (i64, Text, Option<i64>, Option<i64>, Text);
+    let rows: Vec<SettingRow> = sqlx::query_as(AssertSqlSafe(sql))
         .fetch_all(&mut *conn)
         .await?;
     let known: HashSet<&str> = lib.items.values().map(|i| i.guid.as_str()).collect();
