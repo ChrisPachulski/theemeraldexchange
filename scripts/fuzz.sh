@@ -91,7 +91,7 @@ run_one() {
     echo "FAILED $t"
     [ "$quiet" = 1 ] || grep -aE '^(FAIL|FUZZ FATAL)|input( saved)?|Test unit written|ERROR' "$log" | tail -8
   elif [ "$quiet" != 1 ]; then
-    tail -1 "$work/results.jsonl"
+    grep "\"target\":\"$t\"" "$work/results.jsonl" | tail -1
   fi
 }
 
