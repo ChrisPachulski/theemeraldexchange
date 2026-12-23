@@ -37,8 +37,8 @@ pub(crate) async fn probe_p8(ffmpeg_bin: &str, path: &str) -> Option<DoviP8> {
         "stream_side_data",
         "-print_format",
         "json",
-        path,
     ]);
+    cmd.args(media_core::local_input::LOCAL_INPUT).arg(path);
     cmd.stderr(std::process::Stdio::null());
     let out = crate::keyframes::output_within(&mut cmd, Duration::from_secs(10)).await?;
     parse_p8(&serde_json::from_slice(&out.stdout).ok()?)

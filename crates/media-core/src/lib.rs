@@ -20,6 +20,7 @@ pub mod episode_group;
 pub mod error;
 pub mod filename;
 pub mod lang_gate;
+pub mod local_input;
 pub mod models;
 pub mod playback_budget;
 pub mod podcasts;
