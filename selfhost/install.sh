@@ -313,6 +313,7 @@ DONE
     # The certificate name arrives with the network map; ask a few times.
     no_https=$((no_https + 1))
     if [ "$no_https" -ge 3 ]; then
+      [ -n "$name" ] || name="<the name that page shows for this server>"
       cat <<DONE
 
 → Signed in. One setting left to switch on. Open
@@ -322,7 +323,7 @@ DONE
   and press "Enable HTTPS" under "HTTPS Certificates" (with "MagicDNS" on, on
   the same page). Then, on a phone with the Tailscale app signed in, open:
 
-    https://${name:-<this server's name on that page>}
+    https://$name
 
   Nothing to run again here; the server picks the setting up by itself.
 DONE
