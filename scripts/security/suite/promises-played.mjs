@@ -528,6 +528,33 @@ export async function play(t) {
       world.free = 9e12
     }
   })
+  for (const [app_, p, item, search] of [['radarr', '/api/radarr/api/v3/movie', { title: 'm1', tmdbId: 1, year: 2000 }, 'searchForMovie'], ['sonarr', '/api/sonarr/api/v3/series', { title: 's1', tvdbId: 1, seasons: [{ seasonNumber: 1, monitored: true }] }, 'searchForMissingEpisodes']]) {
+    await story(`${app_} fetches nothing past the size cap for a member`, async (fail) => {
+      const m = await join()
+      let took = 6000
+      const grabs = async (size) => {
+        world.arr = (host, method, q) => {
+          const answer = (b) => ({ status: 200, headers: { 'content-type': 'application/json' }, body: JSON.stringify(b) })
+          if (host !== app_) return null
+          if (method === 'GET' && q.endsWith('/release')) return answer([{ guid: 'g1', indexerId: 1, title: 'm1 2000 1080p', size, seasonNumber: 1, fullSeason: true, mappedSeasonNumber: 1, episodeNumbers: [1], mappedEpisodeNumbers: [1], downloadAllowed: true, rejected: false, approved: true, rejections: [], protocol: 'usenet', seeders: 9, quality: { quality: { id: 1, name: 'HD', resolution: 1080 } }, qualityWeight: 1, languages: [{ id: 1, name: 'English' }] }])
+          if (method === 'POST' && /\/(movie|series)$/.test(q)) return { ...answer({ id: 9, title: 'm1', monitored: true, rootFolderPath: '/lib', seasons: [{ seasonNumber: 1, monitored: true, statistics: { totalEpisodeCount: 1, episodeCount: 1 } }] }), status: 201 }
+          if (method === 'GET' && /\/series\/9$/.test(q)) return answer({ id: 9, title: 's1', monitored: true, rootFolderPath: '/lib', seasons: [{ seasonNumber: 1, monitored: true, statistics: { totalEpisodeCount: 1, episodeCount: 1 } }] })
+          if (method === 'GET' && q.endsWith('/episode')) return answer([{ id: 1, seriesId: 9, seasonNumber: 1, episodeNumber: 1, monitored: true, hasFile: false, airDateUtc: '2020-01-01T00:00:00Z' }])
+          return null
+        }
+        const from = log.length
+        await as(m, 'POST', p, { ...item, rootFolderPath: '/lib', qualityProfileId: 1, addOptions: { [search]: true } })
+        const t0 = Date.now()
+        const some = () => log.slice(from).some((x) => x.host === app_ && x.method === 'POST' && x.path.endsWith('/release'))
+        while (!some() && Date.now() - t0 < took) await new Promise((r) => setTimeout(r, 50))
+        took = Date.now() - t0 + 700
+        world.arr = null
+        return some()
+      }
+      need(await grabs(1e9), 'a small release is not fetched here either')
+      if (await grabs(3e12)) fail(`POST ${p}`, 'fetches a release far past the size cap for a member', 'member')
+    })
+  }
   await story('Radarr and Sonarr take only the listed commands', async (fail) => {
     for (const [app_, good, bad] of [['radarr', { name: 'RefreshMovie', movieIds: [1] }, ['DeleteLogFiles', 'Backup', 'ApplicationUpdate', 'DownloadedMoviesScan']], ['sonarr', { name: 'RefreshSeries', seriesId: 1 }, ['DeleteLogFiles', 'Backup', 'ApplicationUpdate', 'DownloadedEpisodesScan']]]) {
       const p = `/api/${app_}/api/v3/command`
