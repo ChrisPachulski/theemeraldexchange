@@ -41,8 +41,8 @@ use crate::concurrency::Busy;
 use crate::langid::{LangId, LangIdRequest};
 use crate::plan::{
     ShortAudio, StreamEnds, TranscodePlan, apply_room, may_copy_dolby_vision,
-    needs_audio_start_probe, pad_short_audio, plan_sidecar_subtitle, plan_transcode,
-    plan_transcode_forced, reencode_late_packet_configured_audio, short_primary_audio,
+    needs_audio_start_probe, pad_short_audio, plan_sidecar_subtitle, plan_transcode_forced_with,
+    plan_transcode_with, reencode_late_packet_configured_audio, short_primary_audio,
 };
 use crate::session::{SIDECAR_SUBTITLE_NAME, SessionManager, StartError, StartOpts, segment_index};
 use crate::subs::prepare::{PrepareEnv, PrepareError, PrepareRequest, Tools as SubtitleTools};
@@ -270,14 +270,23 @@ fn chrono_now() -> i64 {
 async fn health(State(state): State<AppState>) -> impl IntoResponse {
     let (total, cpu) = state.sessions.limiter().active();
     let caps = state.sessions.limiter().caps();
-    Json(json!({
+    let mut body = json!({
         "ok": true,
         "service": "transcoder",
         "active": total,
         "active_cpu": cpu,
         "max_total": caps.max_total,
         "max_cpu": caps.max_cpu,
-    }))
+    });
+    // Only with the pre-encode store on: its size and the play counters that
+    // say whether it is earning its disk.
+    if let Some(handle) = state.sessions.preencode() {
+        body["preencode"] = json!({
+            "store": handle.store.stats(),
+            "plays": state.sessions.play_metrics().json(),
+        });
+    }
+    Json(body)
 }
 
 async fn version() -> impl IntoResponse {
@@ -291,8 +300,12 @@ async fn version() -> impl IntoResponse {
 /// deserializable form. `MediaFileRow` is `Serialize`-only in media-core (it is
 /// a DB row, never deserialized there), so the wire body carries this DTO and
 /// we rebuild a `MediaFileRow` from it. Field names match media-core's JSON.
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Default, Clone, Deserialize, serde::Serialize)]
 pub struct GrantFile {
+    /// media-core's `media_files.id`, when the caller sends it. Not used for
+    /// planning; carried into the pre-encode play log and queue.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<i64>,
     pub path: String,
     #[serde(default)]
     pub container: Option<String>,
@@ -758,34 +771,39 @@ pub(crate) async fn pad_confirmed_short_audio(
     }
 }
 
-/// `POST /api/transcode/grant` — plan + start. Direct-play files return a plan
-/// with no session (the caller streams directly from media-core); transcode
-/// files start a session and return its `index.m3u8` URL. A cap hit yields
-/// `503 transcoder_busy`.
-async fn grant(
-    State(state): State<AppState>,
-    claims: Option<Extension<InternalClaims>>,
-    Json(req): Json<GrantRequest>,
-) -> Response {
-    // Bind the session to the VERIFIED principal (not the body's free-text
-    // `sub`), so per-session ops can enforce owner-or-admin.
-    let owner = claims.as_ref().map(|Extension(c)| c.sub.clone());
-    let GrantRequest {
-        file,
-        caps,
-        media_kind,
-        media_id,
-        sub,
-        start_secs,
-        force_transcode,
-        room,
-    } = req;
+/// Everything the grant resolves about HOW to transcode one file for one
+/// client: the plan plus the per-file inputs of the ffmpeg argv.
+pub(crate) struct ResolvedPlan {
+    pub row: MediaFileRow,
+    pub plan: TranscodePlan,
+    pub source_codec: Option<String>,
+    pub source_profile: Option<String>,
+    pub source_odd_size: bool,
+    pub source_avg_kbps: Option<u32>,
+    pub client_max_kbps: Option<u32>,
+}
+
+/// Why [`resolve_plan`] produced no plan.
+pub(crate) enum PlanReject {
+    /// The file has no video stream; nothing can make such a grant playable.
+    NoVideoStream,
+}
+
+/// Resolve the transcode plan for `file` and `caps` — the planning half of
+/// [`grant`], shared with the pre-encode worker so a title encoded ahead of
+/// time is planned by the very code that plans it at Play. The caller has
+/// already confined `file.path` to the media roots. `room` is the grant's room
+/// profile: it needs a session even for a file that could direct-play.
+pub(crate) async fn resolve_plan(
+    sessions: &SessionManager,
+    file: GrantFile,
+    caps: &ClientCaps,
+    force_transcode: bool,
+    media_kind: &str,
+    media_id: i64,
+    room: Option<RoomWire>,
+) -> Result<ResolvedPlan, PlanReject> {
     let input_path = file.path.clone();
-    // Confinement runs BEFORE anything touches the path (the Dolby Vision
-    // pre-probe below used to reach ffprobe first). start() re-checks.
-    if !state.sessions.is_source_path_allowed(&input_path) {
-        return source_path_forbidden();
-    }
     let mut row = file.into_row();
 
     // A file with NO video stream (audio-only, or a probe that found none —
@@ -802,11 +820,7 @@ async fn grant(
         .unwrap_or("")
         .is_empty()
     {
-        return (
-            StatusCode::UNPROCESSABLE_ENTITY,
-            Json(json!({ "error": "no_video_stream" })),
-        )
-            .into_response();
+        return Err(PlanReject::NoVideoStream);
     }
 
     // Back-fill Dolby Vision that media-core's scan-time probe missed. That probe
@@ -829,9 +843,7 @@ async fn grant(
         .as_deref()
         .map(|h| h.trim().is_empty())
         .unwrap_or(true);
-    if is_hevc_src
-        && hdr_unlabeled
-        && probe_dolby_vision(state.sessions.ffmpeg_bin(), &input_path).await
+    if is_hevc_src && hdr_unlabeled && probe_dolby_vision(sessions.ffmpeg_bin(), &input_path).await
     {
         row.hdr_format = Some("Dolby Vision".to_string());
     }
@@ -855,17 +867,19 @@ async fn grant(
         .max_bitrate
         .filter(|bps| *bps > 0)
         .and_then(|bps| u32::try_from(bps / 1000).ok());
-    let room_requested = room.is_some();
-    let mut plan = if force_transcode || room_requested {
-        plan_transcode_forced(&row, &caps)
+    // The re-encode codec policy is H.264-only unless the operator opted in
+    // (TRANSCODER_REENCODE_CODECS) AND the boot probe proved the encoder.
+    let policy = sessions.reencode_policy();
+    let mut plan = if force_transcode || room.is_some() {
+        plan_transcode_forced_with(&row, caps, policy)
     } else {
-        plan_transcode(&row, &caps)
+        plan_transcode_with(&row, caps, policy)
     };
     // A profile 8 Dolby Vision title goes out untouched instead of as 1080p
     // SDR. Not when forced: that is the app's Retry after the copy failed.
     if !force_transcode
-        && may_copy_dolby_vision(&row, &caps)
-        && let Some(dv) = crate::dovi::probe_p8(state.sessions.ffmpeg_bin(), &input_path).await
+        && may_copy_dolby_vision(&row, caps)
+        && let Some(dv) = crate::dovi::probe_p8(sessions.ffmpeg_bin(), &input_path).await
     {
         plan.copy_dolby_vision(dv);
     }
@@ -873,9 +887,9 @@ async fn grant(
         match RoomMatrix::from_wire(&wire) {
             // Without a measured gain (logged there) the original plays.
             Ok(matrix) => {
-                if let Some(gain) = state.sessions.fir_probe().gain().await {
+                if let Some(gain) = sessions.fir_probe().gain().await {
                     let room = Arc::new(PlayableRoom::new(matrix, gain));
-                    apply_room(&mut plan, &row, &caps, &room);
+                    apply_room(&mut plan, &row, caps, &room);
                 }
             }
             Err(e) => {
@@ -889,7 +903,7 @@ async fn grant(
     // into fMP4 pay for the start-time probe (~50 ms); a failed probe keeps
     // the plan as it was.
     if needs_audio_start_probe(&plan, &row) {
-        let starts = probe_audio_start_secs(state.sessions.ffmpeg_bin(), &input_path).await;
+        let starts = probe_audio_start_secs(sessions.ffmpeg_bin(), &input_path).await;
         let changed = reencode_late_packet_configured_audio(&mut plan, &row, &starts);
         if !changed.is_empty() {
             tracing::info!(
@@ -907,14 +921,9 @@ async fn grant(
     // only when the header claims a short track; any doubt keeps the plan.
     if matches!(plan, TranscodePlan::Transcode { .. })
         && row.duration_secs.is_some()
-        && let Some(short) = pad_confirmed_short_audio(
-            state.sessions.ffmpeg_bin(),
-            &input_path,
-            &mut plan,
-            &row,
-            &caps,
-        )
-        .await
+        && let Some(short) =
+            pad_confirmed_short_audio(sessions.ffmpeg_bin(), &input_path, &mut plan, &row, caps)
+                .await
     {
         tracing::info!(
             media_kind = %media_kind,
@@ -924,6 +933,96 @@ async fn grant(
             "audio ends before the video; re-encoding it with trailing silence"
         );
     }
+
+    // A 4:2:0 encoder cannot take an odd width or height. Only a video
+    // re-encode pays for the size probe (~40 ms next to an encoder start); a
+    // copy never asks, and a failed probe reads as "even", which leaves the
+    // ffmpeg argv exactly as it always was.
+    let source_odd_size = plan.reencodes_video()
+        && crate::session::probe_odd_picture_size(sessions.ffmpeg_bin(), &input_path).await;
+
+    Ok(ResolvedPlan {
+        row,
+        plan,
+        source_codec,
+        source_profile,
+        source_odd_size,
+        source_avg_kbps,
+        client_max_kbps,
+    })
+}
+
+/// `POST /api/transcode/grant` — plan + start. Direct-play files return a plan
+/// with no session (the caller streams directly from media-core); transcode
+/// files start a session and return its `index.m3u8` URL. A cap hit yields
+/// `503 transcoder_busy`.
+async fn grant(
+    State(state): State<AppState>,
+    claims: Option<Extension<InternalClaims>>,
+    Json(req): Json<GrantRequest>,
+) -> Response {
+    let requested_at = std::time::Instant::now();
+    // Bind the session to the VERIFIED principal (not the body's free-text
+    // `sub`), so per-session ops can enforce owner-or-admin.
+    let owner = claims.as_ref().map(|Extension(c)| c.sub.clone());
+    let GrantRequest {
+        file,
+        caps,
+        media_kind,
+        media_id,
+        sub,
+        start_secs,
+        force_transcode,
+        room,
+    } = req;
+    let room_requested = room.is_some();
+    let input_path = file.path.clone();
+    // Confinement runs BEFORE anything touches the path (the Dolby Vision
+    // pre-probe below used to reach ffprobe first). start() re-checks.
+    if !state.sessions.is_source_path_allowed(&input_path) {
+        return source_path_forbidden();
+    }
+    // Only the pre-encode play log needs the request as sent; `None` (feature
+    // off) costs nothing. A play through a room profile is never served from
+    // the store, so it must not make the worker encode its title either.
+    let play = (state.sessions.preencode().is_some() && !room_requested).then(|| {
+        crate::preencode::telemetry::PlayRequest::new(
+            &file,
+            &caps,
+            force_transcode,
+            &media_kind,
+            media_id,
+            start_secs,
+        )
+    });
+    let ResolvedPlan {
+        row,
+        plan,
+        source_codec,
+        source_profile,
+        source_odd_size,
+        source_avg_kbps,
+        client_max_kbps,
+    } = match resolve_plan(
+        &state.sessions,
+        file,
+        &caps,
+        force_transcode,
+        &media_kind,
+        media_id,
+        room,
+    )
+    .await
+    {
+        Ok(resolved) => resolved,
+        Err(PlanReject::NoVideoStream) => {
+            return (
+                StatusCode::UNPROCESSABLE_ENTITY,
+                Json(json!({ "error": "no_video_stream" })),
+            )
+                .into_response();
+        }
+    };
 
     if let TranscodePlan::DirectPlay { reason } = &plan {
         // A direct-play file is streamed by media-core, not by a session
@@ -952,13 +1051,6 @@ async fn grant(
         }))
         .into_response();
     }
-
-    // A 4:2:0 encoder cannot take an odd width or height. Only a video
-    // re-encode pays for the size probe (~40 ms next to an encoder start); a
-    // copy never asks, and a failed probe reads as "even", which leaves the
-    // ffmpeg argv exactly as it always was.
-    let source_odd_size = plan.reencodes_video()
-        && crate::session::probe_odd_picture_size(state.sessions.ffmpeg_bin(), &input_path).await;
 
     // Sidecar subtitle: pick a TEXT track to pre-extract to subtitles.vtt (a
     // decoupled one-shot at session start; see plan_sidecar_subtitle). `None`
@@ -1004,6 +1096,16 @@ async fn grant(
                     state.subtitle_tools.ocr.as_ref(),
                 )
                 .await;
+            // Served from the pre-encode store (no ffmpeg, no slot)? Counted
+            // either way so the share of pre-encoded plays is measurable.
+            let preencoded = state.sessions.is_preencoded(&session_id).await;
+            state
+                .sessions
+                .play_metrics()
+                .note_started(&session_id, requested_at, preencoded);
+            if let (Some(play), Some(handle)) = (play, state.sessions.preencode()) {
+                handle.play_log.append(&play.into_record(preencoded)).await;
+            }
             // Advertise the sidecar so the player can attach a <track>. The file
             // is written best-effort by the detached extraction; the URL is the
             // same asset route the segments use.
@@ -1040,20 +1142,24 @@ async fn grant(
                 "subtitle": subtitle,
                 "subtitles": subtitles,
                 "subtitlesUrl": format!("/api/transcode/session/{session_id}/subtitles"),
+                "preencoded": preencoded,
             });
             if room_requested {
                 answer["roomCorrected"] = json!(plan.plays_corrected());
             }
             Json(answer).into_response()
         }
-        Err(StartError::Busy(Busy { cpu_cap })) => (
-            StatusCode::SERVICE_UNAVAILABLE,
-            Json(json!({
-                "error": "transcoder_busy",
-                "cpuCap": cpu_cap,
-            })),
-        )
-            .into_response(),
+        Err(StartError::Busy(Busy { cpu_cap })) => {
+            state.sessions.play_metrics().note_busy(cpu_cap);
+            (
+                StatusCode::SERVICE_UNAVAILABLE,
+                Json(json!({
+                    "error": "transcoder_busy",
+                    "cpuCap": cpu_cap,
+                })),
+            )
+                .into_response()
+        }
         // Source path outside the configured media root(s) — refuse without
         // echoing the attempted path back to the caller (§ audit 1-3).
         Err(StartError::Forbidden(_)) => source_path_forbidden(),
@@ -1169,6 +1275,12 @@ async fn session_manifest(
     if is_native_hls_client(&headers)
         && let Some(body) = state.sessions.vod_manifest(&id).await
     {
+        return m3u8_response(body);
+    }
+
+    // A pre-encoded session: its finished playlist, from the resume point for
+    // this (web) client. `None` for every other session.
+    if let Some(body) = state.sessions.preencoded_manifest(&id, false).await {
         return m3u8_response(body);
     }
 
@@ -1355,7 +1467,13 @@ async fn session_segment(
     // immutable segment path below.
     if segment.ends_with(".m3u8") && crate::session::is_audio_rendition_asset(&segment) {
         return match tokio::fs::read_to_string(&path).await {
-            Ok(body) => m3u8_response(body),
+            // (A no-op unless this is a resumed pre-encoded web play.)
+            Ok(body) => m3u8_response(
+                state
+                    .sessions
+                    .preencoded_rendition_view(&id, is_native_hls_client(&headers), body)
+                    .await,
+            ),
             Err(_) => (
                 StatusCode::NOT_FOUND,
                 Json(json!({ "error": "segment not available" })),
@@ -1421,6 +1539,9 @@ async fn session_segment(
             // From here the client holds these bytes (and may cache them for
             // good): a damage repair must not put other media under the name.
             state.sessions.note_segment_served(&id, &segment).await;
+            if segment_index(&segment).is_some() {
+                state.sessions.play_metrics().note_segment(&id);
+            }
             let stream = tokio_util::io::ReaderStream::new(file);
             (
                 StatusCode::OK,
@@ -1906,6 +2027,15 @@ mod tests {
 
     fn write_stub(dir: &std::path::Path) -> std::path::PathBuf {
         write_stub_with_sidecar_delay(dir, 0)
+    }
+
+    /// True once the MAIN stub has written its playlist and its segment's
+    /// bytes. Existence alone is not enough: the file exists (empty) between
+    /// the shell's open and its write, and the thumbnail pass — the same stub
+    /// — writes a `seg_00000.ts` of its own before the main playlist is there.
+    fn stub_wrote(seg: &std::path::Path) -> bool {
+        let non_empty = |p: &std::path::Path| std::fs::metadata(p).is_ok_and(|m| m.len() > 0);
+        non_empty(seg) && non_empty(&seg.with_file_name("index.m3u8"))
     }
 
     /// The route stub, with the sidecar subtitle extraction taking
@@ -2934,10 +3064,8 @@ mod tests {
             .asset_path(&session_id, "seg_00000.ts")
             .await
             .unwrap();
-        // A helper run of the stub writes a segment too: wait for the playlist as well.
-        let list = seg.with_file_name("index.m3u8");
         for _ in 0..1000 {
-            if seg.exists() && list.exists() {
+            if stub_wrote(&seg) {
                 break;
             }
             tokio::time::sleep(std::time::Duration::from_millis(10)).await;
@@ -2998,10 +3126,8 @@ mod tests {
             .asset_path(&session_id, "seg_00000.ts")
             .await
             .unwrap();
-        // A helper run of the stub writes a segment too: wait for the playlist as well.
-        let list = seg.with_file_name("index.m3u8");
         for _ in 0..1000 {
-            if seg.exists() && list.exists() {
+            if stub_wrote(&seg) {
                 break;
             }
             tokio::time::sleep(std::time::Duration::from_millis(10)).await;
@@ -3494,18 +3620,15 @@ mod tests {
             .asset_path(&sid, "seg_00000.ts")
             .await
             .unwrap();
-        // A helper run of the stub writes a segment too: wait for the playlist as well.
-        let list = seg.with_file_name("index.m3u8");
         // Generous bound: under a full-workspace `cargo test` the stub shell can
         // take >2s to start, which used to surface as a spurious authz 404.
         for _ in 0..1000 {
-            if seg.exists() && list.exists() {
+            if stub_wrote(&seg) {
                 break;
             }
             tokio::time::sleep(std::time::Duration::from_millis(10)).await;
         }
         assert!(seg.exists(), "stub never wrote seg_00000.ts");
-        assert!(list.exists(), "stub never wrote index.m3u8");
 
         let manifest_uri = format!("/api/transcode/session/{sid}/index.m3u8");
         let segment_uri = format!("/api/transcode/session/{sid}/seg_00000.ts");
@@ -4332,7 +4455,7 @@ mod tests {
     mod short_audio_real_media {
         use super::*;
         use crate::args::{HwEncoder, ffmpeg_args};
-        use crate::plan::AudioOp;
+        use crate::plan::{AudioOp, plan_transcode};
         use media_core::models::AudioTrack;
         use std::path::{Path as FsPath, PathBuf};
         use std::process::Command;
@@ -4595,6 +4718,168 @@ mod tests {
                 assert!(
                     counts.iter().all(|n| *n > 0),
                     "start {start}: audio packets per segment {counts:?}"
+                );
+            }
+        }
+    }
+
+    mod reencode_grants {
+        use super::*;
+
+        // ── Opt-in HEVC re-encode (TRANSCODER_REENCODE_CODECS) through the grant ──
+
+        /// 4K H.264 in mkv: over every test client's 1080p `max_height`, so the
+        /// video is RE-ENCODED whatever the client decodes.
+        fn four_k_grant(caps: Value, media_id: i64) -> String {
+            let mut file = h264_file();
+            file.video_codec = Some("h264".into());
+            file.video_height = Some(2160);
+            json!({
+                "file": file,
+                "caps": caps,
+                "media_kind": "movie",
+                "media_id": media_id,
+                "sub": "plex:42",
+                "start_secs": 0
+            })
+            .to_string()
+        }
+
+        async fn post_grant(app: axum::Router, body: String) -> Value {
+            let resp = app
+                .oneshot(
+                    HttpRequest::builder()
+                        .method("POST")
+                        .uri("/api/transcode/grant")
+                        .header("content-type", "application/json")
+                        .body(Body::from(body))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(resp.status(), StatusCode::OK);
+            let body = axum::body::to_bytes(resp.into_body(), 64 * 1024)
+                .await
+                .unwrap();
+            serde_json::from_slice(&body).unwrap()
+        }
+
+        async fn native_get(app: axum::Router, uri: String) -> String {
+            let resp = app
+                .oneshot(
+                    HttpRequest::builder()
+                        .uri(uri)
+                        .header("user-agent", "AppleCoreMedia/1.0.0 (Apple TV)")
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(resp.status(), StatusCode::OK);
+            let body = axum::body::to_bytes(resp.into_body(), 1024 * 1024)
+                .await
+                .unwrap();
+            String::from_utf8(body.to_vec()).unwrap()
+        }
+
+        fn hevc_fmp4_caps() -> Value {
+            json!({
+                "containers": ["mp4"],
+                "video_codecs": ["h264", "hevc"],
+                "max_height": 1080,
+                "hls_fmp4_hevc": true,
+                "native_hls": true
+            })
+        }
+
+        #[tokio::test]
+        async fn grant_reencodes_to_h264_mpegts_while_the_flag_is_off() {
+            // The default policy: even a client advertising fMP4 HEVC gets the
+            // H.264 MPEG-TS re-encode it always got.
+            let tmp = tempfile::tempdir().unwrap();
+            let state = state_with(
+                &tmp,
+                Caps {
+                    max_total: 4,
+                    max_cpu: 4,
+                },
+                PrincipalMode::Off,
+            );
+            assert!(state.sessions.reencode_policy().codecs.is_empty());
+            let v = post_grant(router(state), four_k_grant(hevc_fmp4_caps(), 11)).await;
+            assert_eq!(v["plan"]["segment_format"], "mpeg_ts", "{v}");
+            assert_eq!(
+                v["plan"]["video"]["EncodeH264"]["scale_to_height"], 1080,
+                "{v}"
+            );
+        }
+
+        #[tokio::test]
+        async fn grant_reencodes_to_hevc_fmp4_when_enabled_and_the_client_decodes_it() {
+            let tmp = tempfile::tempdir().unwrap();
+            let mut state = state_with(
+                &tmp,
+                Caps {
+                    max_total: 4,
+                    max_cpu: 4,
+                },
+                PrincipalMode::Off,
+            );
+            state
+                .sessions
+                .set_reencode_policy(crate::plan::ReencodePolicy {
+                    codecs: vec![crate::plan::VideoCodec::Hevc],
+                });
+            let app = router(state);
+
+            // A client WITHOUT the fMP4 HEVC bit: unchanged H.264.
+            let plain = post_grant(
+                app.clone(),
+                four_k_grant(
+                    json!({ "containers": ["mp4"], "video_codecs": ["h264"], "max_height": 1080 }),
+                    12,
+                ),
+            )
+            .await;
+            assert_eq!(plain["plan"]["segment_format"], "mpeg_ts", "{plain}");
+            assert!(plain["plan"]["video"]["EncodeH264"].is_object(), "{plain}");
+
+            // A client WITH it: HEVC in fMP4.
+            let v = post_grant(app.clone(), four_k_grant(hevc_fmp4_caps(), 13)).await;
+            assert_eq!(v["plan"]["segment_format"], "fmp4", "{v}");
+            assert_eq!(v["plan"]["video"]["Encode"]["codec"], "hevc", "{v}");
+            assert_eq!(v["plan"]["video"]["Encode"]["scale_to_height"], 1080, "{v}");
+
+            // The native client's playlists describe that stream: a master that
+            // names the codec, and a finite fMP4 VOD media playlist with the init
+            // segment map (the title is 100 s: 50 uniform 2 s segments).
+            let id = v["sessionId"].as_str().unwrap();
+            let base = format!("/api/transcode/session/{id}");
+            let media = native_get(app.clone(), format!("{base}/media.m3u8")).await;
+            assert!(
+                media.starts_with(
+                    "#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-TARGETDURATION:2\n#EXT-X-MEDIA-SEQUENCE:0\n\
+                 #EXT-X-PLAYLIST-TYPE:VOD\n#EXT-X-MAP:URI=\"init.mp4\"\n\
+                 #EXTINF:2.000000,\nseg_00000.m4s\n"
+                ),
+                "{media}"
+            );
+            assert_eq!(media.matches("#EXTINF:2.000000,").count(), 50, "{media}");
+            assert!(
+                media.ends_with("seg_00049.m4s\n#EXT-X-ENDLIST\n"),
+                "{media}"
+            );
+            let index = native_get(app, format!("{base}/index.m3u8")).await;
+            if index.contains("#EXT-X-STREAM-INF") {
+                // Trick-play master (TRANSCODER_TRICKPLAY, default on).
+                assert!(
+                    index.contains("CODECS=\"hvc1.1.6.L123.90,mp4a.40.2\"\nmedia.m3u8\n"),
+                    "{index}"
+                );
+            } else {
+                assert_eq!(
+                    index, media,
+                    "without trick-play the index IS the media list"
                 );
             }
         }

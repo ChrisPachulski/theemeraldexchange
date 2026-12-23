@@ -256,6 +256,95 @@ CPU. Verify after first boot:
 ssh root@theemeraldexchange.local 'docker logs exchange-transcoder 2>&1 | grep -i -m1 encoder'
 ```
 
+#### Pre-encoded titles (optional, off by default)
+
+The transcoder can keep finished HLS encodes of titles a member is likely to
+play next, and serve them at Play as plain files: no ffmpeg start-up, no
+transcode slot, every seek a file read. It is off unless
+`TRANSCODER_PREENCODE_DIR` is set; unset, nothing about playback changes.
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `TRANSCODER_PREENCODE_DIR` | unset (off) | Store directory inside the container. `/scratch/preencode` uses the existing scratch mount; the boot sweep leaves it alone. |
+| `TRANSCODER_PREENCODE_MAX_GB` | `50` | Disk budget. The store refuses or evicts (lowest queue priority first, then least recently served) to stay under it, and never evicts a title that is playing. An encode in progress counts. The larger of 10 GB and a tenth of the disk is always left free, whatever the budget. |
+| `TRANSCODER_PREENCODE_WINDOW` | unset (worker off) | `HH:MM-HH:MM` in the container's local time, e.g. `01:00-06:00`. The overnight worker only encodes inside it and kills its encode at the end. |
+| `TRANSCODER_PREENCODE_MAX_LOAD` | `2.0` | The worker does not start, and pauses or aborts, while the 1-minute load average (less its own encode) is above this. |
+| `TRANSCODER_PREENCODE_MAX_TITLES` | `6` | Encode attempts per night. |
+| `TRANSCODER_TZ` | `UTC` | IANA zone the window is read in (compose passes it as `TZ`). The worker logs its local time when it starts; check it once. |
+
+Disk rule of thumb at the current bitrate ladder (`crates/transcoder/src/args.rs`):
+a 1080p re-encode is about **4.6 GB per hour** of video (10 Mbps video plus
+audio), 720p about 1.9 GB/h, 480p about 1 GB/h, and never more than the source
+file; a copy-remux (most local titles) is the size of the source. The default
+50 GB is roughly ten hours of 1080p re-encodes.
+
+Rollout in two steps, so there is a baseline to compare against:
+
+1. Set only `TRANSCODER_PREENCODE_DIR=/scratch/preencode` and redeploy. Nothing
+   is encoded yet; `/health` gains a `preencode` object whose `plays` counters
+   give the share of plays served pre-encoded, the time from the grant to the
+   first segment for live and pre-encoded plays, and the `transcoder_busy`
+   count. The transcoder also starts appending one line per started session to
+   `plays.jsonl` in the store directory (file, client profile, time; no member
+   identifier), which the predictor reads.
+2. Set `TRANSCODER_PREENCODE_WINDOW` (and `TRANSCODER_TZ`). The worker then
+   encodes what the predictor lists in `queue.json` in the store directory,
+   one title at a time, at `nice 19` and idle I/O priority. It holds no
+   transcode slot and gets out of the way of any playback session: a software
+   encode is paused, a GPU encode is aborted and retried later. Direct play,
+   live TV and Plex have no session here: they are noticed only through the load
+   average, and the encode reads its source at no more than 50 MB/s for their
+   sake. **Plex using the Intel encoder without loading the CPU is not noticed**;
+   pick a window when nobody watches Plex.
+
+`queue.json` is rewritten every night at 00:40 by a cron line the deploy
+installs while `TRANSCODER_PREENCODE_DIR` is set (`scripts/preencode-refresh.sh`): the host exports the watch history
+read-only and pipes it to `preencode-plan` inside the transcoder container,
+which replaces the queue atomically. Set the window to open after 00:40. It
+queues only for client caps recorded in `plays.jsonl`, so the queue stays empty
+until step 1 has seen a play; `/var/log/exchange-preencode.log` says what each
+run queued and why. Details and the offline replay:
+`scripts/preencode-predictor.md`.
+
+To turn it off, unset `TRANSCODER_PREENCODE_DIR` and redeploy; the directory can
+then be deleted. Deleting `entries/` at any time is safe too: a missing title is
+just a normal live transcode.
+
+### HEVC / AV1 re-encode (off by default)
+
+`TRANSCODER_REENCODE_CODECS` lists the codecs a video **re-encode** may
+target, in preference order: `h264` (default, today's behavior), `hevc`,
+`hevc,av1`, `av1,hevc`. When a codec is enabled, a client that advertises it
+can decode that codec in fMP4 HLS (`hls_fmp4_hevc` / `hls_fmp4_av1`, probed by
+the web client; the Apple apps already send `hls_fmp4_hevc`) receives it in
+fMP4 segments at a fraction of the H.264 bitrate. Clients without the
+capability, stream copies, direct play and the Dolby Vision route are
+unchanged, and with the flag unset the ffmpeg argv is byte-identical to
+before.
+
+At boot each requested codec is smoke-tested on the resolved encoder with the
+real session options. A codec that fails is dropped with one warning and its
+sessions stay H.264. AV1 is only ever used on a hardware encoder and is
+expected to be dropped on the Alder Lake iGPU (it decodes AV1 but does not
+encode it). Check what survived:
+
+```bash
+ssh root@theemeraldexchange.local 'docker logs exchange-transcoder 2>&1 | grep -i "re-encode codec"'
+```
+
+Do not enable it in production until both of these are done:
+
+1. The hardware encoder is confirmed on the real chip. Only the CPU argv
+   (libx265) has been run for real; `hevc_vaapi` is snapshot-tested.
+2. Playback is verified on real clients: web Chrome and Safari, iOS and tvOS.
+   Check a fresh start, a resume, a seek, the audio menu and scrubbing
+   thumbnails.
+
+`TRANSCODER_HEVC_BITRATE_RATIO` (default `0.70`) and
+`TRANSCODER_AV1_BITRATE_RATIO` (default `0.60`) scale the H.264 bitrate
+ladder for those codecs. Both are unmeasured estimates, to be replaced by a
+quality sweep on the NAS.
+
 ### 8. Moving iptv.db to the iptv service (one time)
 
 Live TV, the guide and DVR now run in their own container (`exchange-iptv`,

@@ -62,21 +62,29 @@ impl Default for Timings {
 
 pub struct Proxy {
     client: emerald_fetch::InternalFetcher,
+    /// For a body its service reads only when its turn comes: see
+    /// [`Proxy::send_waiting`].
+    patient: emerald_fetch::InternalFetcher,
     pub timings: Timings,
 }
 
 impl Proxy {
     pub fn new(timings: Timings, config: &crate::config::Config) -> Proxy {
-        Proxy {
-            // The services never redirect; a redirect is never followed to
-            // wherever it points.
-            client: emerald_fetch::InternalFetcher::builder()
+        // The services never redirect; a redirect is never followed to
+        // wherever it points.
+        let builder = || {
+            emerald_fetch::InternalFetcher::builder()
                 .origins([
                     config.media_core_url.as_str(),
                     &config.transcoder_url,
                     &config.auth.iptv_service_url,
                 ])
                 .no_redirects()
+        };
+        Proxy {
+            client: builder().build().expect("static client config"),
+            patient: builder()
+                .unread_timeout(media_core::playback_budget::ROOM_TTFB)
                 .build()
                 .expect("static client config"),
             timings,
@@ -101,6 +109,27 @@ impl Proxy {
             .await
     }
 
+    /// [`Proxy::send`] for a body the service leaves unread until its turn
+    /// comes: the usual connection is dropped after 30 seconds of that.
+    pub async fn send_waiting(
+        &self,
+        st: &AppState,
+        cleared: &Cleared,
+        query: &str,
+        headers: HeaderMap,
+        body: impl Into<reqwest::Body>,
+        ttfb: Duration,
+    ) -> Result<reqwest::Response, Response> {
+        let service = cleared.service();
+        let url = format!("{}{}{query}", service.base(&st.config), cleared.path());
+        let req = self
+            .patient
+            .request(cleared.method().clone(), url)
+            .headers(headers)
+            .body(body);
+        await_headers(service.name(), req, ttfb).await
+    }
+
     async fn dial(
         &self,
         service: &'static str,
@@ -114,20 +143,28 @@ impl Proxy {
         if let Some(body) = body {
             req = req.body(body);
         }
-        match tokio::time::timeout(ttfb, req.send()).await {
-            Ok(Ok(res)) => Ok(res),
-            // without_url: the URL carries the client's ?t=/?u= stream token.
-            Ok(Err(e)) => Err(upstream_down(
-                service,
-                "upstream_unreachable",
-                &e.without_url(),
-            )),
-            Err(_) => Err(upstream_down(
-                service,
-                "upstream_timeout",
-                &"This operation was aborted",
-            )),
-        }
+        await_headers(service, req, ttfb).await
+    }
+}
+
+async fn await_headers(
+    service: &'static str,
+    req: emerald_fetch::RequestBuilder,
+    ttfb: Duration,
+) -> Result<reqwest::Response, Response> {
+    match tokio::time::timeout(ttfb, req.send()).await {
+        Ok(Ok(res)) => Ok(res),
+        // without_url: the URL carries the client's ?t=/?u= stream token.
+        Ok(Err(e)) => Err(upstream_down(
+            service,
+            "upstream_unreachable",
+            &e.without_url(),
+        )),
+        Err(_) => Err(upstream_down(
+            service,
+            "upstream_timeout",
+            &"This operation was aborted",
+        )),
     }
 }
 
