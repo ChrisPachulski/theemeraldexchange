@@ -481,18 +481,26 @@ pub(crate) struct Reaped<T = Vec<u8>> {
 /// Only this function reaps the child, so the kill can never reach a pid
 /// reused by another process.
 fn run_reaped(cmd: Command, limit: Duration) -> Result<Reaped, String> {
-    run_reaped_with(cmd, limit, None, Vec::new(), |buf: &mut Vec<u8>, chunk| {
-        buf.extend_from_slice(chunk)
-    })
+    run_reaped_with(
+        cmd,
+        limit,
+        None,
+        None,
+        Vec::new(),
+        |buf: &mut Vec<u8>, chunk| buf.extend_from_slice(chunk),
+    )
 }
 
 /// [`run_reaped`] with the child's stdout streamed through `feed` into `sink`
 /// as it arrives (so a long decode is never held whole), and the child's
-/// scheduling priority lowered by `nice` when given.
+/// scheduling priority lowered by `nice` when given, its disk priority with
+/// it. While `pause` is set the child is stopped; that time is not counted
+/// against `limit`.
 pub(crate) fn run_reaped_with<T, F>(
     mut cmd: Command,
     limit: Duration,
     nice: Option<libc::c_int>,
+    pause: Option<&AtomicBool>,
     sink: T,
     feed: F,
 ) -> Result<Reaped<T>, String>
@@ -509,11 +517,20 @@ where
         // SAFETY: pid is this process's own child, not yet reaped. A refusal
         // only leaves the child at the parent's priority.
         unsafe { libc::setpriority(libc::PRIO_PROCESS, pid as libc::id_t, nice) };
+        // The idle disk class (3 << 13) for that process (1): served only when
+        // nobody else reads.
+        #[cfg(target_os = "linux")]
+        // SAFETY: as above; the call takes three integers.
+        unsafe {
+            libc::syscall(libc::SYS_ioprio_set, 1, pid, 3 << 13)
+        };
     }
     let stdout = drain_into(child.stdout.take(), sink, feed);
     let stderr = drain(child.stderr.take());
     let started = std::time::Instant::now();
     let mut killed = false;
+    let mut stopped: Option<std::time::Instant> = None;
+    let mut idle = Duration::ZERO;
     let (raw, usage) = loop {
         let mut raw: libc::c_int = 0;
         // SAFETY: an all-zero rusage is a valid value of the plain C struct.
@@ -531,7 +548,21 @@ where
             }
             return Err(format!("ffmpeg wait failed: {e}"));
         }
-        if !killed && started.elapsed() > limit {
+        match (pause.is_some_and(|p| p.load(Ordering::Relaxed)), stopped) {
+            (true, None) => {
+                // SAFETY: as for the kill below.
+                unsafe { libc::kill(pid, libc::SIGSTOP) };
+                stopped = Some(std::time::Instant::now());
+            }
+            (false, Some(since)) => {
+                // SAFETY: as for the kill below.
+                unsafe { libc::kill(pid, libc::SIGCONT) };
+                idle += since.elapsed();
+                stopped = None;
+            }
+            _ => {}
+        }
+        if !killed && stopped.is_none() && started.elapsed().saturating_sub(idle) > limit {
             // SAFETY: wait4 just reported the child still unreaped, so pid
             // is still this child's.
             unsafe { libc::kill(pid, libc::SIGKILL) };
@@ -1037,6 +1068,35 @@ mod tests {
         let err = run_reaped(cmd, Duration::from_millis(100)).err().unwrap();
         assert!(err.contains("timed out"), "{err}");
         assert!(started.elapsed() < Duration::from_secs(5));
+    }
+
+    #[test]
+    fn a_paused_child_stands_still_and_the_pause_is_not_its_time() {
+        // 0.2 s of its own time under a 1 s limit, paused for the first 1.5 s.
+        let mut cmd = Command::new("sh");
+        cmd.args(["-c", "sleep 0.1; printf a; sleep 0.1; printf b"])
+            .stdout(std::process::Stdio::piped());
+        let pause = std::sync::Arc::new(AtomicBool::new(true));
+        let release = pause.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(1500));
+            release.store(false, Ordering::Relaxed);
+        });
+        let started = std::time::Instant::now();
+        let out = run_reaped_with(
+            cmd,
+            Duration::from_secs(1),
+            Some(10),
+            Some(&pause),
+            Vec::new(),
+            |buf: &mut Vec<u8>, chunk| buf.extend_from_slice(chunk),
+        )
+        .unwrap();
+        assert_eq!(
+            (out.status.code(), out.stdout.as_slice()),
+            (Some(0), &b"ab"[..])
+        );
+        assert!(started.elapsed() >= Duration::from_millis(1500));
     }
 
     use super::testaudio::{programme, reencode};

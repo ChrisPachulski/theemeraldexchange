@@ -460,7 +460,7 @@ async fn run(args: Args) -> Result<(), String> {
             }
             None => match probe_duration_ms(&args.ffprobe, &episode.path) {
                 Ok(duration_ms) => {
-                    fingerprint_file(&args.ffmpeg, &episode.path, duration_ms, args.recap)
+                    fingerprint_file(&args.ffmpeg, &episode.path, duration_ms, args.recap, None)
                         .await
                         .map(|(fp, one)| {
                             decoded += 1;

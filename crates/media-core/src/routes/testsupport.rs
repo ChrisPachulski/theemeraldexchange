@@ -11,7 +11,7 @@ use std::sync::Arc;
 /// Loopback port nothing listens on: tests never reach image.tmdb.org.
 pub(crate) const DEAD_ORIGIN: &str = "http://127.0.0.1:9";
 
-pub(super) async fn test_state() -> AppState {
+pub(crate) async fn test_state() -> AppState {
     // Off-mode: no principal secret/mode wired → principal_layer skips
     // auth, so handlers fall back to the `?sub=` query param. Subtitle
     // feature envs are cleared too so their 503 feature-disabled paths

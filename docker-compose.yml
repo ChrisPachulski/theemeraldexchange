@@ -370,14 +370,21 @@ services:
       # each episode and movie file once and flags a dub whose tag lies. On by
       # default; off parks it. Flags only, never moves a file.
       MEDIA_LANGUAGE_GATE: "${MEDIA_LANGUAGE_GATE:-on}"
-      # Skip-marker detection (src/marker_pass.rs): decodes each episode's
-      # audio once (one niced single-thread ffmpeg at a time, paced, yielding
-      # to scans) and writes intro / credits / recap markers it is sure of with
-      # source 'detected'; never over a manual or imported marker. Off parks
-      # it. MEDIA_MARKER_RECAP=off skips the recap search and with it the
-      # whole-file decode (only the opening and closing minutes are read).
+      # Skip-marker detection (src/marker_pass.rs, src/night.rs): finds the
+      # intro and credits of episodes Plex left unmarked, from the opening and
+      # closing minutes of their season's files, and writes them with source
+      # 'detected'; never over a manual or imported marker. It works only in
+      # these hours (UTC), up to so many minutes of work and GB read a night,
+      # and stands still while anything is played, transcoded or recorded.
+      # MEDIA_MARKER_RECAP=on also finds recaps, and reads EVERY episode in
+      # full once to do it. MEDIA_MARKER_DETECT=off parks it all.
       MEDIA_MARKER_DETECT: "${MEDIA_MARKER_DETECT:-on}"
-      MEDIA_MARKER_RECAP: "${MEDIA_MARKER_RECAP:-on}"
+      MEDIA_MARKER_RECAP: "${MEDIA_MARKER_RECAP:-off}"
+      MEDIA_MARKER_HOURS_UTC: "${MEDIA_MARKER_HOURS_UTC:-9-15}"
+      MEDIA_MARKER_NIGHT_MINUTES: "${MEDIA_MARKER_NIGHT_MINUTES:-120}"
+      MEDIA_MARKER_NIGHT_GB: "${MEDIA_MARKER_NIGHT_GB:-200}"
+      # Asked whether live TV or a recording is running before such work.
+      MEDIA_IPTV_URL: "${IPTV_SERVICE_URL:-http://iptv:8004}"
       MEDIA_MARKER_MIN_CONFIDENCE: "${MEDIA_MARKER_MIN_CONFIDENCE:-0.6}"
       RUST_LOG: "${MEDIA_CORE_LOG:-media_core=info}"
 

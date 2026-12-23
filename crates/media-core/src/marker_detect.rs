@@ -90,7 +90,7 @@ const MIN_SUPPORTERS: usize = 2;
 pub const MAX_PARTNERS: usize = 24;
 /// A season with fewer other episodes than this borrows the nearest episodes
 /// of neighbouring seasons up to this many partners.
-const SMALL_SEASON_PARTNERS: usize = 6;
+pub(crate) const SMALL_SEASON_PARTNERS: usize = 6;
 /// A silence this close to an edge takes the edge.
 const SNAP_MS: u64 = 1_000;
 /// Credits: a shared stretch that ends within this of the file's end runs to

@@ -245,6 +245,7 @@ route_table! {
         InternalRevokeTokens = Post "/internal/members/{sub}/revoke-playlist-tokens",
         InternalEraseMember = Delete "/internal/members/{sub}",
         InternalAvailability = Post "/internal/availability",
+        InternalActivity = Get "/internal/activity",
         ListSessions = Get "/api/iptv/sessions",
         ReleaseSession = Delete "/api/iptv/sessions/{id}",
         LiveGrant = Post "/api/iptv/stream/live/{id}/grant",

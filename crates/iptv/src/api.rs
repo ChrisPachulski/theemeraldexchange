@@ -135,6 +135,7 @@ fn handler(id: IptvRoute, m: MethodFilter) -> MethodRouter<AppState> {
         IptvRoute::InternalRevokeTokens => on(m, internal_revoke_tokens),
         IptvRoute::InternalEraseMember => on(m, internal_erase_member),
         IptvRoute::InternalAvailability => on(m, internal_availability),
+        IptvRoute::InternalActivity => on(m, internal_activity),
         IptvRoute::ListSessions => on(m, streams::list_sessions),
         IptvRoute::ReleaseSession => on(m, streams::release_session),
         IptvRoute::LiveGrant => on(m, streams::live_grant),
@@ -959,6 +960,18 @@ async fn internal_erase_member(
     }
     tx.commit().await.map_err(db)?;
     Ok(json_ok(&json!({ "ok": true })))
+}
+
+/// How many streams and recordings this service is carrying, for media-core's
+/// background work to give way to. A count only, so any principal may ask.
+async fn internal_activity(State(s): State<AppState>) -> ApiResult {
+    let recording = s.dvr.as_ref().map_or(0, |d| {
+        use crate::dvr::Recorder;
+        d.running().len()
+    });
+    let active =
+        s.streams.tracker.list().len().max(recording) + s.streams.live.remux.live_upstream_count();
+    Ok(json_ok(&json!({ "active": active })))
 }
 
 /// tagIptvAvailability: which of these TMDB ids a live catalog title links to.

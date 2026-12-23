@@ -203,6 +203,8 @@ impl Guarded for IptvRoute {
             Healthz => SERVER_ONLY,
             // The gateway's own calls, made as an admin principal.
             InternalRevokeTokens | InternalEraseMember | InternalAvailability => SERVER_ONLY,
+            // media-core asks before background work.
+            InternalActivity => SERVER_ONLY,
 
             // Browsing the live section and the member's state in it.
             Categories | ListLive | ListVod | VodDetail | ListSeries | SeriesDetail => LIVE,

@@ -26,6 +26,7 @@ use std::time::Duration;
 use media_core::db::Db;
 use media_core::marker_detect::Settings;
 use media_core::marker_pass::{Pacing, run_pass};
+use media_core::night::Gate;
 
 const THEME_SECS: f64 = 25.0;
 const END_THEME_SECS: f64 = 30.0;
@@ -259,6 +260,7 @@ async fn a_synthesized_season_gets_every_marker_within_two_seconds() {
         &AtomicBool::new(false),
         pacing,
         Settings::default(),
+        &Gate::open(),
     )
     .await;
     eprintln!(

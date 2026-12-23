@@ -1228,6 +1228,37 @@ async fn delete_cancels_scheduled_and_404s_unknown() {
 }
 
 #[tokio::test]
+async fn activity_counts_a_running_recording_and_needs_a_principal() {
+    let a = app().await;
+    let ask = || {
+        a.call(
+            Method::GET,
+            "/internal/activity",
+            Some(("service:x", "service")),
+            &[],
+            "",
+        )
+    };
+    let anon = a
+        .call(Method::GET, "/internal/activity", None, &[], "")
+        .await;
+    assert_eq!(anon.status, StatusCode::UNAUTHORIZED);
+    assert_eq!(ask().await.json(), json!({ "active": 0 }));
+    let rec = a.state.dvr.clone().unwrap();
+    let row = sched(
+        &a.pool,
+        42,
+        "2000-01-01T00:00:00.000Z",
+        "2099-01-01T00:00:00.000Z",
+    )
+    .await;
+    tick(&a.pool, &rec, Utc::now()).await.unwrap();
+    assert_eq!(ask().await.json(), json!({ "active": 1 }));
+    rec.stop(&row.id).await;
+    assert_eq!(ask().await.json(), json!({ "active": 0 }));
+}
+
+#[tokio::test]
 async fn delete_of_an_in_flight_recording_stops_ffmpeg_and_removes_the_partial() {
     let a = app().await;
     let rec = a.state.dvr.clone().unwrap();

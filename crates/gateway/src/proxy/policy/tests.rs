@@ -236,6 +236,7 @@ const IPTV: &[(&str, &str, For)] = &[
     ),
     ("DELETE", "/internal/members/{sub}", For::Servers),
     ("POST", "/internal/availability", For::Servers),
+    ("GET", "/internal/activity", For::Servers),
     ("GET", "/api/iptv/categories", For::LiveBrowse),
     ("GET", "/api/iptv/live", For::LiveBrowse),
     ("GET", "/api/iptv/vod", For::LiveBrowse),

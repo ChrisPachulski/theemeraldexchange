@@ -17,19 +17,21 @@
 //! judgement no longer supports it. What it concluded for each file, found
 //! or not and why, is in `marker_detections`.
 //!
-//! Order: a show at a time, those with an episode Plex and people have left
-//! unmarked first, each judged as soon as its own files are decoded. With the
-//! recap pass off, a show that lacks nothing is not decoded.
+//! What it reads: by default only the opening (min(35 %, 12 min)) and the
+//! closing (min(30 %, 10 min)) of files, by input seeking, and only in seasons
+//! where an episode has no intro or credits from Plex or a person. With
+//! `MEDIA_MARKER_RECAP=on` it reads every episode of the library in full,
+//! once, because a recap is found by looking the opening up in the whole of
+//! the episodes before it. Shows that lack something go first, and each show
+//! is judged as soon as its own files are decoded.
 //!
-//! Cost per file, once. With the recap pass on (the default) the audio of
-//! the whole file is decoded in one read, because a recap is found by looking
-//! the opening up in the whole of the episodes before it. With
-//! `MEDIA_MARKER_RECAP=off` only the opening (min(35 %, 12 min)) and the
-//! closing (min(30 %, 10 min)) are decoded, by input seeking: about half to
-//! two thirds of the read and of the decode time. Stored per file: two bytes
-//! per 46 ms of both regions plus two bytes per 186 ms of the whole file with
-//! the recap pass on, so about 85 KB for a 45-minute episode (57 KB with it
-//! off) and 50 KB for a 22-minute one.
+//! When: `night` says so. It works in the quiet hours, up to a nightly
+//! allowance of minutes and bytes, stands still (ffmpeg stopped) while the box
+//! is in use, and carries on the next night.
+//!
+//! Stored per file: two bytes per 46 ms of both regions, plus two bytes per
+//! 186 ms of the whole file with the recap pass on: about 57 KB for a
+//! 45-minute episode (85 KB with it on).
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::Path;
@@ -44,9 +46,10 @@ use crate::db::Db;
 use crate::dup_gate::{self, PEAK_RSS_LOG_KB, SAMPLE_RATE};
 use crate::marker_detect::{
     Detector, EpisodeFp, FINGERPRINT_RULE, FullCollector, Outcome, Region, RegionCollector,
-    Settings, Slot, Verdicts, choose_partners, previous_episodes, region_plan, words_from_blob,
-    words_to_blob,
+    SMALL_SEASON_PARTNERS, Settings, Slot, Verdicts, choose_partners, previous_episodes,
+    region_plan, words_from_blob, words_to_blob,
 };
+use crate::night::Gate;
 
 /// Wait after boot before the first pass: after the boot scan and after the
 /// duplicate gate has started.
@@ -57,6 +60,8 @@ pub const PACE: Duration = Duration::from_millis(500);
 pub const SCAN_POLL: Duration = Duration::from_secs(5);
 /// Wait between two passes.
 pub const IDLE: Duration = Duration::from_secs(15 * 60);
+/// How long Plex has to mark a new file before this pass counts it as missed.
+const PLEX_GRACE_HOURS: i64 = 48;
 /// Niceness of the ffmpeg child.
 const NICE: libc::c_int = 10;
 /// Wall-clock caps for one ffmpeg decode: the whole file, and one region.
@@ -79,30 +84,24 @@ impl Default for Pacing {
     }
 }
 
-fn env_off(name: &str) -> bool {
-    matches!(
-        std::env::var(name)
-            .unwrap_or_default()
-            .trim()
-            .to_ascii_lowercase()
-            .as_str(),
-        "off" | "0" | "false" | "no"
-    )
+fn env_is(name: &str, words: [&str; 4]) -> bool {
+    let value = std::env::var(name).unwrap_or_default();
+    words.contains(&value.trim().to_ascii_lowercase().as_str())
 }
 
 /// `MEDIA_MARKER_DETECT=off` (or 0/false/no) disables the background pass; it
 /// is on by default.
 pub fn enabled_from_env() -> bool {
-    !env_off("MEDIA_MARKER_DETECT")
+    !env_is("MEDIA_MARKER_DETECT", ["off", "0", "false", "no"])
 }
 
-/// `MEDIA_MARKER_RECAP=off` turns the recap search (and with it the
-/// whole-file decode) off; `MEDIA_MARKER_MIN_CONFIDENCE` (0 to 1) replaces
+/// `MEDIA_MARKER_RECAP=on` adds the recap search, and with it one full read
+/// of every episode in the library; `MEDIA_MARKER_MIN_CONFIDENCE` (0 to 1) replaces
 /// the confidence a marker needs to be written.
 pub fn settings_from_env() -> Settings {
     let default = Settings::default();
     Settings {
-        recap: !env_off("MEDIA_MARKER_RECAP"),
+        recap: env_is("MEDIA_MARKER_RECAP", ["on", "1", "true", "yes"]),
         min_confidence: std::env::var("MEDIA_MARKER_MIN_CONFIDENCE")
             .ok()
             .and_then(|v| v.trim().parse::<f32>().ok())
@@ -143,6 +142,7 @@ async fn decode<T, F>(
     cmd: Command,
     limit: Duration,
     path: &Path,
+    pause: Option<&Arc<AtomicBool>>,
     sink: T,
     feed: F,
     cost: &mut DecodeCost,
@@ -151,8 +151,9 @@ where
     T: Send + 'static,
     F: FnMut(&mut T, &[u8]) + Send + 'static,
 {
+    let pause = pause.cloned();
     let out = tokio::task::spawn_blocking(move || {
-        dup_gate::run_reaped_with(cmd, limit, Some(NICE), sink, feed)
+        dup_gate::run_reaped_with(cmd, limit, Some(NICE), pause.as_deref(), sink, feed)
     })
     .await
     .map_err(|e| format!("ffmpeg task failed: {e}"))??;
@@ -179,12 +180,14 @@ where
 /// Fingerprint one file the library says is `duration_ms` long. With
 /// `with_body` the whole audio is decoded in one read (and the thinned
 /// whole-file fingerprint kept); without, only the two regions, by seeking.
-/// `Err` when the file is too short or a decode failed.
+/// ffmpeg stands still while `pause` is set. `Err` when the file is too short
+/// or a decode failed.
 pub async fn fingerprint_file(
     ffmpeg_bin: &str,
     path: &Path,
     duration_ms: u64,
     with_body: bool,
+    pause: Option<&Arc<AtomicBool>>,
 ) -> Result<(EpisodeFp, DecodeCost), String> {
     let (head_ms, tail_ms) =
         region_plan(duration_ms).ok_or_else(|| "too short or no duration".to_string())?;
@@ -202,6 +205,7 @@ pub async fn fingerprint_file(
             cmd,
             FULL_TIMEOUT,
             path,
+            pause,
             collector,
             |c: &mut FullCollector, chunk| c.feed(chunk),
             &mut cost,
@@ -220,6 +224,7 @@ pub async fn fingerprint_file(
             cmd,
             REGION_TIMEOUT,
             path,
+            pause,
             RegionCollector::first(head_ms),
             feed,
             &mut cost,
@@ -236,6 +241,7 @@ pub async fn fingerprint_file(
             cmd,
             REGION_TIMEOUT,
             path,
+            pause,
             RegionCollector::default(),
             feed,
             &mut cost,
@@ -285,29 +291,55 @@ impl PassReport {
 type Candidate = (i64, i64, String, i64, String, Option<i64>);
 
 /// Episode files with no current fingerprint (or, with the recap pass on,
-/// one that lacks the whole-file part), grouped by show. Shows with an episode
-/// that has no intro or credits from a person or Plex come first: they are
-/// where a marker is missing today. With the recap pass off the other shows
-/// have nothing to gain and are not decoded at all.
+/// one that lacks the whole-file part), grouped by show, the shows with a
+/// season that lacks something first. A season lacks something when one of its
+/// episodes has no intro or no credits from a person or Plex; a file indexed
+/// in the last [`PLEX_GRACE_HOURS`] does not count yet, because Plex may still
+/// mark it.
+///
+/// With the recap pass off nothing else has anything to gain, so only those
+/// seasons are decoded, and the rest of the show too when one is so small that
+/// it borrows partners from its neighbours.
 async fn candidates(db: &Db, recap: bool) -> Result<Vec<Candidate>, sqlx::Error> {
+    let settled = chrono::Utc::now() - chrono::Duration::hours(PLEX_GRACE_HOURS);
     sqlx::query_as::<_, Candidate>(
-        "WITH lacking AS (SELECT DISTINCT l.show_id FROM episodes l WHERE 2 > ( \
-           SELECT COUNT(*) FROM media_markers m WHERE m.media_kind = 'episode' \
-             AND m.media_id = l.id AND m.marker_type IN ('intro', 'credits') \
-             AND m.source <> 'detected')) \
+        "WITH lacking AS (SELECT DISTINCT l.show_id, l.season FROM episodes l \
+           JOIN media_files lf ON lf.id = l.file_id \
+           WHERE lf.scanned_at < ?3 AND 2 > ( \
+             SELECT COUNT(*) FROM media_markers m WHERE m.media_kind = 'episode' \
+               AND m.media_id = l.id AND m.marker_type IN ('intro', 'credits') \
+               AND m.source <> 'detected')), \
+         small AS (SELECT k.show_id FROM lacking k JOIN episodes s \
+           ON s.show_id = k.show_id AND s.season = k.season WHERE k.season > 0 \
+           GROUP BY k.show_id, k.season HAVING COUNT(DISTINCT s.file_id) < ?4) \
          SELECT DISTINCT e.show_id, mf.id, mf.path, mf.size_bytes, mf.mtime, mf.duration_secs \
          FROM episodes e JOIN media_files mf ON mf.id = e.file_id \
          LEFT JOIN marker_fingerprints fp ON fp.file_id = mf.id \
          WHERE (fp.file_id IS NULL OR fp.rule <> ?1 \
             OR fp.size_bytes <> mf.size_bytes OR fp.mtime <> mf.mtime \
             OR (?2 AND fp.error IS NULL AND fp.body_fp IS NULL)) \
-           AND (?2 OR e.show_id IN (SELECT show_id FROM lacking)) \
+           AND (?2 OR (e.show_id, e.season) IN (SELECT show_id, season FROM lacking) \
+             OR (e.season > 0 AND e.show_id IN (SELECT show_id FROM small))) \
          ORDER BY e.show_id NOT IN (SELECT show_id FROM lacking), e.show_id, mf.id",
     )
     .bind(FINGERPRINT_RULE)
     .bind(recap)
+    .bind(settled.to_rfc3339())
+    .bind(SMALL_SEASON_PARTNERS as i64)
     .fetch_all(&db.pool)
     .await
+}
+
+/// About how much of a file one fingerprint reads: all of it with the recap
+/// pass on, else the share its two regions are of the running time.
+fn bytes_read(size_bytes: i64, duration_ms: u64, recap: bool) -> u64 {
+    let size = size_bytes.max(0) as u64;
+    match region_plan(duration_ms) {
+        Some((head, tail)) if !recap => {
+            (size as f64 * (head + tail) as f64 / duration_ms.max(1) as f64) as u64
+        }
+        _ => size,
+    }
 }
 
 fn silence_blob(region: &Region) -> Vec<u8> {
@@ -600,6 +632,7 @@ async fn judge_show(
     scanning: &AtomicBool,
     pacing: Pacing,
     settings: Settings,
+    gate: &Gate,
     report: &mut PassReport,
 ) -> Result<(), sqlx::Error> {
     let slots = show_slots(db, show_id).await?;
@@ -616,6 +649,11 @@ async fn judge_show(
         if done.len() > 1 && !pacing.pace.is_zero() {
             tokio::time::sleep(pacing.pace).await;
         }
+        // What is left stays unjudged and is taken up next time.
+        if !gate.go_on(pacing.scan_poll).await {
+            return Ok(());
+        }
+        let judging = std::time::Instant::now();
         let Some(fp) = loaded.get(db, target.key).await? else {
             continue;
         };
@@ -659,6 +697,7 @@ async fn judge_show(
         .map_err(|e| sqlx::Error::Protocol(format!("judging task failed: {e}")))?;
         detector = returned;
         write_verdicts(db, key, &verdicts, report).await?;
+        gate.spend(judging.elapsed().as_millis() as u64, 0);
         report.judged += 1;
     }
     Ok(())
@@ -684,12 +723,17 @@ async fn judge_touched(
     scanning: &AtomicBool,
     pacing: Pacing,
     settings: Settings,
+    gate: &Gate,
     report: &mut PassReport,
 ) {
     let Some(seasons) = touched.remove(&show_id) else {
         return;
     };
-    if let Err(e) = judge_show(db, show_id, &seasons, scanning, pacing, settings, report).await {
+    if let Err(e) = judge_show(
+        db, show_id, &seasons, scanning, pacing, settings, gate, report,
+    )
+    .await
+    {
         tracing::warn!(show_id, error = %e, "marker detection: judging failed");
     }
 }
@@ -697,14 +741,16 @@ async fn judge_touched(
 /// One pass, a show at a time: fingerprint its episode files that lack a
 /// current fingerprint, serially, then judge its seasons that gained one, so
 /// a show has its markers as soon as its own files are read and not when the
-/// whole library is. Never errors: failures are counted and logged. Never touches a file, and never a marker a person
-/// set.
+/// whole library is. Stops early, to carry on
+/// next time, when `gate` has no room left tonight. Never errors: failures are
+/// counted and logged. Never touches a file, and never a marker a person set.
 pub async fn run_pass(
     db: &Db,
     ffmpeg_bin: &str,
     scanning: &AtomicBool,
     pacing: Pacing,
     settings: Settings,
+    gate: &Gate,
 ) -> PassReport {
     let mut report = PassReport::default();
     // What an older recipe concluded says nothing under this one.
@@ -751,6 +797,7 @@ pub async fn run_pass(
             scanning,
             pacing,
             settings,
+            gate,
             &mut report,
         )
         .await;
@@ -768,6 +815,7 @@ pub async fn run_pass(
                 scanning,
                 pacing,
                 settings,
+                gate,
                 &mut report,
             )
             .await;
@@ -805,10 +853,33 @@ pub async fn run_pass(
                 continue;
             }
         }
+        if !gate.go_on(pacing.scan_poll).await {
+            let (work_ms, bytes) = gate.spent();
+            tracing::info!(
+                done = report.processed(),
+                total = report.candidates,
+                minutes = work_ms / 60_000,
+                gb = bytes / 1_000_000_000,
+                "marker detection stops for tonight"
+            );
+            return report;
+        }
         let duration_ms = duration_secs.unwrap_or(0).max(0) as u64 * 1000;
-        let result = fingerprint_file(ffmpeg_bin, Path::new(path), duration_ms, settings.recap)
-            .await
-            .map(|(fp, _)| fp);
+        let result = fingerprint_file(
+            ffmpeg_bin,
+            Path::new(path),
+            duration_ms,
+            settings.recap,
+            Some(&gate.paused),
+        )
+        .await
+        .map(|(fp, cost)| {
+            gate.spend(
+                cost.wall_ms,
+                bytes_read(*size_bytes, duration_ms, settings.recap),
+            );
+            fp
+        });
         if let Err(e) = &result {
             tracing::debug!(file_id, path = %path, error = %e, "marker detection: fingerprint failed");
         }
@@ -833,6 +904,7 @@ pub async fn run_pass(
             scanning,
             pacing,
             settings,
+            gate,
             &mut report,
         )
         .await;
@@ -917,7 +989,7 @@ mod tests {
         let file_id = sqlx::query(
             "INSERT INTO media_files (path, size_bytes, mtime, duration_secs, \
              audio_tracks_json, subtitle_tracks_json, scanned_at) \
-             VALUES (?, ?, 'm1', ?, '[]', '[]', 't')",
+             VALUES (?, ?, 'm1', ?, '[]', '[]', '2026-01-01T00:00:00Z')",
         )
         .bind(path.to_str().unwrap())
         .bind(size)
@@ -1033,7 +1105,15 @@ mod tests {
         let found = candidates(&db, off.recap).await.unwrap();
         assert!(!found.is_empty() && found.iter().all(|c| c.0 == lacking));
 
-        let report = run_pass(&db, &ffmpeg, &scanning, NO_WAIT, Settings::default()).await;
+        let report = run_pass(
+            &db,
+            &ffmpeg,
+            &scanning,
+            NO_WAIT,
+            Settings::default(),
+            &Gate::open(),
+        )
+        .await;
         assert_eq!((report.fingerprinted, report.judged), (8, 8), "{report:?}");
         let stamp = |sql: &'static str, show: i64| {
             let pool = db.pool.clone();
@@ -1061,6 +1141,69 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn without_recaps_only_seasons_plex_left_short_are_read() {
+        let db = Db::connect_memory().await.unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let pcm = vec![0i16; 1000];
+        let mut wanted = HashSet::new();
+        let show = seed_show(&db, "Long").await;
+        for season in 1..=2 {
+            for number in 1..=8 {
+                let (episode, file) =
+                    seed_episode(&db, dir.path(), show, season, number, &pcm).await;
+                seed_marker(&db, episode, "credits", 100, 150, "imported").await;
+                // Plex missed one intro, in season 2.
+                if (season, number) != (2, 3) {
+                    seed_marker(&db, episode, "intro", 1, 50, "imported").await;
+                }
+                if season == 2 {
+                    wanted.insert(file);
+                }
+            }
+        }
+        // Indexed just now: Plex may not have got to it yet.
+        let fresh = seed_show(&db, "Fresh").await;
+        let (_, file) = seed_episode(&db, dir.path(), fresh, 1, 1, &pcm).await;
+        sqlx::query("UPDATE media_files SET scanned_at = ? WHERE id = ?")
+            .bind(chrono::Utc::now().to_rfc3339())
+            .bind(file)
+            .execute(&db.pool)
+            .await
+            .unwrap();
+        let read = |rows: Vec<Candidate>| rows.iter().map(|r| r.1).collect::<HashSet<i64>>();
+        assert_eq!(read(candidates(&db, false).await.unwrap()), wanted);
+        assert_eq!(read(candidates(&db, true).await.unwrap()).len(), 17);
+        // The opening 35 % and closing 30 % of a 20-minute file.
+        assert_eq!(bytes_read(1000, 1_200_000, false), 650);
+        assert_eq!(bytes_read(1000, 1_200_000, true), 1000);
+    }
+
+    #[tokio::test]
+    async fn a_night_out_of_room_stops_and_the_next_one_finishes() {
+        let db = Db::connect_memory().await.unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let ffmpeg = stub_ffmpeg(dir.path());
+        let scanning = AtomicBool::new(false);
+        let show = seed_show(&db, "Show").await;
+        seed_season(&db, dir.path(), show).await;
+        let settings = Settings {
+            recap: false,
+            ..Settings::default()
+        };
+        // Always open, and one byte: the first file spends it.
+        let tonight = Gate::tonight(crate::night::Limits {
+            hours: (0, 24),
+            work: Duration::from_secs(3600),
+            bytes: 1,
+        });
+        let first = run_pass(&db, &ffmpeg, &scanning, NO_WAIT, settings, &tonight).await;
+        assert_eq!((first.fingerprinted, first.judged), (1, 0), "{first:?}");
+        let next = run_pass(&db, &ffmpeg, &scanning, NO_WAIT, settings, &Gate::open()).await;
+        assert_eq!((next.fingerprinted, next.judged), (3, 4), "{next:?}");
+        assert_eq!((next.intro, next.credits), (4, 4), "{next:?}");
+    }
+
+    #[tokio::test]
     async fn a_season_gets_markers_and_a_persons_markers_are_never_touched() {
         let db = Db::connect_memory().await.unwrap();
         let dir = tempfile::tempdir().unwrap();
@@ -1075,7 +1218,7 @@ mod tests {
         seed_marker(&db, ids[2].0, "intro", 90, 95, "detected").await;
 
         let settings = Settings::default();
-        let report = run_pass(&db, &ffmpeg, &scanning, NO_WAIT, settings).await;
+        let report = run_pass(&db, &ffmpeg, &scanning, NO_WAIT, settings, &Gate::open()).await;
         assert_eq!(
             (report.candidates, report.fingerprinted, report.judged),
             (4, 4, 4),
@@ -1145,7 +1288,7 @@ mod tests {
         }
 
         // Incremental: nothing new, nothing done.
-        let again = run_pass(&db, &ffmpeg, &scanning, NO_WAIT, settings).await;
+        let again = run_pass(&db, &ffmpeg, &scanning, NO_WAIT, settings, &Gate::open()).await;
         assert_eq!(again, PassReport::default());
 
         // A fifth episode arrives: only it is decoded, the season is judged
@@ -1153,7 +1296,7 @@ mod tests {
         let (theme, end_theme) = (programme(1, 20.0), programme(2, 25.0));
         let pcm = episode_pcm(20, 24.6, &theme, &end_theme);
         let (new_episode, _) = seed_episode(&db, dir.path(), show, 1, 5, &pcm).await;
-        let third = run_pass(&db, &ffmpeg, &scanning, NO_WAIT, settings).await;
+        let third = run_pass(&db, &ffmpeg, &scanning, NO_WAIT, settings, &Gate::open()).await;
         assert_eq!(
             (third.candidates, third.fingerprinted, third.judged),
             (1, 1, 5)
@@ -1190,6 +1333,7 @@ mod tests {
             &AtomicBool::new(false),
             NO_WAIT,
             Settings::default(),
+            &Gate::open(),
         )
         .await;
         assert_eq!(
@@ -1235,10 +1379,10 @@ mod tests {
             .fetch_one(&db.pool)
             .await
             .unwrap();
-        let (seeked, _) = fingerprint_file(&ffmpeg, Path::new(&path), 200_000, false)
+        let (seeked, _) = fingerprint_file(&ffmpeg, Path::new(&path), 200_000, false, None)
             .await
             .unwrap();
-        let (whole, cost) = fingerprint_file(&ffmpeg, Path::new(&path), 200_000, true)
+        let (whole, cost) = fingerprint_file(&ffmpeg, Path::new(&path), 200_000, true, None)
             .await
             .unwrap();
         assert_eq!(
@@ -1258,7 +1402,7 @@ mod tests {
             recap: false,
             ..Settings::default()
         };
-        let first = run_pass(&db, &ffmpeg, &scanning, NO_WAIT, off).await;
+        let first = run_pass(&db, &ffmpeg, &scanning, NO_WAIT, off, &Gate::open()).await;
         assert_eq!((first.fingerprinted, first.judged), (1, 1));
         assert_eq!(load(&db, file_id).await.unwrap().unwrap(), seeked);
         assert_eq!(
@@ -1266,10 +1410,18 @@ mod tests {
             ("quiet".into(), Some("recap_off".into()))
         );
         assert_eq!(
-            run_pass(&db, &ffmpeg, &scanning, NO_WAIT, off).await,
+            run_pass(&db, &ffmpeg, &scanning, NO_WAIT, off, &Gate::open()).await,
             PassReport::default()
         );
-        let on = run_pass(&db, &ffmpeg, &scanning, NO_WAIT, Settings::default()).await;
+        let on = run_pass(
+            &db,
+            &ffmpeg,
+            &scanning,
+            NO_WAIT,
+            Settings::default(),
+            &Gate::open(),
+        )
+        .await;
         assert_eq!((on.candidates, on.fingerprinted), (1, 1));
         assert_eq!(load(&db, file_id).await.unwrap().unwrap(), whole);
     }
@@ -1292,6 +1444,7 @@ mod tests {
             &AtomicBool::new(false),
             NO_WAIT,
             Settings::default(),
+            &Gate::open(),
         )
         .await;
         assert_eq!(
@@ -1309,18 +1462,18 @@ mod tests {
     fn settings_read_the_environment() {
         // Only this test touches these variables.
         unsafe {
-            std::env::set_var("MEDIA_MARKER_RECAP", "off");
+            std::env::set_var("MEDIA_MARKER_RECAP", "on");
             std::env::set_var("MEDIA_MARKER_MIN_CONFIDENCE", "0.8");
         }
         let settings = settings_from_env();
-        assert!(!settings.recap);
+        assert!(settings.recap);
         assert_eq!(settings.min_confidence, 0.8);
         unsafe {
             std::env::set_var("MEDIA_MARKER_MIN_CONFIDENCE", "7");
             std::env::remove_var("MEDIA_MARKER_RECAP");
         }
         let settings = settings_from_env();
-        assert!(settings.recap);
+        assert!(!settings.recap, "reading the whole library is opt-in");
         assert_eq!(settings.min_confidence, Settings::default().min_confidence);
         unsafe { std::env::remove_var("MEDIA_MARKER_MIN_CONFIDENCE") };
     }
