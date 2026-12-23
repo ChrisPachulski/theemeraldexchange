@@ -16,7 +16,8 @@
 //! Snapshot-tested per plan and per kind.
 
 use crate::plan::{
-    AudioOp, DOWNMIX_AAC_BITRATE_KBPS, SegmentFormat, SubtitleOp, TranscodePlan, VideoOp,
+    AudioOp, DOWNMIX_AAC_BITRATE_KBPS, Reencode, SegmentFormat, SubtitleOp, TranscodePlan,
+    VideoCodec, VideoOp,
 };
 
 /// Hardware encoder family, selected from `TRANSCODER_HW_ENCODER`, with
@@ -79,6 +80,39 @@ impl HwEncoder {
         }
     }
 
+    /// The ffmpeg `-c:v` encoder name for `codec` on this family.
+    ///
+    /// H.264 is [`h264_encoder`](Self::h264_encoder). HEVC has an encoder in
+    /// every family. AV1 has none on VideoToolbox, so that pair resolves to the
+    /// CPU `libsvtav1`; it is unreachable for live sessions, where AV1 is only
+    /// ever selected after [`crate::encoders::probe_reencode_codecs`] proved a
+    /// HARDWARE AV1 encoder (the CPU and VideoToolbox families are never
+    /// probed for AV1), and exists for the offline pre-encoder.
+    pub fn encoder_for(self, codec: VideoCodec) -> &'static str {
+        match (codec, self) {
+            (VideoCodec::H264, _) => self.h264_encoder(),
+            (VideoCodec::Hevc, HwEncoder::VideoToolbox) => "hevc_videotoolbox",
+            (VideoCodec::Hevc, HwEncoder::Nvenc) => "hevc_nvenc",
+            (VideoCodec::Hevc, HwEncoder::Vaapi) => "hevc_vaapi",
+            (VideoCodec::Hevc, HwEncoder::Qsv) => "hevc_qsv",
+            (VideoCodec::Hevc, HwEncoder::Cpu) => "libx265",
+            (VideoCodec::Av1, HwEncoder::Nvenc) => "av1_nvenc",
+            (VideoCodec::Av1, HwEncoder::Vaapi) => "av1_vaapi",
+            (VideoCodec::Av1, HwEncoder::Qsv) => "av1_qsv",
+            (VideoCodec::Av1, HwEncoder::VideoToolbox | HwEncoder::Cpu) => "libsvtav1",
+        }
+    }
+
+    /// True when `codec` on this family is a HARDWARE encoder. The live
+    /// session path only ever re-encodes AV1 on hardware (CPU AV1 is far too
+    /// slow for an on-demand session).
+    pub fn has_hw_encoder_for(self, codec: VideoCodec) -> bool {
+        !matches!(
+            (codec, self),
+            (_, HwEncoder::Cpu) | (VideoCodec::Av1, HwEncoder::VideoToolbox)
+        )
+    }
+
     /// True when this family runs on the CPU (counts against the stricter CPU
     /// concurrency cap, §4.4/§4.5 phase 6).
     pub fn is_cpu(self) -> bool {
@@ -125,7 +159,114 @@ fn h264_rate_control(
     source_avg_kbps: Option<u32>,
     client_max_kbps: Option<u32>,
 ) -> (u32, u32, u32) {
-    let br = h264_bitrate_kbps(height, source_avg_kbps);
+    rate_envelope(h264_bitrate_kbps(height, source_avg_kbps), client_max_kbps)
+}
+
+/// UNMEASURED placeholder: an HEVC re-encode targets this percentage of the
+/// bitrate the H.264 ladder would have used for the same output. 70% is the
+/// usual rule of thumb for HEVC vs H.264 at equal quality; nothing has been
+/// measured on the deployed encoder (hevc_vaapi on the Alder Lake iGPU), so a
+/// later VMAF sweep replaces it. Override: `TRANSCODER_HEVC_BITRATE_RATIO`.
+pub const HEVC_BITRATE_RATIO_PCT_DEFAULT: u32 = 70;
+
+/// UNMEASURED placeholder, as [`HEVC_BITRATE_RATIO_PCT_DEFAULT`] but for AV1
+/// (60% of the H.264 ladder). Override: `TRANSCODER_AV1_BITRATE_RATIO`.
+pub const AV1_BITRATE_RATIO_PCT_DEFAULT: u32 = 60;
+
+/// Env var overriding [`HEVC_BITRATE_RATIO_PCT_DEFAULT`], as a fraction
+/// (`0.70`) of the H.264 ladder.
+pub const HEVC_BITRATE_RATIO_ENV: &str = "TRANSCODER_HEVC_BITRATE_RATIO";
+/// Env var overriding [`AV1_BITRATE_RATIO_PCT_DEFAULT`], as a fraction
+/// (`0.60`) of the H.264 ladder.
+pub const AV1_BITRATE_RATIO_ENV: &str = "TRANSCODER_AV1_BITRATE_RATIO";
+
+/// Per-codec bitrate ratios against the H.264 ladder, in percent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CodecRateRatios {
+    pub hevc_pct: u32,
+    pub av1_pct: u32,
+}
+
+impl Default for CodecRateRatios {
+    fn default() -> Self {
+        CodecRateRatios {
+            hevc_pct: HEVC_BITRATE_RATIO_PCT_DEFAULT,
+            av1_pct: AV1_BITRATE_RATIO_PCT_DEFAULT,
+        }
+    }
+}
+
+impl CodecRateRatios {
+    /// Parse one override: a fraction of the H.264 ladder (`0.70`). Anything
+    /// unparsable, or outside 0.20..=1.50 (a typo such as `70` would otherwise
+    /// multiply every bitrate by 70), keeps `default_pct`.
+    pub fn parse_pct(value: Option<&str>, default_pct: u32) -> u32 {
+        value
+            .and_then(|v| v.trim().parse::<f64>().ok())
+            .filter(|r| r.is_finite() && (0.20..=1.50).contains(r))
+            .map_or(default_pct, |r| (r * 100.0).round() as u32)
+    }
+
+    /// The ratios from the two override env vars (defaults where unset).
+    pub fn from_env() -> Self {
+        let var = |k: &str| std::env::var(k).ok();
+        CodecRateRatios {
+            hevc_pct: Self::parse_pct(
+                var(HEVC_BITRATE_RATIO_ENV).as_deref(),
+                HEVC_BITRATE_RATIO_PCT_DEFAULT,
+            ),
+            av1_pct: Self::parse_pct(
+                var(AV1_BITRATE_RATIO_ENV).as_deref(),
+                AV1_BITRATE_RATIO_PCT_DEFAULT,
+            ),
+        }
+    }
+
+    fn pct(self, codec: VideoCodec) -> u32 {
+        match codec {
+            VideoCodec::H264 => 100,
+            VideoCodec::Hevc => self.hevc_pct,
+            VideoCodec::Av1 => self.av1_pct,
+        }
+    }
+}
+
+/// The process-wide ratios, read from env ONCE on first use. The args builder
+/// stays a pure function of its inputs for H.264 (ratio fixed at 100%) and for
+/// any process whose env is not changed mid-run; the pure, parameterized core
+/// is [`rate_control`].
+fn env_rate_ratios() -> CodecRateRatios {
+    static RATIOS: std::sync::OnceLock<CodecRateRatios> = std::sync::OnceLock::new();
+    *RATIOS.get_or_init(CodecRateRatios::from_env)
+}
+
+/// THE rate-control mapping for every video re-encode: `(codec, output
+/// height, source average kbps, client cap kbps)` to `(-b:v, -maxrate,
+/// -bufsize)` in kbps.
+///
+/// H.264 is the measured ladder ([`h264_bitrate_kbps`], capped by the source's
+/// own average). HEVC and AV1 take that same H.264 target times a named,
+/// UNMEASURED ratio (`ratios`; defaults 0.70 / 0.60) so the stream carries the
+/// quality the H.264 re-encode would have had at fewer bits. The client cap
+/// then bounds the peak identically for every codec (see [`rate_envelope`]).
+pub fn rate_control(
+    codec: VideoCodec,
+    height: Option<i64>,
+    source_avg_kbps: Option<u32>,
+    client_max_kbps: Option<u32>,
+    ratios: CodecRateRatios,
+) -> (u32, u32, u32) {
+    let h264 = h264_bitrate_kbps(height, source_avg_kbps);
+    // u64 so a pathological override cannot overflow; floored so a tiny
+    // ratio on the 1 Mbps source floor cannot starve the encoder.
+    let scaled = (u64::from(h264) * u64::from(ratios.pct(codec)) / 100).max(300);
+    rate_envelope(u32::try_from(scaled).unwrap_or(u32::MAX), client_max_kbps)
+}
+
+/// `(target, maxrate, bufsize)` around a target bitrate, shared by every
+/// codec: the uncapped 1.5x-peak / 3x-buffer envelope, or the client-capped
+/// peak with a one-second VBV.
+fn rate_envelope(br: u32, client_max_kbps: Option<u32>) -> (u32, u32, u32) {
     let Some(cap) = client_max_kbps else {
         return (br, br + br / 2, br * 3);
     };
@@ -162,6 +303,36 @@ pub(crate) const VAAPI_RENDER_NODE: &str = "/dev/dri/renderD128";
 /// Copy-remux is unaffected (it cuts at the source's own keyframes, so a 2s
 /// target just floors at the source GOP).
 pub(crate) const HLS_SEGMENT_SECS: u32 = 2;
+
+/// mov-muxer options (`-hls_segment_options`) for a RE-ENCODED fMP4 session.
+///
+/// By default ffmpeg's fMP4 HLS output starts every track's first `tfdt` at
+/// zero and records how the tracks line up (the encoder's B-frame delay, and
+/// after a `-ss` resume the lead of a COPIED audio track, which starts at the
+/// demuxer's seek point up to a whole source GOP before the re-encoded video)
+/// ONLY in the init segment's edit lists. Two things go wrong with that:
+/// * hls.js and browser MSE ignore edit lists, so they would play such a
+///   session out of sync by exactly that lead (measured 0.47 s on a resumed
+///   libx265 + copied-AAC session, against 0 for the same resume in MPEG-TS,
+///   which carries real PTS);
+/// * the init segment then DEPENDS on where the child started, so a seek or
+///   crash respawn rewrites `init.mp4` with different edit lists under the
+///   same (immutably cached) URL, mis-timing whichever segments a player
+///   pairs with the other copy.
+///
+/// These options make the fragments self-describing instead, as CMAF does:
+/// * `frag_discont` + `use_editlist=0`: `tfdt` holds each track's real
+///   decode time and no edit list is written;
+/// * `negative_cts_offsets`: `trun` v1 signed composition offsets, so the
+///   first video frame is presented at its `tfdt` rather than a B-frame delay
+///   later.
+///
+/// The init segment is then a pure function of the encoder settings: byte
+/// identical for a fresh start, a resume and a crash respawn (all three, and
+/// the A/V alignment against the MPEG-TS path, are checked with real encodes
+/// in `tests/real_ffmpeg.rs`).
+pub(crate) const FMP4_REENCODE_SEGMENT_OPTIONS: &str =
+    "movflags=+frag_discont+negative_cts_offsets:use_editlist=0";
 
 /// Output timestamp offset (`-output_ts_offset`) shared by the main pipeline
 /// and its alternate-audio rendition pass on an `alt_audio` session. ffmpeg
@@ -351,16 +522,13 @@ pub fn ffmpeg_args_for(spec: &ArgSpec<'_>) -> Vec<String> {
     // -hwaccel_output_format vaapi has no software fallback for an undecodable one.
     // Dolby Vision rides the same pipeline (libplacebo applies the RPU on the
     // GPU); the caller only sets `hw_decode` for it on a VAAPI-decodable source.
+    // `reencode` is the plain re-encode (H.264, or opt-in HEVC/AV1): one
+    // pipeline whatever the output codec, only the encoder differs.
+    let reencode: Option<Reencode> = video.reencode();
+    let is_dolby_vision = matches!(video, VideoOp::EncodeDolbyVision { .. });
     let full_hw = hw_decode
         && matches!(encoder, HwEncoder::Vaapi)
-        && matches!(
-            video,
-            VideoOp::EncodeH264 {
-                burn_subtitle_index: None,
-                ..
-            } | VideoOp::EncodeDolbyVision { .. }
-        );
-    let is_dolby_vision = matches!(video, VideoOp::EncodeDolbyVision { .. });
+        && (is_dolby_vision || reencode.is_some_and(|r| r.burn_subtitle_index.is_none()));
 
     // VAAPI and QSV both encode from Intel hardware surfaces, so they need a
     // device initialized BEFORE -i (a global option) and the filtergraph
@@ -372,8 +540,8 @@ pub fn ffmpeg_args_for(spec: &ArgSpec<'_>) -> Vec<String> {
     // copy-remux (VideoOp::Copy — the common case for local titles that only
     // transcode because their container/audio isn't browser-safe) never touches
     // the encoder, so opening the GPU device for it would be pure waste.
-    let hw_surface_reencode = matches!(encoder, HwEncoder::Vaapi | HwEncoder::Qsv)
-        && matches!(video, VideoOp::EncodeH264 { .. });
+    let hw_surface_reencode =
+        matches!(encoder, HwEncoder::Vaapi | HwEncoder::Qsv) && reencode.is_some();
     // HDR->SDR tone-map runs libplacebo (a VULKAN filter), never tonemap_vaapi:
     // tonemap_vaapi hard-errors ("No mastering display data from input" ->
     // "Invalid argument") on HDR10 without mastering-display metadata (x265 rips:
@@ -384,14 +552,7 @@ pub fn ffmpeg_args_for(spec: &ArgSpec<'_>) -> Vec<String> {
     // (the fast full-HW route). AV1/VP9 VAAPI surfaces do NOT (ffmpeg hwmap
     // "Function not implemented"), so those decode on the CPU and hwupload to
     // Vulkan — still GPU-tone-mapped and GPU-encoded, ~1.4x realtime on 4K.
-    let is_hdr_tonemap = matches!(
-        video,
-        VideoOp::EncodeH264 {
-            tone_map: true,
-            burn_subtitle_index: None,
-            ..
-        }
-    );
+    let is_hdr_tonemap = reencode.is_some_and(|r| r.tone_map && r.burn_subtitle_index.is_none());
     let vulkan_hwmap_safe = matches!(
         source_codec.map(str::to_ascii_lowercase).as_deref(),
         None | Some("hevc" | "h265" | "h264" | "avc" | "avc1")
@@ -531,40 +692,20 @@ pub fn ffmpeg_args_for(spec: &ArgSpec<'_>) -> Vec<String> {
             push(&mut a, "-strict");
             push(&mut a, "unofficial");
         }
-        VideoOp::EncodeH264 {
-            scale_to_height,
-            tone_map,
-            burn_subtitle_index,
-            source_height,
-        } => {
+        VideoOp::EncodeH264 { .. } | VideoOp::Encode { .. } => {
+            let Reencode {
+                codec,
+                scale_to_height,
+                tone_map,
+                burn_subtitle_index,
+                source_height,
+            } = reencode.expect("both arms are plain re-encodes");
             push(&mut a, "-c:v");
-            push(&mut a, encoder.h264_encoder());
+            push(&mut a, encoder.encoder_for(codec));
 
-            // libx264 needs a speed preset; VideoToolbox/NVENC/QSV tolerate one
-            // (a neutral value the CPU encoder understands and HW encoders
-            // accept). VAAPI has NO preset concept — passing it logs "preset ...
-            // has not been used for any stream" on every session — so skip it
-            // there and instead pin the Low-Power H.264 entrypoint, the only one
-            // Alder Lake exposes, so ffmpeg uses it deterministically rather than
-            // probing for the absent full entrypoint.
-            if matches!(encoder, HwEncoder::Vaapi) {
-                push_vaapi_h264_quality(&mut a);
-            } else {
-                // CPU encodes: `veryfast` only where wall-clock matters (live
-                // -re pacing); a finite VOD title encodes faster than realtime
-                // anyway, so spend the headroom on quality with `fast`.
-                push(&mut a, "-preset");
-                push(
-                    &mut a,
-                    if encoder.is_cpu() && !is_live_media_kind(media_kind) {
-                        "fast"
-                    } else if encoder.is_cpu() {
-                        "veryfast"
-                    } else {
-                        "fast"
-                    },
-                );
-            }
+            // Per-encoder speed/quality/GOP options. For H.264 this is the
+            // historical argv, byte for byte (see `push_encoder_tuning`).
+            push_encoder_tuning(&mut a, encoder, codec, is_live_media_kind(media_kind));
 
             // Key the ladder on the OUTPUT height: the scale target when
             // down-scaling, else the source's own height (an unscaled re-encode
@@ -572,10 +713,12 @@ pub fn ffmpeg_args_for(spec: &ArgSpec<'_>) -> Vec<String> {
             // made the >1080p arm unreachable — an unscaled 4K re-encode got
             // the 1080p rate and looked like mud. The source's own average
             // bitrate caps the ladder so a lean source isn't inflated.
-            let (br, maxrate, bufsize) = h264_rate_control(
-                scale_to_height.or(*source_height),
+            let (br, maxrate, bufsize) = rate_control(
+                codec,
+                scale_to_height.or(source_height),
                 source_avg_kbps,
                 client_max_kbps,
+                env_rate_ratios(),
             );
             push(&mut a, "-b:v");
             a.push(format!("{br}k"));
@@ -605,11 +748,11 @@ pub fn ffmpeg_args_for(spec: &ArgSpec<'_>) -> Vec<String> {
                 // AV1/VP9 HDR: CPU-decoded frames are hwuploaded to Vulkan for
                 // libplacebo (tone-map + scale), then hwmapped to a VAAPI surface
                 // for h264_vaapi. No trailing hwupload (already a GPU surface).
-                Some(build_cpu_vulkan_tonemap_filter(*scale_to_height))
+                Some(build_cpu_vulkan_tonemap_filter(scale_to_height))
             } else if full_hw {
-                Some(build_vaapi_hw_filter(*scale_to_height, *tone_map))
+                Some(build_vaapi_hw_filter(scale_to_height, tone_map))
             } else {
-                build_video_filter(*scale_to_height, *tone_map, *burn_subtitle_index, input)
+                build_video_filter(scale_to_height, tone_map, burn_subtitle_index, input)
             };
 
             // VAAPI/QSV software-decode path: the CPU-decoded (and CPU-scaled/
@@ -839,7 +982,7 @@ pub fn ffmpeg_args_for(spec: &ArgSpec<'_>) -> Vec<String> {
         push(&mut a, "-start_number");
         a.push(start_number.to_string());
     }
-    // fMP4 segments (HEVC copy only — see plan.rs SegmentFormat): hls.js's TS
+    // fMP4 segments (an HEVC copy, or an opt-in HEVC/AV1 re-encode — see plan.rs SegmentFormat): hls.js's TS
     // transmuxer demuxes only H.264, so HEVC must arrive already in fMP4. The
     // muxer then also writes an `init.mp4` carrying the parameter sets, which
     // the playlist references via #EXT-X-MAP. Everything else stays MPEG-TS,
@@ -849,6 +992,12 @@ pub fn ffmpeg_args_for(spec: &ArgSpec<'_>) -> Vec<String> {
         push(&mut a, "fmp4");
         push(&mut a, "-hls_fmp4_init_filename");
         push(&mut a, "init.mp4");
+        // RE-ENCODED fMP4 only (the HEVC copy path keeps its proven argv):
+        // carry every timestamp in the fragments, none in the init segment.
+        if reencode.is_some() {
+            push(&mut a, "-hls_segment_options");
+            push(&mut a, FMP4_REENCODE_SEGMENT_OPTIONS);
+        }
     }
     push(&mut a, "-hls_segment_filename");
     a.push(format!(
@@ -960,6 +1109,140 @@ fn build_cpu_vulkan_tonemap_filter(scale_to_height: Option<i64>) -> String {
         None => {
             format!("format=p010,hwupload=derive_device=vulkan,{placebo},hwmap=derive_device=vaapi")
         }
+    }
+}
+
+/// `global_quality` for `hevc_vaapi` QVBR. UNMEASURED placeholder: the HEVC
+/// QP scale sits a couple of steps above H.264's for similar quality, so this
+/// is the H.264 value (23) plus two. Replace from the same sweep that settles
+/// [`HEVC_BITRATE_RATIO_PCT_DEFAULT`].
+const HEVC_VAAPI_GLOBAL_QUALITY: &str = "25";
+
+/// Per-encoder options between `-c:v <encoder>` and the rate flags: speed
+/// preset, rate-control mode, profile, and whatever that encoder needs so a
+/// `-force_key_frames` frame is a real IDR (a closed GOP the HLS muxer can cut
+/// on). `pub(crate)` because the boot probe
+/// ([`crate::encoders::probe_reencode_codecs`]) smoke-tests an encoder with
+/// EXACTLY these options: a flag the driver rejects must fail the probe, not
+/// the first real session.
+///
+/// **H.264** is the historical argv unchanged: VAAPI gets
+/// [`push_vaapi_h264_quality`]; every other family gets `-preset` (libx264
+/// needs one; VideoToolbox/NVENC/QSV tolerate a neutral value). CPU encodes
+/// use `veryfast` only where wall-clock matters (live `-re` pacing); a finite
+/// VOD title encodes faster than realtime anyway, so it spends the headroom
+/// on quality with `fast`.
+///
+/// **HEVC** is always Main profile (8-bit 4:2:0, the SDR output every
+/// pipeline here produces) and tagged `hvc1`: Apple's HLS spec requires hvc1
+/// (Safari and AVPlayer refuse hev1), and hls.js/Chrome accept it since the
+/// parameter sets ride the init segment. Per family:
+/// * `hevc_vaapi`: `-low_power 1` (the VDEnc entrypoint, pinned like H.264's
+///   so the entrypoint is deterministic) and QVBR inside the rate envelope.
+///   No `-compression_level`/`-bf`: left at the driver defaults until measured.
+/// * `hevc_qsv` / `hevc_nvenc`: forced keyframes are plain I frames unless
+///   `-forced_idr 1` / `-forced-idr 1` is set, and the HLS muxer only cuts on
+///   IDR, so both set it.
+/// * `hevc_videotoolbox`: honors forced keyframes as sync frames natively.
+/// * `libx265`: `veryfast` (`ultrafast` when live), the realtime-ish end of
+///   x265. `-forced-idr 1` plus `open-gop=0` make every forced frame an IDR
+///   starting a closed GOP; alignment to the segment grid comes from the
+///   time-based `-force_key_frames` expression (fps- and VFR-safe), so no
+///   frame-count `keyint` is needed: x265 restarts its keyint counter at each
+///   forced IDR, which is always sooner than the 250-frame default.
+///   `repeat-headers=1` keeps VPS/SPS/PPS on every keyframe as well as in the
+///   init segment (ffmpeg's mov muxer strips in-band sets for hvc1, so this
+///   only matters to a consumer of the raw elementary stream).
+///   `log-level=error` stops x265's own stderr chatter, which the session
+///   supervisor would otherwise log line by line as warnings.
+///
+/// **AV1** keeps the default `av01` tag.
+/// * `av1_vaapi`: plain VBR (QVBR support for AV1 is not established on any
+///   driver here), no `-low_power` (ffmpeg falls back to the low-power
+///   entrypoint by itself where that is the only one).
+/// * `av1_qsv` / `av1_nvenc`: forced IDR, as for HEVC.
+/// * `libsvtav1` (never used for a live session): SVT-AV1 in ffmpeg 6.x
+///   ignores forced keyframes, so the GOP is pinned with `keyint=<segment>s`
+///   instead. SVT-AV1 makes that `segment * fps + 1` frames at an integer
+///   frame rate, so segments start on a keyframe but run up to one frame
+///   over the segment length and drift off the uniform grid: ffmpeg's own
+///   playlist is exact, the synthesized one ([`crate::vod_manifest`]) is NOT
+///   valid for this encoder. Measured with a real encode in
+///   `tests/real_ffmpeg.rs`; an offline caller must serve ffmpeg's playlist.
+pub(crate) fn push_encoder_tuning(
+    a: &mut Vec<String>,
+    encoder: HwEncoder,
+    codec: VideoCodec,
+    live: bool,
+) {
+    fn ext(a: &mut Vec<String>, items: &[&str]) {
+        a.extend(items.iter().map(|s| s.to_string()));
+    }
+    match (codec, encoder) {
+        // VAAPI has NO preset concept (passing one logs "preset ... has not
+        // been used for any stream" on every session).
+        (VideoCodec::H264, HwEncoder::Vaapi) => push_vaapi_h264_quality(a),
+        (VideoCodec::H264, _) => ext(
+            a,
+            &[
+                "-preset",
+                if encoder.is_cpu() && live {
+                    "veryfast"
+                } else {
+                    "fast"
+                },
+            ],
+        ),
+        (VideoCodec::Hevc, HwEncoder::Vaapi) => ext(
+            a,
+            &[
+                "-low_power",
+                "1",
+                "-rc_mode",
+                "QVBR",
+                "-global_quality",
+                HEVC_VAAPI_GLOBAL_QUALITY,
+                "-profile:v",
+                "main",
+            ],
+        ),
+        (VideoCodec::Hevc, HwEncoder::Qsv) => ext(
+            a,
+            &["-preset", "fast", "-profile:v", "main", "-forced_idr", "1"],
+        ),
+        (VideoCodec::Hevc, HwEncoder::Nvenc) => ext(
+            a,
+            &["-preset", "fast", "-profile:v", "main", "-forced-idr", "1"],
+        ),
+        (VideoCodec::Hevc, HwEncoder::VideoToolbox) => ext(a, &["-profile:v", "main"]),
+        (VideoCodec::Hevc, HwEncoder::Cpu) => ext(
+            a,
+            &[
+                "-preset",
+                if live { "ultrafast" } else { "veryfast" },
+                "-profile:v",
+                "main",
+                "-forced-idr",
+                "1",
+                "-x265-params",
+                "open-gop=0:repeat-headers=1:log-level=error",
+            ],
+        ),
+        (VideoCodec::Av1, HwEncoder::Vaapi) => ext(a, &["-rc_mode", "VBR"]),
+        (VideoCodec::Av1, HwEncoder::Qsv) => ext(a, &["-preset", "fast", "-forced_idr", "1"]),
+        (VideoCodec::Av1, HwEncoder::Nvenc) => ext(a, &["-preset", "fast", "-forced-idr", "1"]),
+        (VideoCodec::Av1, HwEncoder::VideoToolbox | HwEncoder::Cpu) => ext(
+            a,
+            &[
+                "-preset",
+                if live { "12" } else { "10" },
+                "-svtav1-params",
+                &format!("keyint={HLS_SEGMENT_SECS}s"),
+            ],
+        ),
+    }
+    if codec == VideoCodec::Hevc {
+        ext(a, &["-tag:v", "hvc1"]);
     }
 }
 
@@ -2622,5 +2905,603 @@ mod tests {
         assert!(!j.contains("-hwaccel"), "{j}");
         assert!(j.contains("-vaapi_device /dev/dri/renderD128"), "{j}");
         assert!(j.contains("format=nv12,hwupload"), "{j}");
+    }
+}
+
+/// Opt-in HEVC/AV1 re-encode argv ([`VideoOp::Encode`]): one pinned argv per
+/// encoder family, the shared pipeline routes, and the rate-control mapping.
+/// Hardware argv is SNAPSHOT-tested only (no GPU in CI or on a dev box); the
+/// libx265/libsvtav1 argv is additionally run for real in
+/// `tests/real_ffmpeg.rs`.
+#[cfg(test)]
+mod reencode_codec_tests {
+    use super::*;
+
+    fn encode(codec: VideoCodec, scale: Option<i64>, tone_map: bool) -> VideoOp {
+        VideoOp::Encode {
+            codec,
+            scale_to_height: scale,
+            tone_map,
+            burn_subtitle_index: None,
+            source_height: Some(2160),
+        }
+    }
+
+    fn h264(scale: Option<i64>, tone_map: bool) -> VideoOp {
+        VideoOp::EncodeH264 {
+            scale_to_height: scale,
+            tone_map,
+            burn_subtitle_index: None,
+            source_height: Some(2160),
+        }
+    }
+
+    fn plan(video: VideoOp) -> TranscodePlan {
+        let segment_format = match &video {
+            VideoOp::Encode { codec, .. } if *codec != VideoCodec::H264 => SegmentFormat::Fmp4,
+            _ => SegmentFormat::MpegTs,
+        };
+        TranscodePlan::Transcode {
+            video,
+            audio: AudioOp::EncodeAac { bitrate_kbps: 192 },
+            subtitle: SubtitleOp::None,
+            segment_format,
+            audio_index: 0,
+            extra_audio: Vec::new(),
+            alt_audio: Vec::new(),
+            reason: "t".into(),
+        }
+    }
+
+    fn spec<'a>(plan: &'a TranscodePlan, encoder: HwEncoder) -> ArgSpec<'a> {
+        ArgSpec {
+            plan,
+            input: "/m/in.mkv",
+            session_dir: "/s",
+            start_secs: 0,
+            encoder,
+            hw_decode: false,
+            source_codec: None,
+            media_kind: "movie",
+            start_number: 0,
+            source_avg_kbps: None,
+            client_max_kbps: None,
+        }
+    }
+
+    fn argv(video: VideoOp, encoder: HwEncoder) -> String {
+        let p = plan(video);
+        ffmpeg_args_for(&spec(&p, encoder)).join(" ")
+    }
+
+    /// Everything from `-c:v` up to (not including) `-c:a`: the encoder block.
+    fn video_block(argv: &str) -> &str {
+        let start = argv.find("-c:v ").expect("-c:v");
+        let end = argv.find(" -c:a ").expect("-c:a");
+        &argv[start..end]
+    }
+
+    const HEAD: &str = "-hide_banner -loglevel warning -nostdin";
+    const INPUT: &str =
+        "-fflags +genpts -protocol_whitelist file -i /m/in.mkv -map 0:v:0 -map 0:a:0?";
+    const RATE_HEVC_1080: &str = "-b:v 7000k -maxrate 10500k -bufsize 21000k";
+    const RATE_AV1_1080: &str = "-b:v 6000k -maxrate 9000k -bufsize 18000k";
+    const KEYFRAMES: &str = "-force_key_frames expr:gte(t,n_forced*2)";
+    const AUDIO: &str = "-c:a aac -ac 2 -b:a 192k";
+    const HLS_FMP4: &str = "-f hls -hls_time 2 -hls_list_size 0 -hls_flags append_list \
+        -hls_playlist_type event -hls_segment_type fmp4 -hls_fmp4_init_filename init.mp4 \
+        -hls_segment_options movflags=+frag_discont+negative_cts_offsets:use_editlist=0 \
+        -hls_segment_filename /s/seg_%05d.m4s /s/index.m3u8";
+
+    #[test]
+    fn hevc_cpu_argv_is_pinned() {
+        assert_eq!(
+            argv(encode(VideoCodec::Hevc, Some(1080), false), HwEncoder::Cpu),
+            format!(
+                "{HEAD} {INPUT} -c:v libx265 -preset veryfast -profile:v main -forced-idr 1 \
+                 -x265-params open-gop=0:repeat-headers=1:log-level=error -tag:v hvc1 \
+                 {RATE_HEVC_1080} {KEYFRAMES} -vf scale=-2:1080,format=yuv420p {AUDIO} {HLS_FMP4}"
+            )
+        );
+    }
+
+    #[test]
+    fn hevc_vaapi_software_decode_argv_is_pinned() {
+        assert_eq!(
+            argv(
+                encode(VideoCodec::Hevc, Some(1080), false),
+                HwEncoder::Vaapi
+            ),
+            format!(
+                "{HEAD} -vaapi_device /dev/dri/renderD128 {INPUT} -c:v hevc_vaapi -low_power 1 \
+                 -rc_mode QVBR -global_quality 25 -profile:v main -tag:v hvc1 {RATE_HEVC_1080} \
+                 {KEYFRAMES} -vf scale=-2:1080,format=nv12,hwupload {AUDIO} {HLS_FMP4}"
+            )
+        );
+    }
+
+    #[test]
+    fn hevc_vaapi_full_hardware_argv_is_pinned() {
+        let p = plan(encode(VideoCodec::Hevc, Some(1080), false));
+        let got = ffmpeg_args_for(&ArgSpec {
+            hw_decode: true,
+            source_codec: Some("hevc"),
+            ..spec(&p, HwEncoder::Vaapi)
+        })
+        .join(" ");
+        assert_eq!(
+            got,
+            format!(
+                "{HEAD} -hwaccel vaapi -hwaccel_device /dev/dri/renderD128 \
+                 -hwaccel_output_format vaapi {INPUT} -c:v hevc_vaapi -low_power 1 -rc_mode QVBR \
+                 -global_quality 25 -profile:v main -tag:v hvc1 {RATE_HEVC_1080} {KEYFRAMES} \
+                 -vf scale_vaapi=w=-2:h=1080:format=nv12 {AUDIO} {HLS_FMP4}"
+            )
+        );
+    }
+
+    #[test]
+    fn hevc_qsv_argv_is_pinned() {
+        assert_eq!(
+            argv(encode(VideoCodec::Hevc, Some(1080), false), HwEncoder::Qsv),
+            format!(
+                "{HEAD} -init_hw_device qsv=hw -filter_hw_device hw {INPUT} -c:v hevc_qsv \
+                 -preset fast -profile:v main -forced_idr 1 -tag:v hvc1 {RATE_HEVC_1080} \
+                 {KEYFRAMES} -vf scale=-2:1080,format=nv12,hwupload=extra_hw_frames=64 {AUDIO} \
+                 {HLS_FMP4}"
+            )
+        );
+    }
+
+    #[test]
+    fn hevc_nvenc_argv_is_pinned() {
+        assert_eq!(
+            argv(
+                encode(VideoCodec::Hevc, Some(1080), false),
+                HwEncoder::Nvenc
+            ),
+            format!(
+                "{HEAD} {INPUT} -c:v hevc_nvenc -preset fast -profile:v main -forced-idr 1 \
+                 -tag:v hvc1 {RATE_HEVC_1080} {KEYFRAMES} -vf scale=-2:1080,format=yuv420p \
+                 {AUDIO} {HLS_FMP4}"
+            )
+        );
+    }
+
+    #[test]
+    fn hevc_videotoolbox_argv_is_pinned() {
+        assert_eq!(
+            argv(
+                encode(VideoCodec::Hevc, Some(1080), false),
+                HwEncoder::VideoToolbox
+            ),
+            format!(
+                "{HEAD} {INPUT} -c:v hevc_videotoolbox -profile:v main -tag:v hvc1 \
+                 {RATE_HEVC_1080} {KEYFRAMES} -vf scale=-2:1080,format=yuv420p {AUDIO} {HLS_FMP4}"
+            )
+        );
+    }
+
+    #[test]
+    fn av1_hardware_argv_is_pinned_per_family() {
+        let av1 = || encode(VideoCodec::Av1, Some(1080), false);
+        assert_eq!(
+            argv(av1(), HwEncoder::Vaapi),
+            format!(
+                "{HEAD} -vaapi_device /dev/dri/renderD128 {INPUT} -c:v av1_vaapi -rc_mode VBR \
+                 {RATE_AV1_1080} {KEYFRAMES} -vf scale=-2:1080,format=nv12,hwupload {AUDIO} \
+                 {HLS_FMP4}"
+            )
+        );
+        assert_eq!(
+            argv(av1(), HwEncoder::Qsv),
+            format!(
+                "{HEAD} -init_hw_device qsv=hw -filter_hw_device hw {INPUT} -c:v av1_qsv \
+                 -preset fast -forced_idr 1 {RATE_AV1_1080} {KEYFRAMES} \
+                 -vf scale=-2:1080,format=nv12,hwupload=extra_hw_frames=64 {AUDIO} {HLS_FMP4}"
+            )
+        );
+        assert_eq!(
+            argv(av1(), HwEncoder::Nvenc),
+            format!(
+                "{HEAD} {INPUT} -c:v av1_nvenc -preset fast -forced-idr 1 {RATE_AV1_1080} \
+                 {KEYFRAMES} -vf scale=-2:1080,format=yuv420p {AUDIO} {HLS_FMP4}"
+            )
+        );
+    }
+
+    #[test]
+    fn av1_cpu_argv_pins_the_gop_by_keyint_seconds() {
+        // libsvtav1 ignores forced keyframes (ffmpeg 6.x), so the GOP is the
+        // segment length. VideoToolbox has no AV1 encoder and resolves to the
+        // same CPU argv. Neither is reachable from a live session (the boot
+        // probe never enables AV1 on these families).
+        let want = format!(
+            "{HEAD} {INPUT} -c:v libsvtav1 -preset 10 -svtav1-params keyint=2s {RATE_AV1_1080} \
+             {KEYFRAMES} -vf scale=-2:1080,format=yuv420p {AUDIO} {HLS_FMP4}"
+        );
+        let av1 = || encode(VideoCodec::Av1, Some(1080), false);
+        assert_eq!(argv(av1(), HwEncoder::Cpu), want);
+        assert_eq!(argv(av1(), HwEncoder::VideoToolbox), want);
+        assert!(!HwEncoder::Cpu.has_hw_encoder_for(VideoCodec::Av1));
+        assert!(!HwEncoder::VideoToolbox.has_hw_encoder_for(VideoCodec::Av1));
+        assert!(HwEncoder::Vaapi.has_hw_encoder_for(VideoCodec::Av1));
+        assert!(HwEncoder::VideoToolbox.has_hw_encoder_for(VideoCodec::Hevc));
+    }
+
+    #[test]
+    fn live_cpu_hevc_uses_the_fastest_preset() {
+        let p = plan(encode(VideoCodec::Hevc, None, false));
+        let got = ffmpeg_args_for(&ArgSpec {
+            media_kind: "live",
+            ..spec(&p, HwEncoder::Cpu)
+        })
+        .join(" ");
+        assert!(got.contains("-c:v libx265 -preset ultrafast "), "{got}");
+    }
+
+    #[test]
+    fn encode_with_h264_codec_is_the_encode_h264_argv() {
+        // `Encode { codec: H264 }` is an alias, not a third behavior.
+        for encoder in [
+            HwEncoder::Cpu,
+            HwEncoder::Vaapi,
+            HwEncoder::Qsv,
+            HwEncoder::Nvenc,
+            HwEncoder::VideoToolbox,
+        ] {
+            for (scale, tone_map) in [(None, false), (Some(1080), false), (Some(1080), true)] {
+                assert_eq!(
+                    argv(encode(VideoCodec::H264, scale, tone_map), encoder),
+                    argv(h264(scale, tone_map), encoder),
+                    "{encoder:?} scale={scale:?} tone_map={tone_map}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn every_pipeline_route_is_shared_with_h264() {
+        // HDR tone-map, full-hardware decode and the AV1/VP9 CPU-Vulkan route
+        // must work with the new encoders exactly as with H.264: the device
+        // init before `-i` and the filtergraph are the SAME strings; only the
+        // encoder block and the segment container differ.
+        let before_input = |a: &str| a[..a.find(" -i ").unwrap()].to_string();
+        let filter = |a: &str| {
+            let rest = &a[a.find(" -vf ").expect("-vf") + 5..];
+            rest[..rest.find(' ').unwrap()].to_string()
+        };
+        let mut routes = 0;
+        for encoder in [HwEncoder::Vaapi, HwEncoder::Qsv, HwEncoder::Cpu] {
+            for hw_decode in [false, true] {
+                for source_codec in [Some("hevc"), Some("av1"), None] {
+                    for (scale, tone_map) in [
+                        (None, false),
+                        (Some(1080), false),
+                        (None, true),
+                        (Some(1080), true),
+                    ] {
+                        let build = |video: VideoOp| {
+                            let p = plan(video);
+                            ffmpeg_args_for(&ArgSpec {
+                                hw_decode,
+                                source_codec,
+                                ..spec(&p, encoder)
+                            })
+                            .join(" ")
+                        };
+                        let base = build(h264(scale, tone_map));
+                        for codec in [VideoCodec::Hevc, VideoCodec::Av1] {
+                            let got = build(encode(codec, scale, tone_map));
+                            let ctx = format!(
+                                "{codec:?} {encoder:?} hw={hw_decode} src={source_codec:?} \
+                                 scale={scale:?} tm={tone_map}"
+                            );
+                            assert_eq!(before_input(&got), before_input(&base), "{ctx}");
+                            assert_eq!(filter(&got), filter(&base), "{ctx}");
+                            assert!(got.contains(KEYFRAMES), "{ctx}");
+                            assert!(
+                                got.contains(&format!("-c:v {} ", encoder.encoder_for(codec))),
+                                "{ctx}: {got}"
+                            );
+                            assert!(got.ends_with(HLS_FMP4), "{ctx}: {got}");
+                            routes += 1;
+                        }
+                    }
+                }
+            }
+        }
+        assert_eq!(routes, 3 * 2 * 3 * 4 * 2);
+    }
+
+    #[test]
+    fn hdr_tonemap_routes_reach_the_hevc_vaapi_encoder() {
+        // Spot-check the two Vulkan routes by their actual strings.
+        let p = plan(encode(VideoCodec::Hevc, Some(1080), true));
+        let full_hw = ffmpeg_args_for(&ArgSpec {
+            hw_decode: true,
+            source_codec: Some("hevc"),
+            ..spec(&p, HwEncoder::Vaapi)
+        })
+        .join(" ");
+        assert!(
+            full_hw.starts_with(&format!(
+                "{HEAD} -init_hw_device vulkan=vk -hwaccel vaapi -hwaccel_device \
+                 /dev/dri/renderD128 -hwaccel_output_format vaapi "
+            )),
+            "{full_hw}"
+        );
+        assert!(
+            full_hw.contains(
+                "-c:v hevc_vaapi -low_power 1 -rc_mode QVBR -global_quality 25 -profile:v main \
+                 -tag:v hvc1 "
+            ),
+            "{full_hw}"
+        );
+        assert!(
+            full_hw.contains(
+                "-vf hwmap=derive_device=vulkan,libplacebo=tonemapping=bt.2390:colorspace=bt709:\
+                 color_primaries=bt709:color_trc=bt709:range=tv:format=nv12:w=-2:h=1080,\
+                 hwmap=derive_device=vaapi "
+            ),
+            "{full_hw}"
+        );
+        // AV1 SOURCE (its VAAPI surfaces cannot reach Vulkan): CPU decode.
+        let cpu_vulkan = ffmpeg_args_for(&ArgSpec {
+            hw_decode: true,
+            source_codec: Some("av1"),
+            ..spec(&p, HwEncoder::Vaapi)
+        })
+        .join(" ");
+        assert!(
+            cpu_vulkan.starts_with(&format!(
+                "{HEAD} -init_hw_device vulkan=vk -init_hw_device vaapi=va:/dev/dri/renderD128 \
+                 -fflags "
+            )),
+            "{cpu_vulkan}"
+        );
+        assert!(
+            cpu_vulkan.contains("-vf format=p010,hwupload=derive_device=vulkan,libplacebo="),
+            "{cpu_vulkan}"
+        );
+        assert!(cpu_vulkan.contains("-c:v hevc_vaapi "), "{cpu_vulkan}");
+    }
+
+    #[test]
+    fn resume_respawn_keeps_fmp4_numbering_and_the_init_name() {
+        let p = plan(encode(VideoCodec::Hevc, None, false));
+        let got = ffmpeg_args_for(&ArgSpec {
+            start_secs: 14,
+            start_number: 7,
+            ..spec(&p, HwEncoder::Cpu)
+        })
+        .join(" ");
+        assert!(got.contains(" -ss 14 -fflags +genpts "), "{got}");
+        assert!(
+            got.ends_with(
+                "-hls_playlist_type event -start_number 7 -hls_segment_type fmp4 \
+                 -hls_fmp4_init_filename init.mp4 -hls_segment_options \
+                 movflags=+frag_discont+negative_cts_offsets:use_editlist=0 \
+                 -hls_segment_filename /s/seg_%05d.m4s /s/index.m3u8"
+            ),
+            "{got}"
+        );
+        // The encoder block does not depend on where the session starts, so a
+        // respawn re-creates a byte-identical init.mp4 (proven with a real
+        // encode in tests/real_ffmpeg.rs).
+        assert_eq!(
+            video_block(&got),
+            video_block(&argv(encode(VideoCodec::Hevc, None, false), HwEncoder::Cpu))
+        );
+    }
+
+    #[test]
+    fn hevc_copy_fmp4_argv_keeps_its_muxer_options() {
+        // The self-describing-fragment options are for RE-ENCODED fMP4 only;
+        // the HEVC copy path's argv is unchanged.
+        let copy = TranscodePlan::Transcode {
+            video: VideoOp::Copy,
+            audio: AudioOp::Copy,
+            subtitle: SubtitleOp::None,
+            segment_format: SegmentFormat::Fmp4,
+            audio_index: 0,
+            extra_audio: Vec::new(),
+            alt_audio: Vec::new(),
+            reason: "t".into(),
+        };
+        let got = ffmpeg_args_for(&spec(&copy, HwEncoder::Vaapi)).join(" ");
+        assert!(
+            got.ends_with(
+                "-c:v copy -tag:v hvc1 -c:a copy -f hls -hls_time 2 -hls_list_size 0 \
+                 -hls_flags append_list -hls_playlist_type event -hls_segment_type fmp4 \
+                 -hls_fmp4_init_filename init.mp4 -hls_segment_filename /s/seg_%05d.m4s \
+                 /s/index.m3u8"
+            ),
+            "{got}"
+        );
+        assert!(!got.contains("-hls_segment_options"), "{got}");
+    }
+
+    #[test]
+    fn alt_audio_session_shares_the_timestamp_origin_in_fmp4() {
+        let mut p = plan(encode(VideoCodec::Hevc, None, false));
+        if let TranscodePlan::Transcode { alt_audio, .. } = &mut p {
+            alt_audio.push((1, AudioOp::EncodeAac { bitrate_kbps: 192 }));
+        }
+        let got = ffmpeg_args_for(&spec(&p, HwEncoder::Cpu)).join(" ");
+        assert!(
+            got.contains(&format!("{AUDIO} -output_ts_offset 30 -f hls ")),
+            "{got}"
+        );
+    }
+
+    // ── Rate control ─────────────────────────────────────────────────────
+
+    const DEFAULT: CodecRateRatios = CodecRateRatios {
+        hevc_pct: HEVC_BITRATE_RATIO_PCT_DEFAULT,
+        av1_pct: AV1_BITRATE_RATIO_PCT_DEFAULT,
+    };
+
+    #[test]
+    fn h264_rate_control_is_the_existing_ladder() {
+        for height in [None, Some(480), Some(720), Some(1080), Some(2160)] {
+            for source in [None, Some(800), Some(2_000), Some(50_000)] {
+                for cap in [None, Some(100), Some(2_000), Some(12_000), Some(20_000)] {
+                    assert_eq!(
+                        rate_control(VideoCodec::H264, height, source, cap, DEFAULT),
+                        h264_rate_control(height, source, cap),
+                        "{height:?} {source:?} {cap:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn hevc_and_av1_scale_the_h264_ladder_by_the_named_ratio() {
+        assert_eq!(DEFAULT, CodecRateRatios::default());
+        assert_eq!((DEFAULT.hevc_pct, DEFAULT.av1_pct), (70, 60));
+        let rc = |codec, h| rate_control(codec, Some(h), None, None, DEFAULT);
+        // (target, 1.5x peak, 3x buffer), per ladder arm.
+        assert_eq!(rc(VideoCodec::Hevc, 480), (1_400, 2_100, 4_200));
+        assert_eq!(rc(VideoCodec::Hevc, 720), (2_800, 4_200, 8_400));
+        assert_eq!(rc(VideoCodec::Hevc, 1080), (7_000, 10_500, 21_000));
+        assert_eq!(rc(VideoCodec::Hevc, 2160), (9_800, 14_700, 29_400));
+        assert_eq!(rc(VideoCodec::Av1, 1080), (6_000, 9_000, 18_000));
+        assert_eq!(rc(VideoCodec::Av1, 2160), (8_400, 12_600, 25_200));
+    }
+
+    #[test]
+    fn the_ratio_applies_after_the_source_cap() {
+        // A 6 Mbps source: H.264 would get 90% = 5400; HEVC gets 70% of THAT
+        // (same quality as the H.264 re-encode, fewer bits), not 70% of the
+        // 10 Mbps arm.
+        assert_eq!(
+            rate_control(VideoCodec::H264, Some(1080), Some(6_000), None, DEFAULT).0,
+            5_400
+        );
+        assert_eq!(
+            rate_control(VideoCodec::Hevc, Some(1080), Some(6_000), None, DEFAULT),
+            (3_780, 5_670, 11_340)
+        );
+        // The 1 Mbps source floor scales too, and never below 300 kbps.
+        assert_eq!(
+            rate_control(VideoCodec::Hevc, Some(1080), Some(200), None, DEFAULT).0,
+            700
+        );
+        let tiny = CodecRateRatios {
+            hevc_pct: 20,
+            av1_pct: 20,
+        };
+        assert_eq!(
+            rate_control(VideoCodec::Av1, Some(1080), Some(200), None, tiny).0,
+            300
+        );
+    }
+
+    #[test]
+    fn client_cap_bounds_the_peak_with_a_one_second_vbv_for_every_codec() {
+        for codec in [VideoCodec::H264, VideoCodec::Hevc, VideoCodec::Av1] {
+            for height in [Some(480), Some(1080), Some(2160)] {
+                for cap in [100u32, 1_500, 4_000, 8_000, 12_000, 40_000] {
+                    let (br, maxrate, bufsize) =
+                        rate_control(codec, height, None, Some(cap), DEFAULT);
+                    let ctx = format!("{codec:?} {height:?} cap={cap}");
+                    // Peak stays under the cap less the audio allowance
+                    // (floored at 500 so a nonsense cap cannot starve it).
+                    let video_cap = cap.saturating_sub(DOWNMIX_AAC_BITRATE_KBPS).max(500);
+                    assert!(maxrate <= video_cap, "{ctx}: {maxrate} > {video_cap}");
+                    assert!(br <= maxrate, "{ctx}");
+                    assert_eq!(bufsize, maxrate, "{ctx}: one-second VBV");
+                    // The cap never RAISES the uncapped target.
+                    let (uncapped, _, _) = rate_control(codec, height, None, None, DEFAULT);
+                    assert!(br <= uncapped, "{ctx}");
+                }
+            }
+        }
+        // 4 Mbps web Quality pick at 1080p: all three codecs are peak-limited
+        // to 3744; HEVC/AV1 sit at the cap rather than above it.
+        assert_eq!(
+            rate_control(VideoCodec::Hevc, Some(1080), None, Some(4_000), DEFAULT),
+            (3_744, 3_744, 3_744)
+        );
+        // A roomy cap leaves the HEVC target alone and only trims the peak.
+        assert_eq!(
+            rate_control(VideoCodec::Hevc, Some(1080), None, Some(10_000), DEFAULT),
+            (7_000, 9_744, 9_744)
+        );
+    }
+
+    #[test]
+    fn client_cap_reaches_the_argv_of_an_hevc_session() {
+        let p = plan(encode(VideoCodec::Hevc, Some(1080), false));
+        let got = ffmpeg_args_for(&ArgSpec {
+            client_max_kbps: Some(4_000),
+            source_avg_kbps: Some(30_000),
+            ..spec(&p, HwEncoder::Vaapi)
+        })
+        .join(" ");
+        assert!(
+            got.contains("-tag:v hvc1 -b:v 3744k -maxrate 3744k -bufsize 3744k "),
+            "{got}"
+        );
+    }
+
+    #[test]
+    fn ratio_overrides_parse_as_fractions_and_reject_nonsense() {
+        let p = |v: Option<&str>| CodecRateRatios::parse_pct(v, 70);
+        assert_eq!(p(None), 70);
+        assert_eq!(p(Some("")), 70);
+        assert_eq!(p(Some("0.55")), 55);
+        assert_eq!(p(Some(" 0.8 ")), 80);
+        assert_eq!(p(Some("1.0")), 100);
+        // A percentage typed where a fraction belongs must not 70x the rate.
+        assert_eq!(p(Some("70")), 70);
+        assert_eq!(p(Some("0.05")), 70);
+        assert_eq!(p(Some("-0.5")), 70);
+        assert_eq!(p(Some("NaN")), 70);
+        assert_eq!(p(Some("half")), 70);
+        // An override flows through the pure mapping.
+        let sweep = CodecRateRatios {
+            hevc_pct: 55,
+            av1_pct: 45,
+        };
+        assert_eq!(
+            rate_control(VideoCodec::Hevc, Some(1080), None, None, sweep),
+            (5_500, 8_250, 16_500)
+        );
+        assert_eq!(
+            rate_control(VideoCodec::Av1, Some(1080), None, None, sweep).0,
+            4_500
+        );
+    }
+
+    #[test]
+    fn encoder_names_cover_every_family_and_codec() {
+        use HwEncoder::*;
+        for family in [VideoToolbox, Nvenc, Vaapi, Qsv, Cpu] {
+            assert_eq!(family.encoder_for(VideoCodec::H264), family.h264_encoder());
+        }
+        let names = |codec| [VideoToolbox, Nvenc, Vaapi, Qsv, Cpu].map(|f| f.encoder_for(codec));
+        assert_eq!(
+            names(VideoCodec::Hevc),
+            [
+                "hevc_videotoolbox",
+                "hevc_nvenc",
+                "hevc_vaapi",
+                "hevc_qsv",
+                "libx265"
+            ]
+        );
+        assert_eq!(
+            names(VideoCodec::Av1),
+            [
+                "libsvtav1",
+                "av1_nvenc",
+                "av1_vaapi",
+                "av1_qsv",
+                "libsvtav1"
+            ]
+        );
     }
 }

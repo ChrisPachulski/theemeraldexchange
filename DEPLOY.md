@@ -285,6 +285,41 @@ To turn it off, unset `TRANSCODER_PREENCODE_DIR` and redeploy; the directory can
 then be deleted. Deleting `entries/` at any time is safe too: a missing title is
 just a normal live transcode.
 
+### HEVC / AV1 re-encode (off by default)
+
+`TRANSCODER_REENCODE_CODECS` lists the codecs a video **re-encode** may
+target, in preference order: `h264` (default, today's behavior), `hevc`,
+`hevc,av1`, `av1,hevc`. When a codec is enabled, a client that advertises it
+can decode that codec in fMP4 HLS (`hls_fmp4_hevc` / `hls_fmp4_av1`, probed by
+the web client; the Apple apps already send `hls_fmp4_hevc`) receives it in
+fMP4 segments at a fraction of the H.264 bitrate. Clients without the
+capability, stream copies, direct play and the Dolby Vision route are
+unchanged, and with the flag unset the ffmpeg argv is byte-identical to
+before.
+
+At boot each requested codec is smoke-tested on the resolved encoder with the
+real session options. A codec that fails is dropped with one warning and its
+sessions stay H.264. AV1 is only ever used on a hardware encoder and is
+expected to be dropped on the Alder Lake iGPU (it decodes AV1 but does not
+encode it). Check what survived:
+
+```bash
+ssh root@theemeraldexchange.local 'docker logs exchange-transcoder 2>&1 | grep -i "re-encode codec"'
+```
+
+Do not enable it in production until both of these are done:
+
+1. The hardware encoder is confirmed on the real chip. Only the CPU argv
+   (libx265) has been run for real; `hevc_vaapi` is snapshot-tested.
+2. Playback is verified on real clients: web Chrome and Safari, iOS and tvOS.
+   Check a fresh start, a resume, a seek, the audio menu and scrubbing
+   thumbnails.
+
+`TRANSCODER_HEVC_BITRATE_RATIO` (default `0.70`) and
+`TRANSCODER_AV1_BITRATE_RATIO` (default `0.60`) scale the H.264 bitrate
+ladder for those codecs. Both are unmeasured estimates, to be replaced by a
+quality sweep on the NAS.
+
 ### 8. Moving iptv.db to the iptv service (one time)
 
 Live TV, the guide and DVR now run in their own container (`exchange-iptv`,

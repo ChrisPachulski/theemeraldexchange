@@ -31,6 +31,7 @@ use tower::ServiceExt;
 use transcoder::args::HwEncoder;
 use transcoder::concurrency::{Caps, Limiter};
 use transcoder::langid::LangId;
+use transcoder::plan::{ReencodePolicy, VideoCodec};
 use transcoder::preencode::types::{CapsProfile, Job, QUEUE_FILE_NAME, QueueFile};
 use transcoder::preencode::worker::{Tick, Window, WorkerEnv};
 use transcoder::preencode::{Handle, Store, Worker, WorkerConfig};
@@ -182,6 +183,17 @@ async fn play(app: &Router, body: &str) -> (Value, Duration, Vec<u8>) {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn preencoded_play_needs_no_ffmpeg_and_starts_faster_than_a_cold_one() {
+    run(false).await;
+}
+
+/// The same with the HEVC re-encode switched on and a client that takes it:
+/// fMP4 segments plus an init segment, all from the store.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn preencoded_hevc_play_is_served_whole_from_the_store() {
+    run(true).await;
+}
+
+async fn run(hevc: bool) {
     let ffmpeg = ffmpeg_bin();
     if !runnable(&ffmpeg) {
         eprintln!("SKIP preencode e2e: ffmpeg not runnable ({ffmpeg:?})");
@@ -195,7 +207,7 @@ async fn preencoded_play_needs_no_ffmpeg_and_starts_faster_than_a_cold_one() {
         .await
         .unwrap();
     // The software encoder, one CPU transcode slot — the NAS's worst case.
-    let sessions = SessionManager::new(
+    let mut sessions = SessionManager::new(
         Limiter::new(Caps {
             max_total: 1,
             max_cpu: 1,
@@ -205,6 +217,11 @@ async fn preencoded_play_needs_no_ffmpeg_and_starts_faster_than_a_cold_one() {
         HwEncoder::Cpu,
     )
     .with_preencode(Handle::new(store.clone()));
+    if hevc {
+        sessions.set_reencode_policy(ReencodePolicy {
+            codecs: vec![VideoCodec::Hevc],
+        });
+    }
     let app = build_router(AppState {
         sessions: sessions.clone(),
         principal_mode: PrincipalMode::Off,
@@ -232,11 +249,12 @@ async fn preencoded_play_needs_no_ffmpeg_and_starts_faster_than_a_cold_one() {
         containers: vec!["mp4".into()],
         video_codecs: vec!["h264".into()],
         max_height: Some(480),
+        hls_fmp4_hevc: hevc,
         ..ClientCaps::default()
     };
     let body = json!({
         "file": file,
-        "caps": { "containers": ["mp4"], "video_codecs": ["h264"], "max_height": 480, "hdr": false },
+        "caps": { "containers": ["mp4"], "video_codecs": ["h264"], "max_height": 480, "hdr": false, "hls_fmp4_hevc": hevc },
         "media_kind": "movie",
         "media_id": 1,
         "sub": "e2e",
@@ -320,13 +338,14 @@ async fn preencoded_play_needs_no_ffmpeg_and_starts_faster_than_a_cold_one() {
         pre_playlist, live_playlist,
         "same playlist as the finished live session"
     );
-    let segments = pre_playlist.lines().filter(|l| l.ends_with(".ts")).count();
+    let is_segment = |l: &&str| !l.is_empty() && !l.starts_with('#');
+    let segments = pre_playlist.lines().filter(is_segment).count();
     assert!(
         segments >= (CLIP_SECS / 2) as usize - 1,
         "{segments} segments"
     );
     // Every segment is there already (a seek to the end is a file read).
-    let last = pre_playlist.lines().rfind(|l| l.ends_with(".ts")).unwrap();
+    let last = pre_playlist.lines().rfind(is_segment).unwrap();
     let base = pre_grant["manifestUrl"]
         .as_str()
         .unwrap()
@@ -335,11 +354,30 @@ async fn preencoded_play_needs_no_ffmpeg_and_starts_faster_than_a_cold_one() {
     let (status, last_bytes) = get(&app, &format!("{base}{last}")).await;
     assert_eq!(status, StatusCode::OK);
     assert!(!last_bytes.is_empty());
+    if hevc {
+        assert!(pre_playlist.contains("#EXT-X-MAP:URI=\"init.mp4\""));
+        let (status, init) = get(&app, &format!("{base}init.mp4")).await;
+        assert_eq!(status, StatusCode::OK);
+        // init + first segment is a playable HEVC file under Apple's tag.
+        let joined = tmp.path().join("joined.mp4");
+        std::fs::write(&joined, [init, pre_seg.clone()].concat()).unwrap();
+        let out = std::process::Command::new(ffmpeg.replace("ffmpeg", "ffprobe"))
+            .args(["-v", "error", "-select_streams", "v:0"])
+            .args(["-show_entries", "stream=codec_name,codec_tag_string"])
+            .args(["-of", "csv=p=0"])
+            .arg(&joined)
+            .output()
+            .unwrap();
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "hevc,hvc1");
+    } else {
+        assert!(!pre_playlist.contains("#EXT-X-MAP"));
+    }
     drop(someone_else);
 
     println!();
     println!(
-        "── pre-encode e2e (this machine, software encoder libx264, synthetic {CLIP_SECS}s 720p→480p clip) ──"
+        "── pre-encode e2e (this machine, software encoder {}, synthetic {CLIP_SECS}s 720p→480p clip) ──",
+        if hevc { "libx265" } else { "libx264" }
     );
     println!(
         "cold Play, request → first segment received:         {:>7.1} ms",

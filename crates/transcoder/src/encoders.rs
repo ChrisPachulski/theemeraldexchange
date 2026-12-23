@@ -8,6 +8,7 @@
 //! so it is tested against a fixture, never a live ffmpeg.
 
 use crate::args::HwEncoder;
+use crate::plan::{ReencodePolicy, VideoCodec};
 
 /// The set of H.264 encoders ffmpeg reported.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -221,6 +222,117 @@ pub async fn vaapi_full_hw_supported(ffmpeg_bin: &str) -> bool {
     matches!(result, Ok(out) if out.status.success())
 }
 
+/// Synthetic source for the opt-in codec probe. 320x240, not the 64x64 the
+/// H.264 smoke test uses: hardware HEVC/AV1 encoders reject frames below their
+/// minimum coded size (128x128 or larger, per driver).
+const REENCODE_PROBE_SOURCE: &str = "color=c=black:s=320x240:r=30:d=0.5";
+
+/// The argv of the boot smoke test for re-encoding to `codec` on `family`: a
+/// half-second black clip through the SAME device init, upload filter,
+/// encoder options ([`crate::args::push_encoder_tuning`]), rate flags and
+/// forced-keyframe expression a real session uses, discarded via `-f null`.
+/// Mirroring production is the point: an encoder that merely exists, or that
+/// opens but rejects one of our options (an unsupported rate-control mode, a
+/// missing low-power entrypoint), must fail HERE and fall back to H.264 at
+/// boot rather than crash-loop the first session that picks it.
+pub(crate) fn reencode_smoke_args(family: HwEncoder, codec: VideoCodec) -> Vec<String> {
+    let mut a: Vec<String> = ["-hide_banner", "-loglevel", "error", "-nostdin"]
+        .map(String::from)
+        .to_vec();
+    let mut push = |items: &[&str]| a.extend(items.iter().map(|s| s.to_string()));
+    match family {
+        HwEncoder::Vaapi => push(&["-vaapi_device", crate::args::VAAPI_RENDER_NODE]),
+        HwEncoder::Qsv => push(&["-init_hw_device", "qsv=hw", "-filter_hw_device", "hw"]),
+        _ => {}
+    }
+    push(&["-f", "lavfi", "-i", REENCODE_PROBE_SOURCE, "-vf"]);
+    push(&[match family {
+        HwEncoder::Vaapi => "format=nv12,hwupload",
+        HwEncoder::Qsv => "format=nv12,hwupload=extra_hw_frames=64",
+        _ => "format=yuv420p",
+    }]);
+    push(&["-c:v", family.encoder_for(codec)]);
+    crate::args::push_encoder_tuning(&mut a, family, codec, false);
+    let (br, maxrate, bufsize) = crate::args::rate_control(
+        codec,
+        Some(240),
+        None,
+        None,
+        crate::args::CodecRateRatios::default(),
+    );
+    a.extend([
+        "-b:v".to_string(),
+        format!("{br}k"),
+        "-maxrate".to_string(),
+        format!("{maxrate}k"),
+        "-bufsize".to_string(),
+        format!("{bufsize}k"),
+        "-force_key_frames".to_string(),
+        format!("expr:gte(t,n_forced*{})", crate::args::HLS_SEGMENT_SECS),
+        "-f".to_string(),
+        "null".to_string(),
+        "-".to_string(),
+    ]);
+    a
+}
+
+/// Resolve the operator's requested re-encode codecs
+/// (`TRANSCODER_REENCODE_CODECS`, in preference order) against what actually
+/// encodes on `family`, by running [`reencode_smoke_args`] once per codec.
+///
+/// A codec that fails is dropped with ONE warning here at boot, and every
+/// re-encode that would have used it is H.264 exactly as before the flag.
+/// AV1 is only ever probed on a family with a HARDWARE AV1 encoder: CPU AV1
+/// (libsvtav1) is far too slow for an on-demand session, so on the CPU and
+/// VideoToolbox families an AV1 request is dropped without running anything.
+/// Nothing is probed (and nothing is logged) when `requested` is empty, the
+/// default.
+pub async fn probe_reencode_codecs(
+    ffmpeg_bin: &str,
+    family: HwEncoder,
+    requested: &[VideoCodec],
+) -> ReencodePolicy {
+    let mut usable = Vec::new();
+    for &codec in requested {
+        if codec == VideoCodec::H264 || usable.contains(&codec) {
+            continue;
+        }
+        let encoder = family.encoder_for(codec);
+        if codec == VideoCodec::Av1 && !family.has_hw_encoder_for(codec) {
+            tracing::warn!(
+                ?family,
+                "AV1 re-encode requested but this encoder family has no hardware AV1 \
+                 encoder; live sessions never use CPU AV1, keeping the next codec"
+            );
+            continue;
+        }
+        let mut cmd = tokio::process::Command::new(ffmpeg_bin);
+        cmd.args(reencode_smoke_args(family, codec));
+        match output_retrying_etxtbsy(&mut cmd).await {
+            Ok(out) if out.status.success() => usable.push(codec),
+            Ok(out) => {
+                let stderr = String::from_utf8_lossy(&out.stderr);
+                tracing::warn!(
+                    codec = codec.name(),
+                    encoder,
+                    status = %out.status,
+                    stderr = %stderr.trim().chars().take(600).collect::<String>(),
+                    "re-encode codec failed its boot smoke test; falling back to H.264 for it"
+                );
+            }
+            Err(e) => {
+                tracing::warn!(
+                    codec = codec.name(),
+                    encoder,
+                    error = %e,
+                    "re-encode codec smoke test could not run; falling back to H.264 for it"
+                );
+            }
+        }
+    }
+    ReencodePolicy::resolve(requested, |c| usable.contains(&c))
+}
+
 /// Run `ffmpeg -encoders` and parse the result. Best-effort: any failure to
 /// launch ffmpeg yields an empty set (caller falls back to CPU and logs).
 pub async fn detect(ffmpeg_bin: &str) -> AvailableEncoders {
@@ -416,5 +528,108 @@ Encoders:
         assert!(!validated.nvenc);
         assert!(!validated.videotoolbox);
         assert!(validated.libx264);
+    }
+    // ── Opt-in HEVC/AV1 re-encode probe ─────────────────────────────────────
+
+    #[test]
+    fn reencode_smoke_args_mirror_the_production_encoder_block() {
+        let args = |family, codec| reencode_smoke_args(family, codec).join(" ");
+        // The deployed shape: hevc_vaapi with the exact session options, so a
+        // driver that rejects -low_power / QVBR fails the probe at boot.
+        assert_eq!(
+            args(HwEncoder::Vaapi, VideoCodec::Hevc),
+            "-hide_banner -loglevel error -nostdin -vaapi_device /dev/dri/renderD128 \
+             -f lavfi -i color=c=black:s=320x240:r=30:d=0.5 -vf format=nv12,hwupload \
+             -c:v hevc_vaapi -low_power 1 -rc_mode QVBR -global_quality 25 -profile:v main \
+             -tag:v hvc1 -b:v 1400k -maxrate 2100k -bufsize 4200k \
+             -force_key_frames expr:gte(t,n_forced*2) -f null -"
+        );
+        assert_eq!(
+            args(HwEncoder::Vaapi, VideoCodec::Av1),
+            "-hide_banner -loglevel error -nostdin -vaapi_device /dev/dri/renderD128 \
+             -f lavfi -i color=c=black:s=320x240:r=30:d=0.5 -vf format=nv12,hwupload \
+             -c:v av1_vaapi -rc_mode VBR -b:v 1200k -maxrate 1800k -bufsize 3600k \
+             -force_key_frames expr:gte(t,n_forced*2) -f null -"
+        );
+        assert_eq!(
+            args(HwEncoder::Qsv, VideoCodec::Hevc),
+            "-hide_banner -loglevel error -nostdin -init_hw_device qsv=hw -filter_hw_device hw \
+             -f lavfi -i color=c=black:s=320x240:r=30:d=0.5 \
+             -vf format=nv12,hwupload=extra_hw_frames=64 -c:v hevc_qsv -preset fast \
+             -profile:v main -forced_idr 1 -tag:v hvc1 -b:v 1400k -maxrate 2100k -bufsize 4200k \
+             -force_key_frames expr:gte(t,n_forced*2) -f null -"
+        );
+        assert_eq!(
+            args(HwEncoder::Cpu, VideoCodec::Hevc),
+            "-hide_banner -loglevel error -nostdin -f lavfi \
+             -i color=c=black:s=320x240:r=30:d=0.5 -vf format=yuv420p -c:v libx265 \
+             -preset veryfast -profile:v main -forced-idr 1 \
+             -x265-params open-gop=0:repeat-headers=1:log-level=error -tag:v hvc1 -b:v 1400k \
+             -maxrate 2100k -bufsize 4200k -force_key_frames expr:gte(t,n_forced*2) -f null -"
+        );
+    }
+
+    #[tokio::test]
+    async fn probe_keeps_requested_codecs_whose_smoke_test_passes() {
+        use VideoCodec::{Av1, Hevc};
+        // `true` exits 0 for any argv: every smoke test that RUNS passes.
+        let p = |family, req: Vec<VideoCodec>| async move {
+            probe_reencode_codecs("true", family, &req).await.codecs
+        };
+        assert_eq!(p(HwEncoder::Vaapi, vec![Hevc, Av1]).await, vec![Hevc, Av1]);
+        // The operator's order is the preference order.
+        assert_eq!(p(HwEncoder::Qsv, vec![Av1, Hevc]).await, vec![Av1, Hevc]);
+        assert_eq!(p(HwEncoder::Nvenc, vec![Hevc]).await, vec![Hevc]);
+        // Flag off: nothing requested, nothing enabled (and nothing run).
+        assert_eq!(p(HwEncoder::Vaapi, vec![]).await, vec![]);
+    }
+
+    #[tokio::test]
+    async fn probe_never_enables_cpu_av1_for_live_sessions() {
+        use VideoCodec::{Av1, Hevc};
+        // Even with a binary whose every test "passes": the CPU family (and
+        // VideoToolbox, which has no AV1 encoder) keep AV1 off; HEVC stays.
+        for family in [HwEncoder::Cpu, HwEncoder::VideoToolbox] {
+            let policy = probe_reencode_codecs("true", family, &[Hevc, Av1]).await;
+            assert_eq!(policy.codecs, vec![Hevc], "{family:?}");
+            let policy = probe_reencode_codecs("true", family, &[Av1]).await;
+            assert!(policy.codecs.is_empty(), "{family:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn probe_falls_back_to_h264_when_the_encoder_fails_or_ffmpeg_is_missing() {
+        use VideoCodec::{Av1, Hevc};
+        // `false` exits 1: the encoder is listed but does not work here (the
+        // Alder Lake av1_vaapi shape). An empty policy is H.264 only.
+        for bin in ["false", "/nonexistent/ffmpeg"] {
+            let policy = probe_reencode_codecs(bin, HwEncoder::Vaapi, &[Hevc, Av1]).await;
+            assert_eq!(policy, ReencodePolicy::h264_only(), "{bin}");
+        }
+    }
+
+    #[tokio::test]
+    async fn probe_keeps_hevc_when_only_av1_fails() {
+        use VideoCodec::{Av1, Hevc};
+        // A fake ffmpeg that fails exactly when asked for av1_vaapi: the
+        // expected NAS result for TRANSCODER_REENCODE_CODECS=hevc,av1.
+        use std::io::Write;
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("fake_ffmpeg_av1_fails.sh");
+        let mut f = std::fs::File::create(&path).unwrap();
+        write!(
+            f,
+            "#!/bin/sh\nfor a in \"$@\"; do [ \"$a\" = av1_vaapi ] && exit 1; done\nexit 0\n"
+        )
+        .unwrap();
+        f.sync_all().unwrap();
+        drop(f);
+        let mut perms = std::fs::metadata(&path).unwrap().permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(&path, perms).unwrap();
+        let policy =
+            probe_reencode_codecs(path.to_str().unwrap(), HwEncoder::Vaapi, &[Hevc, Av1]).await;
+        assert_eq!(policy.codecs, vec![Hevc]);
     }
 }

@@ -105,6 +105,9 @@ pub struct CapsProfile {
     pub aac_max_channels: i64,
     #[serde(default)]
     pub hls_fmp4_hevc: bool,
+    /// Omitted when false, so every profile recorded without it keeps its key.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hls_fmp4_av1: bool,
     #[serde(default)]
     pub native_hls: bool,
     #[serde(default)]
@@ -148,6 +151,7 @@ impl CapsProfile {
             max_bitrate: caps.max_bitrate,
             aac_max_channels: caps.aac_max_channels,
             hls_fmp4_hevc: caps.hls_fmp4_hevc,
+            hls_fmp4_av1: caps.hls_fmp4_av1,
             native_hls: caps.native_hls,
             alt_audio: caps.alt_audio,
             dolby_vision: caps.dolby_vision,
@@ -177,6 +181,7 @@ impl CapsProfile {
             audio_codecs: self.audio_codecs.clone(),
             aac_max_channels: self.aac_max_channels,
             hls_fmp4_hevc: self.hls_fmp4_hevc,
+            hls_fmp4_av1: self.hls_fmp4_av1,
             native_hls: self.native_hls,
             alt_audio: self.alt_audio,
             dolby_vision: self.dolby_vision,
@@ -329,6 +334,7 @@ mod tests {
             audio_codecs: vec!["aac".into(), "eac3".into()],
             aac_max_channels: 6,
             hls_fmp4_hevc: true,
+            hls_fmp4_av1: true,
             native_hls: true,
             alt_audio: false,
             dolby_vision: true,

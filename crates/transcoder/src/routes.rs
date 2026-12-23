@@ -35,8 +35,8 @@ use serde_json::{Value, json};
 use crate::concurrency::Busy;
 use crate::langid::{LangId, LangIdRequest};
 use crate::plan::{
-    TranscodePlan, needs_audio_start_probe, plan_sidecar_subtitle, plan_transcode,
-    plan_transcode_forced, reencode_late_packet_configured_audio,
+    TranscodePlan, needs_audio_start_probe, plan_sidecar_subtitle, plan_transcode_forced_with,
+    plan_transcode_with, reencode_late_packet_configured_audio,
 };
 use crate::session::{SIDECAR_SUBTITLE_NAME, SessionManager, StartError, StartOpts, segment_index};
 
@@ -599,10 +599,13 @@ pub(crate) async fn resolve_plan(
         .max_bitrate
         .filter(|bps| *bps > 0)
         .and_then(|bps| u32::try_from(bps / 1000).ok());
+    // The re-encode codec policy is H.264-only unless the operator opted in
+    // (TRANSCODER_REENCODE_CODECS) AND the boot probe proved the encoder.
+    let policy = sessions.reencode_policy();
     let mut plan = if force_transcode {
-        plan_transcode_forced(&row, caps)
+        plan_transcode_forced_with(&row, caps, policy)
     } else {
-        plan_transcode(&row, caps)
+        plan_transcode_with(&row, caps, policy)
     };
 
     // A copied AC-3/E-AC-3 track that starts late breaks the fMP4 init segment
@@ -2999,5 +3002,162 @@ mod tests {
         let v: Value = serde_json::from_slice(&body).unwrap();
         assert_eq!(v["active"], 1);
         assert_eq!(v["sessions"].as_array().unwrap().len(), 1);
+    }
+    // ── Opt-in HEVC re-encode (TRANSCODER_REENCODE_CODECS) through the grant ──
+
+    /// 4K H.264 in mkv: over every test client's 1080p `max_height`, so the
+    /// video is RE-ENCODED whatever the client decodes.
+    fn four_k_grant(caps: Value, media_id: i64) -> String {
+        let mut file = h264_file();
+        file.video_codec = Some("h264".into());
+        file.video_height = Some(2160);
+        json!({
+            "file": file,
+            "caps": caps,
+            "media_kind": "movie",
+            "media_id": media_id,
+            "sub": "plex:42",
+            "start_secs": 0
+        })
+        .to_string()
+    }
+
+    async fn post_grant(app: axum::Router, body: String) -> Value {
+        let resp = app
+            .oneshot(
+                HttpRequest::builder()
+                    .method("POST")
+                    .uri("/api/transcode/grant")
+                    .header("content-type", "application/json")
+                    .body(Body::from(body))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let body = axum::body::to_bytes(resp.into_body(), 64 * 1024)
+            .await
+            .unwrap();
+        serde_json::from_slice(&body).unwrap()
+    }
+
+    async fn native_get(app: axum::Router, uri: String) -> String {
+        let resp = app
+            .oneshot(
+                HttpRequest::builder()
+                    .uri(uri)
+                    .header("user-agent", "AppleCoreMedia/1.0.0 (Apple TV)")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let body = axum::body::to_bytes(resp.into_body(), 1024 * 1024)
+            .await
+            .unwrap();
+        String::from_utf8(body.to_vec()).unwrap()
+    }
+
+    fn hevc_fmp4_caps() -> Value {
+        json!({
+            "containers": ["mp4"],
+            "video_codecs": ["h264", "hevc"],
+            "max_height": 1080,
+            "hls_fmp4_hevc": true,
+            "native_hls": true
+        })
+    }
+
+    #[tokio::test]
+    async fn grant_reencodes_to_h264_mpegts_while_the_flag_is_off() {
+        // The default policy: even a client advertising fMP4 HEVC gets the
+        // H.264 MPEG-TS re-encode it always got.
+        let tmp = tempfile::tempdir().unwrap();
+        let state = state_with(
+            &tmp,
+            Caps {
+                max_total: 4,
+                max_cpu: 4,
+            },
+            PrincipalMode::Off,
+        );
+        assert!(state.sessions.reencode_policy().codecs.is_empty());
+        let v = post_grant(router(state), four_k_grant(hevc_fmp4_caps(), 11)).await;
+        assert_eq!(v["plan"]["segment_format"], "mpeg_ts", "{v}");
+        assert_eq!(
+            v["plan"]["video"]["EncodeH264"]["scale_to_height"], 1080,
+            "{v}"
+        );
+    }
+
+    #[tokio::test]
+    async fn grant_reencodes_to_hevc_fmp4_when_enabled_and_the_client_decodes_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut state = state_with(
+            &tmp,
+            Caps {
+                max_total: 4,
+                max_cpu: 4,
+            },
+            PrincipalMode::Off,
+        );
+        state
+            .sessions
+            .set_reencode_policy(crate::plan::ReencodePolicy {
+                codecs: vec![crate::plan::VideoCodec::Hevc],
+            });
+        let app = router(state);
+
+        // A client WITHOUT the fMP4 HEVC bit: unchanged H.264.
+        let plain = post_grant(
+            app.clone(),
+            four_k_grant(
+                json!({ "containers": ["mp4"], "video_codecs": ["h264"], "max_height": 1080 }),
+                12,
+            ),
+        )
+        .await;
+        assert_eq!(plain["plan"]["segment_format"], "mpeg_ts", "{plain}");
+        assert!(plain["plan"]["video"]["EncodeH264"].is_object(), "{plain}");
+
+        // A client WITH it: HEVC in fMP4.
+        let v = post_grant(app.clone(), four_k_grant(hevc_fmp4_caps(), 13)).await;
+        assert_eq!(v["plan"]["segment_format"], "fmp4", "{v}");
+        assert_eq!(v["plan"]["video"]["Encode"]["codec"], "hevc", "{v}");
+        assert_eq!(v["plan"]["video"]["Encode"]["scale_to_height"], 1080, "{v}");
+
+        // The native client's playlists describe that stream: a master that
+        // names the codec, and a finite fMP4 VOD media playlist with the init
+        // segment map (the title is 100 s: 50 uniform 2 s segments).
+        let id = v["sessionId"].as_str().unwrap();
+        let base = format!("/api/transcode/session/{id}");
+        let media = native_get(app.clone(), format!("{base}/media.m3u8")).await;
+        assert!(
+            media.starts_with(
+                "#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-TARGETDURATION:2\n#EXT-X-MEDIA-SEQUENCE:0\n\
+                 #EXT-X-PLAYLIST-TYPE:VOD\n#EXT-X-MAP:URI=\"init.mp4\"\n\
+                 #EXTINF:2.000000,\nseg_00000.m4s\n"
+            ),
+            "{media}"
+        );
+        assert_eq!(media.matches("#EXTINF:2.000000,").count(), 50, "{media}");
+        assert!(
+            media.ends_with("seg_00049.m4s\n#EXT-X-ENDLIST\n"),
+            "{media}"
+        );
+        let index = native_get(app, format!("{base}/index.m3u8")).await;
+        if index.contains("#EXT-X-STREAM-INF") {
+            // Trick-play master (TRANSCODER_TRICKPLAY, default on).
+            assert!(
+                index.contains("CODECS=\"hvc1.1.6.L123.90,mp4a.40.2\"\nmedia.m3u8\n"),
+                "{index}"
+            );
+        } else {
+            assert_eq!(
+                index, media,
+                "without trick-play the index IS the media list"
+            );
+        }
     }
 }

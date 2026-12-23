@@ -237,3 +237,867 @@ fn production_argv_produces_playable_hls() {
         "segment has no decodable video stream (ffprobe reported {codec_type:?})"
     );
 }
+
+// ─────────────────────────────────────────────────────────────────────────
+// Opt-in HEVC / AV1 re-encode (TRANSCODER_REENCODE_CODECS), REAL encodes.
+//
+// What is proven here is the CPU-family argv (libx265, libsvtav1): the HLS
+// muxer flags, the fMP4 init segment, the forced-IDR segment grid and its
+// agreement with the manifest the session manager synthesizes for native
+// clients, the resume and crash-resume respawns, and the boot probe. The
+// HARDWARE argv (hevc_vaapi, hevc_qsv, hevc_nvenc, hevc_videotoolbox and the
+// av1_* encoders) cannot run without the device and is snapshot-tested only
+// (src/args.rs `reencode_codec_tests`).
+// ─────────────────────────────────────────────────────────────────────────
+
+mod reencode_codecs {
+    use super::*;
+    use std::path::PathBuf;
+    use std::time::{Duration, Instant};
+
+    use media_core::capability::ClientCaps;
+    use media_core::models::MediaFileRow;
+    use transcoder::args::{ArgSpec, ffmpeg_args_for};
+    use transcoder::concurrency::{Caps, Limiter};
+    use transcoder::encoders::probe_reencode_codecs;
+    use transcoder::plan::{ReencodePolicy, VideoCodec, plan_transcode_with};
+    use transcoder::session::{SessionManager, StartOpts};
+
+    /// Fixture length. An integer, because the probe row's duration (and so
+    /// the synthesized manifest) is whole seconds.
+    const CLIP_SECS: u32 = 7;
+    const SEGMENT_SECS: f64 = 2.0;
+
+    fn toolchain(test: &str, encoder: &str) -> Option<(String, String)> {
+        let ffmpeg = ffmpeg_bin();
+        let ffprobe = ffprobe_bin();
+        if !runnable(&ffmpeg) || !runnable(&ffprobe) {
+            eprintln!("SKIP {test}: ffmpeg/ffprobe not runnable");
+            return None;
+        }
+        let listed = Command::new(&ffmpeg)
+            .args(["-hide_banner", "-encoders"])
+            .output()
+            .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+            .unwrap_or_default();
+        if !listed
+            .lines()
+            .any(|l| l.split_whitespace().nth(1) == Some(encoder))
+        {
+            eprintln!("SKIP {test}: this ffmpeg build has no {encoder}");
+            return None;
+        }
+        Some((ffmpeg, ffprobe))
+    }
+
+    /// A `CLIP_SECS` clip the planner must RE-ENCODE for any client: MPEG-4
+    /// part 2 video (no HLS copy path) with moving content and AAC audio.
+    fn make_clip(dir: &Path, rate: &str) -> PathBuf {
+        let out = dir.join(format!("clip_{}.mkv", rate.replace('/', "_")));
+        let status = Command::new(ffmpeg_bin())
+            .args([
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-y",
+                "-f",
+                "lavfi",
+                "-i",
+            ])
+            .arg(format!(
+                "testsrc2=size=320x240:rate={rate}:duration={CLIP_SECS}"
+            ))
+            .args(["-f", "lavfi", "-i"])
+            .arg(format!("sine=frequency=440:duration={CLIP_SECS}"))
+            .args([
+                "-c:v",
+                "mpeg4",
+                "-q:v",
+                "5",
+                "-pix_fmt",
+                "yuv420p",
+                "-c:a",
+                "aac",
+                "-shortest",
+            ])
+            .arg(&out)
+            .status()
+            .expect("spawn ffmpeg to build the clip");
+        assert!(status.success(), "ffmpeg failed to build the clip");
+        out
+    }
+
+    fn row(path: &Path) -> MediaFileRow {
+        MediaFileRow {
+            id: 1,
+            path: path.to_string_lossy().into_owned(),
+            size_bytes: std::fs::metadata(path).unwrap().len() as i64,
+            mtime: "0".into(),
+            container: Some("matroska".into()),
+            duration_secs: Some(i64::from(CLIP_SECS)),
+            video_codec: Some("mpeg4".into()),
+            video_height: Some(240),
+            video_profile: Some("Simple Profile".into()),
+            video_codec_tag: None,
+            hdr_format: None,
+            audio_tracks_json: r#"[{"index":1,"codec":"aac","channels":1,"language":"eng"}]"#
+                .into(),
+            subtitle_tracks_json: "[]".into(),
+            scanned_at: "0".into(),
+        }
+    }
+
+    /// The plan the REAL planner produces for an fMP4-capable web client with
+    /// `codec` enabled: never hand-built, so the test also proves the planner
+    /// and the args builder agree.
+    fn planned(clip: &Path, codec: VideoCodec) -> TranscodePlan {
+        let caps = ClientCaps {
+            containers: vec!["mp4".into()],
+            video_codecs: vec!["h264".into(), "hevc".into()],
+            max_height: Some(2160),
+            hls_fmp4_hevc: true,
+            hls_fmp4_av1: true,
+            ..ClientCaps::default()
+        };
+        let policy = ReencodePolicy {
+            codecs: vec![codec],
+        };
+        let plan = plan_transcode_with(&row(clip), &caps, &policy);
+        assert_eq!(plan.reencode_codec(), Some(codec), "{plan:?}");
+        assert!(
+            matches!(
+                plan,
+                TranscodePlan::Transcode {
+                    segment_format: SegmentFormat::Fmp4,
+                    ..
+                }
+            ),
+            "{plan:?}"
+        );
+        plan
+    }
+
+    fn run_ffmpeg(argv: &[String]) {
+        let out = Command::new(ffmpeg_bin())
+            .args(argv)
+            .output()
+            .expect("spawn real ffmpeg");
+        assert!(
+            out.status.success(),
+            "real ffmpeg rejected the production argv:\nargv={argv:?}\nstderr={}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    fn probe(args: &[&str], file: &Path) -> String {
+        let out = Command::new(ffprobe_bin())
+            .args(["-v", "error"])
+            .args(args)
+            .arg(file)
+            .output()
+            .expect("spawn ffprobe");
+        assert!(
+            out.status.success(),
+            "ffprobe failed on {file:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    }
+
+    /// `(segment name, EXTINF seconds)` for every media segment of a playlist.
+    fn segments(playlist: &str) -> Vec<(String, f64)> {
+        let mut out = Vec::new();
+        let mut pending = None;
+        for line in playlist.lines() {
+            if let Some(d) = line.strip_prefix("#EXTINF:") {
+                pending = d.trim_end_matches(',').parse::<f64>().ok();
+            } else if !line.starts_with('#') && !line.trim().is_empty() {
+                out.push((line.trim().to_string(), pending.take().expect("EXTINF")));
+            }
+        }
+        out
+    }
+
+    /// One fMP4 media segment made standalone by prefixing the init segment.
+    /// Returns `(first video packet is a keyframe, first pts, video seconds,
+    /// video frames)`.
+    fn inspect_segment(dir: &Path, name: &str) -> (bool, f64, f64, usize) {
+        let mut bytes = std::fs::read(dir.join("init.mp4")).expect("init.mp4");
+        bytes.extend(std::fs::read(dir.join(name)).unwrap_or_else(|e| panic!("{name}: {e}")));
+        let joined = dir.join(format!("{name}.standalone.mp4"));
+        std::fs::write(&joined, bytes).unwrap();
+        let packets = probe(
+            &[
+                "-select_streams",
+                "v:0",
+                "-show_entries",
+                "packet=pts_time,duration_time,flags",
+                "-of",
+                "csv=p=0",
+            ],
+            &joined,
+        );
+        std::fs::remove_file(&joined).unwrap();
+        // Some muxer/codec pairs leave packet durations unset ("N/A"); such
+        // a packet lasts one frame, taken from a neighbour or the pts spacing.
+        let rows: Vec<(f64, Option<f64>, bool)> = packets
+            .lines()
+            .filter(|l| !l.trim().is_empty())
+            .map(|l| {
+                let f: Vec<&str> = l.split(',').collect();
+                (
+                    f[0].parse().expect("pts_time"),
+                    f[1].parse().ok(),
+                    f[2].contains('K'),
+                )
+            })
+            .collect();
+        assert!(!rows.is_empty(), "{name} holds no video packets");
+        // Packets are in decode order; presentation starts at the lowest pts.
+        let first_pts = rows.iter().map(|r| r.0).fold(f64::INFINITY, f64::min);
+        let last_pts = rows.iter().map(|r| r.0).fold(f64::NEG_INFINITY, f64::max);
+        let typical = rows
+            .iter()
+            .find_map(|r| r.1)
+            .unwrap_or((last_pts - first_pts) / (rows.len().max(2) - 1) as f64);
+        let seconds: f64 = rows.iter().map(|r| r.1.unwrap_or(typical)).sum();
+        (rows[0].2, first_pts, seconds, rows.len())
+    }
+
+    /// Video frames in the source clip (the count every output must keep).
+    fn clip_frames(clip: &Path) -> usize {
+        probe(
+            &[
+                "-count_packets",
+                "-select_streams",
+                "v:0",
+                "-show_entries",
+                "stream=nb_read_packets",
+                "-of",
+                "csv=p=0",
+            ],
+            clip,
+        )
+        .trim()
+        .trim_end_matches(',')
+        .parse()
+        .expect("clip frame count")
+    }
+
+    /// First presentation time of `stream` in `file`, read WITHOUT edit lists
+    /// (`-ignore_editlist`, a no-op for MPEG-TS): what hls.js and browser MSE
+    /// see, since both ignore them.
+    fn first_pts(file: &Path, stream: &str) -> f64 {
+        probe(
+            &[
+                "-ignore_editlist",
+                "1",
+                "-select_streams",
+                stream,
+                "-show_entries",
+                "packet=pts_time",
+                "-of",
+                "csv=p=0",
+            ],
+            file,
+        )
+        .lines()
+        .filter_map(|l| l.split(',').next()?.trim().parse::<f64>().ok())
+        .fold(f64::INFINITY, f64::min)
+    }
+
+    /// `video first pts - audio first pts` of a session's first segment.
+    fn av_offset(dir: &Path, first_segment: &str) -> f64 {
+        let file = if first_segment.ends_with(".m4s") {
+            let mut bytes = std::fs::read(dir.join("init.mp4")).expect("init.mp4");
+            bytes.extend(std::fs::read(dir.join(first_segment)).unwrap());
+            let joined = dir.join("av_offset.mp4");
+            std::fs::write(&joined, bytes).unwrap();
+            joined
+        } else {
+            dir.join(first_segment)
+        };
+        first_pts(&file, "v:0") - first_pts(&file, "a:0")
+    }
+
+    /// Output frame count check. ffmpeg pads the end of a constant-rate
+    /// encode with at most one duplicated frame when the source's timestamps
+    /// are millisecond-rounded (Matroska, i.e. most of a real library), so
+    /// the output holds the source's frames or one more; never fewer.
+    fn assert_all_frames(got: usize, source: usize, what: &str) {
+        assert!(
+            got == source || got == source + 1,
+            "{what}: {got} frames out for {source} in"
+        );
+    }
+
+    fn wait_for_endlist(playlist: &Path) -> String {
+        let deadline = Instant::now() + Duration::from_secs(180);
+        loop {
+            let text = std::fs::read_to_string(playlist).unwrap_or_default();
+            if text.contains("#EXT-X-ENDLIST") {
+                return text;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "the real encode never finished; playlist so far:\n{text}"
+            );
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+
+    fn start_opts(clip: &Path, plan: TranscodePlan, media_id: i64, start_secs: u64) -> StartOpts {
+        StartOpts {
+            media_kind: "movie".into(),
+            media_id,
+            sub: "test:real".into(),
+            input_path: clip.to_string_lossy().into_owned(),
+            plan,
+            start_secs,
+            source_codec: Some("mpeg4".into()),
+            source_profile: None,
+            source_avg_kbps: None,
+            client_max_kbps: None,
+            duration_secs: Some(i64::from(CLIP_SECS)),
+            owner: None,
+            subtitle: None,
+            audio_tracks: row(clip).audio_tracks(),
+        }
+    }
+
+    /// The headline case: a REAL session (session manager -> real ffmpeg ->
+    /// libx265) for the planner's HEVC plan, checked against the manifest the
+    /// session manager synthesizes for native clients BEFORE any segment
+    /// exists. Then a resumed session, whose init segment must be the same
+    /// bytes.
+    #[test]
+    fn hevc_session_output_matches_the_synthesized_fmp4_manifest() {
+        let test = "hevc_session_output_matches_the_synthesized_fmp4_manifest";
+        let Some((ffmpeg, _)) = toolchain(test, "libx265") else {
+            return;
+        };
+        let tmp = tempfile::tempdir().expect("tmpdir");
+        let clip = make_clip(tmp.path(), "24");
+        let rt = tokio::runtime::Runtime::new().expect("tokio runtime");
+        let mgr = SessionManager::new(
+            Limiter::new(Caps {
+                max_total: 4,
+                max_cpu: 4,
+            }),
+            ffmpeg,
+            tmp.path().join("sessions"),
+            HwEncoder::Cpu,
+        );
+
+        let id = rt
+            .block_on(mgr.start(start_opts(&clip, planned(&clip, VideoCodec::Hevc), 1, 0)))
+            .expect("start the HEVC session");
+        let playlist = rt.block_on(mgr.manifest_path(&id)).expect("manifest path");
+        let dir = playlist.parent().unwrap().to_path_buf();
+        let on_disk = wait_for_endlist(&playlist);
+
+        // 1) ffmpeg's own playlist: fMP4 with the init map.
+        assert!(
+            on_disk.contains("#EXT-X-MAP:URI=\"init.mp4\""),
+            "no init segment map:\n{on_disk}"
+        );
+        assert!(std::fs::metadata(dir.join("init.mp4")).unwrap().len() > 100);
+
+        // 2) codec hevc, tag hvc1, Main profile, 8-bit 4:2:0.
+        let stream = probe(
+            &[
+                "-select_streams",
+                "v:0",
+                "-show_entries",
+                "stream=codec_name,codec_tag_string,profile,pix_fmt",
+                "-of",
+                "default=nw=1",
+            ],
+            &playlist,
+        );
+        for want in [
+            "codec_name=hevc",
+            "codec_tag_string=hvc1",
+            "profile=Main",
+            "pix_fmt=yuv420p",
+        ] {
+            assert!(
+                stream.lines().any(|l| l == want),
+                "missing {want}:\n{stream}"
+            );
+        }
+
+        // 3) The synthesized VOD manifest lists exactly the segments on disk,
+        //    with the durations they really have.
+        let synthesized = rt
+            .block_on(mgr.vod_manifest(&id))
+            .expect("a re-encode session synthesizes its VOD manifest");
+        assert!(
+            synthesized.contains("#EXT-X-MAP:URI=\"init.mp4\""),
+            "{synthesized}"
+        );
+        let want = segments(&synthesized);
+        let got = segments(&on_disk);
+        assert_eq!(
+            want.iter().map(|s| &s.0).collect::<Vec<_>>(),
+            got.iter().map(|s| &s.0).collect::<Vec<_>>(),
+            "segment lists differ:\nsynthesized:\n{synthesized}\non disk:\n{on_disk}"
+        );
+        assert_eq!(want.len(), 4, "ceil(7 s / 2 s): {synthesized}");
+        let frame = 1.0 / 24.0;
+        let mut frames = 0;
+        for (i, ((name, want_secs), (_, ffmpeg_secs))) in want.iter().zip(&got).enumerate() {
+            // Every full segment is EXACTLY the synthesized 2 s. The final
+            // one carries the remainder of a duration the probe row only
+            // knows in whole seconds (and ffmpeg's EXTINF there runs to the
+            // end of the longer stream, the audio), so it agrees to within a
+            // tenth of a second, as it does for H.264 sessions.
+            let tolerance = if i + 1 == want.len() { 0.1 } else { 0.001 };
+            assert!(
+                (want_secs - ffmpeg_secs).abs() < tolerance,
+                "{name}: synthesized EXTINF {want_secs} vs ffmpeg's {ffmpeg_secs}"
+            );
+            let (starts_on_keyframe, first_pts, secs, count) = inspect_segment(&dir, name);
+            assert!(starts_on_keyframe, "{name} does not start with a keyframe");
+            // Full segments hold exactly 2 s of video; the last one may hold
+            // the one padding frame (see `assert_all_frames`).
+            let slack = if i + 1 == want.len() {
+                1.5 * frame
+            } else {
+                frame / 2.0
+            };
+            assert!(
+                (secs - want_secs).abs() < slack,
+                "{name}: holds {secs} s of video, manifest says {want_secs}"
+            );
+            // Cut exactly on the 2 s grid (a constant decode-delay offset is
+            // the same for every segment, so compare against segment 0).
+            let (_, pts0, _, _) = inspect_segment(&dir, &want[0].0);
+            let on_grid = (first_pts - pts0) - i as f64 * SEGMENT_SECS;
+            assert!(
+                on_grid.abs() < 0.001,
+                "{name} starts {on_grid} s off the grid"
+            );
+            frames += count;
+        }
+        let source_frames = clip_frames(&clip);
+        assert_eq!(source_frames, 7 * 24, "fixture: 7 s at 24 fps");
+        assert_all_frames(frames, source_frames, "segments");
+        // No edit lists: every timestamp a player needs is in the fragments.
+        let init = std::fs::read(dir.join("init.mp4")).unwrap();
+        assert!(
+            !init.windows(4).any(|w| w == b"elst"),
+            "the init segment must not carry edit lists"
+        );
+
+        // 4) Playable end to end: the playlist decodes cleanly, all frames.
+        let decode = Command::new(ffmpeg_bin())
+            .args(["-v", "error", "-xerror", "-i"])
+            .arg(&playlist)
+            .args(["-map", "0:v:0", "-f", "null", "-"])
+            .output()
+            .expect("decode the playlist");
+        assert!(
+            decode.status.success() && decode.stderr.is_empty(),
+            "playlist does not decode cleanly: {}",
+            String::from_utf8_lossy(&decode.stderr)
+        );
+        let counted = probe(
+            &[
+                "-count_frames",
+                "-select_streams",
+                "v:0",
+                "-show_entries",
+                "stream=nb_read_frames",
+                "-of",
+                "csv=p=0",
+            ],
+            &playlist,
+        );
+        // (ffprobe lists the stream once per HLS program: take the first.)
+        let decoded: usize = counted
+            .lines()
+            .find_map(|l| l.trim().trim_end_matches(',').parse().ok())
+            .expect("decoded frame count");
+        assert_eq!(decoded, frames, "the playlist decodes every muxed frame");
+
+        // 5) A RESUMED session (seek to 4 s): numbered on the same grid, and
+        //    its init segment is byte-identical, so a player that cached
+        //    init.mp4 keeps decoding across the respawn.
+        let resumed = rt
+            .block_on(mgr.start(start_opts(&clip, planned(&clip, VideoCodec::Hevc), 2, 4)))
+            .expect("start the resumed session");
+        let resumed_playlist = rt.block_on(mgr.manifest_path(&resumed)).unwrap();
+        let resumed_dir = resumed_playlist.parent().unwrap().to_path_buf();
+        let resumed_on_disk = wait_for_endlist(&resumed_playlist);
+        let names: Vec<String> = segments(&resumed_on_disk)
+            .into_iter()
+            .map(|s| s.0)
+            .collect();
+        assert_eq!(
+            names,
+            ["seg_00002.m4s", "seg_00003.m4s"],
+            "a 4 s resume starts at segment 2:\n{resumed_on_disk}"
+        );
+        assert_eq!(
+            std::fs::read(resumed_dir.join("init.mp4")).unwrap(),
+            init,
+            "the init segment must not change across a respawn"
+        );
+        for name in &names {
+            assert!(
+                inspect_segment(&resumed_dir, name).0,
+                "resumed {name} does not start with a keyframe"
+            );
+        }
+        // The native manifest still covers the WHOLE title and points at the
+        // resume offset.
+        let resumed_synth = rt.block_on(mgr.vod_manifest(&resumed)).unwrap();
+        assert!(resumed_synth.contains("#EXT-X-START:TIME-OFFSET=4.000000"));
+        assert_eq!(segments(&resumed_synth).len(), 4);
+
+        rt.block_on(mgr.stop(&id));
+        rt.block_on(mgr.stop(&resumed));
+    }
+
+    /// Crash-resume at the argv level, as the supervisor does it: the dead
+    /// child's finished segments stay, and a new ffmpeg APPENDS to the same
+    /// directory (`-ss` at the frontier, `-start_number` at the first listed
+    /// segment).
+    #[test]
+    fn hevc_crash_resume_appends_to_the_same_fmp4_playlist() {
+        let test = "hevc_crash_resume_appends_to_the_same_fmp4_playlist";
+        if toolchain(test, "libx265").is_none() {
+            return;
+        }
+        let tmp = tempfile::tempdir().expect("tmpdir");
+        let clip = make_clip(tmp.path(), "24");
+        let dir = tmp.path().join("session");
+        std::fs::create_dir_all(&dir).unwrap();
+        let plan = planned(&clip, VideoCodec::Hevc);
+        let input = clip.to_string_lossy().into_owned();
+        let session_dir = dir.to_string_lossy().into_owned();
+        let spec = |start_secs: u64| ArgSpec {
+            plan: &plan,
+            input: &input,
+            session_dir: &session_dir,
+            start_secs,
+            encoder: HwEncoder::Cpu,
+            hw_decode: false,
+            source_codec: Some("mpeg4"),
+            media_kind: "movie",
+            start_number: 0,
+            source_avg_kbps: None,
+            client_max_kbps: None,
+        };
+        run_ffmpeg(&ffmpeg_args_for(&spec(0)));
+        let playlist = dir.join("index.m3u8");
+        let first = std::fs::read_to_string(&playlist).unwrap();
+        assert_eq!(segments(&first).len(), 4, "{first}");
+        let init = std::fs::read(dir.join("init.mp4")).unwrap();
+
+        // The crash: the child died while writing segment 2. Segments 0 and 1
+        // are listed and complete; nothing after them survives.
+        let mut listed = 0;
+        let mut kept = String::new();
+        let mut lines = first.lines();
+        while let Some(line) = lines.next() {
+            if line.starts_with("#EXT-X-ENDLIST") {
+                continue;
+            }
+            if line.starts_with("#EXTINF:") {
+                let name = lines.next().unwrap();
+                listed += 1;
+                if listed <= 2 {
+                    kept.push_str(&format!("{line}\n{name}\n"));
+                }
+                continue;
+            }
+            kept.push_str(line);
+            kept.push('\n');
+        }
+        std::fs::write(&playlist, kept).unwrap();
+        std::fs::remove_file(dir.join("seg_00002.m4s")).unwrap();
+        std::fs::remove_file(dir.join("seg_00003.m4s")).unwrap();
+
+        // The respawn: resume at 2 segments * 2 s, appending.
+        run_ffmpeg(&ffmpeg_args_for(&spec(4)));
+        let after = std::fs::read_to_string(&playlist).unwrap();
+        let names: Vec<String> = segments(&after).into_iter().map(|s| s.0).collect();
+        assert_eq!(
+            names,
+            [
+                "seg_00000.m4s",
+                "seg_00001.m4s",
+                "seg_00002.m4s",
+                "seg_00003.m4s"
+            ],
+            "the new child must continue the numbering:\n{after}"
+        );
+        let seam = after.find("seg_00001.m4s").unwrap();
+        assert!(
+            after[seam..].contains("#EXT-X-DISCONTINUITY"),
+            "ffmpeg marks the seam before the first appended segment:\n{after}"
+        );
+        assert!(after.contains("#EXT-X-ENDLIST"), "{after}");
+        assert_eq!(after.matches("#EXT-X-MAP").count(), 1, "{after}");
+        assert_eq!(
+            std::fs::read(dir.join("init.mp4")).unwrap(),
+            init,
+            "the rewritten init segment must match the one the old segments use"
+        );
+        let mut frames = 0;
+        for name in &names {
+            let (starts_on_keyframe, _, _, count) = inspect_segment(&dir, name);
+            assert!(starts_on_keyframe, "{name} does not start with a keyframe");
+            frames += count;
+        }
+        assert_all_frames(frames, clip_frames(&clip), "old + appended segments");
+    }
+
+    /// A/V sync of a RESUMED session with COPIED audio. After `-ss`, a copied
+    /// audio track starts at the demuxer's seek point, before the re-encoded
+    /// video; MPEG-TS (the proven H.264 path) carries that lead in its PTS.
+    /// The HEVC fMP4 session must present the same lead to a player that
+    /// ignores edit lists (hls.js, browser MSE), not hide it in the init
+    /// segment: resumed-minus-fresh A/V offset must match the H.264 MPEG-TS
+    /// session's for the same resume point.
+    #[test]
+    fn hevc_fmp4_resume_keeps_the_av_alignment_of_the_mpegts_path() {
+        let test = "hevc_fmp4_resume_keeps_the_av_alignment_of_the_mpegts_path";
+        if toolchain(test, "libx265").is_none() || toolchain(test, "libx264").is_none() {
+            return;
+        }
+        let tmp = tempfile::tempdir().expect("tmpdir");
+        let clip = make_clip(tmp.path(), "24");
+        let input = clip.to_string_lossy().into_owned();
+        let hevc = planned(&clip, VideoCodec::Hevc);
+        // The planner copies this AAC track (the case under test).
+        assert!(
+            matches!(
+                &hevc,
+                TranscodePlan::Transcode {
+                    audio: AudioOp::Copy,
+                    ..
+                }
+            ),
+            "{hevc:?}"
+        );
+        let h264 = plan_transcode_with(
+            &row(&clip),
+            &ClientCaps {
+                containers: vec!["mp4".into()],
+                video_codecs: vec!["h264".into()],
+                ..ClientCaps::default()
+            },
+            &ReencodePolicy::h264_only(),
+        );
+        assert_eq!(h264.reencode_codec(), Some(VideoCodec::H264));
+
+        let run = |plan: &TranscodePlan, label: &str, start_secs: u64| -> (PathBuf, String) {
+            let dir = tmp.path().join(label);
+            std::fs::create_dir_all(&dir).unwrap();
+            run_ffmpeg(&ffmpeg_args_for(&ArgSpec {
+                plan,
+                input: &input,
+                session_dir: &dir.to_string_lossy(),
+                start_secs,
+                encoder: HwEncoder::Cpu,
+                hw_decode: false,
+                source_codec: Some("mpeg4"),
+                media_kind: "movie",
+                start_number: start_secs / 2,
+                source_avg_kbps: None,
+                client_max_kbps: None,
+            }));
+            let playlist = std::fs::read_to_string(dir.join("index.m3u8")).unwrap();
+            let first = segments(&playlist).remove(0).0;
+            (dir, first)
+        };
+        // An off-keyframe resume point, so the copied audio leads the video.
+        let (hevc_fresh, hevc_fresh_seg) = run(&hevc, "hevc_fresh", 0);
+        let (hevc_resumed, hevc_resumed_seg) = run(&hevc, "hevc_resumed", 4);
+        let (h264_fresh, h264_fresh_seg) = run(&h264, "h264_fresh", 0);
+        let (h264_resumed, h264_resumed_seg) = run(&h264, "h264_resumed", 4);
+        assert_eq!(hevc_resumed_seg, "seg_00002.m4s");
+        assert_eq!(h264_resumed_seg, "seg_00002.ts");
+
+        let hevc_shift =
+            av_offset(&hevc_resumed, &hevc_resumed_seg) - av_offset(&hevc_fresh, &hevc_fresh_seg);
+        let h264_shift =
+            av_offset(&h264_resumed, &h264_resumed_seg) - av_offset(&h264_fresh, &h264_fresh_seg);
+        if h264_shift.abs() < 0.05 {
+            eprintln!(
+                "NOTE {test}: this ffmpeg build seeks the copied audio to within \
+                 {h264_shift} s of the video, so the fixture has no lead to preserve"
+            );
+        }
+        let frame = 1.0 / 24.0;
+        assert!(
+            (hevc_shift - h264_shift).abs() < frame,
+            "a resumed HEVC fMP4 session shifts audio against video by {hevc_shift} s, \
+             the MPEG-TS session by {h264_shift} s: the lead of the copied audio was lost"
+        );
+
+        // And the init segment does not depend on where the child started,
+        // copied audio included.
+        assert_eq!(
+            std::fs::read(hevc_fresh.join("init.mp4")).unwrap(),
+            std::fs::read(hevc_resumed.join("init.mp4")).unwrap(),
+            "init.mp4 must be identical for a fresh and a resumed child"
+        );
+    }
+
+    /// NTSC frame rates do not land on whole seconds. The forced keyframe is
+    /// the first frame at or after each 2 s mark, so every cut stays within
+    /// one frame of the synthesized grid and never drifts.
+    #[test]
+    fn hevc_cuts_stay_within_a_frame_of_the_grid_at_ntsc_rates() {
+        let test = "hevc_cuts_stay_within_a_frame_of_the_grid_at_ntsc_rates";
+        if toolchain(test, "libx265").is_none() {
+            return;
+        }
+        let tmp = tempfile::tempdir().expect("tmpdir");
+        let clip = make_clip(tmp.path(), "30000/1001");
+        let dir = tmp.path().join("session");
+        std::fs::create_dir_all(&dir).unwrap();
+        let plan = planned(&clip, VideoCodec::Hevc);
+        run_ffmpeg(&ffmpeg_args_for(&ArgSpec {
+            plan: &plan,
+            input: &clip.to_string_lossy(),
+            session_dir: &dir.to_string_lossy(),
+            start_secs: 0,
+            encoder: HwEncoder::Cpu,
+            hw_decode: false,
+            source_codec: Some("mpeg4"),
+            media_kind: "movie",
+            start_number: 0,
+            source_avg_kbps: None,
+            client_max_kbps: None,
+        }));
+        let on_disk = std::fs::read_to_string(dir.join("index.m3u8")).unwrap();
+        let segs = segments(&on_disk);
+        assert_eq!(segs.len(), 4, "{on_disk}");
+        let frame = 1001.0 / 30000.0;
+        let (_, pts0, _, _) = inspect_segment(&dir, &segs[0].0);
+        for (i, (name, extinf)) in segs.iter().enumerate() {
+            let (starts_on_keyframe, first_pts, _, _) = inspect_segment(&dir, name);
+            assert!(starts_on_keyframe, "{name} does not start with a keyframe");
+            let late = (first_pts - pts0) - i as f64 * SEGMENT_SECS;
+            assert!(
+                (0.0..frame + 0.001).contains(&(late + 0.0005)),
+                "{name} starts {late} s after its grid slot (one frame is {frame} s)"
+            );
+            if i + 1 < segs.len() {
+                assert!(
+                    (extinf - SEGMENT_SECS).abs() <= frame + 0.001,
+                    "{name}: EXTINF {extinf}"
+                );
+            }
+        }
+    }
+
+    /// The offline pre-encoder's CPU AV1 argv (never used by a live session).
+    /// libsvtav1 (ffmpeg 6.x) ignores forced keyframes, so the GOP is pinned
+    /// by `keyint=2s`, which SVT-AV1 turns into `2 * fps + 1` frames at an
+    /// integer frame rate. Segments therefore start on a keyframe and are
+    /// playable, but run up to one frame over 2 s: ffmpeg's OWN playlist is
+    /// exact, while the uniform synthesized manifest must not be used with
+    /// this encoder (it never is: the boot probe keeps CPU AV1 out of live
+    /// sessions).
+    #[test]
+    fn av1_libsvtav1_argv_produces_keyframe_aligned_fmp4() {
+        let test = "av1_libsvtav1_argv_produces_keyframe_aligned_fmp4";
+        if toolchain(test, "libsvtav1").is_none() {
+            return;
+        }
+        let tmp = tempfile::tempdir().expect("tmpdir");
+        let clip = make_clip(tmp.path(), "24");
+        let dir = tmp.path().join("session");
+        std::fs::create_dir_all(&dir).unwrap();
+        let plan = planned(&clip, VideoCodec::Av1);
+        run_ffmpeg(&ffmpeg_args_for(&ArgSpec {
+            plan: &plan,
+            input: &clip.to_string_lossy(),
+            session_dir: &dir.to_string_lossy(),
+            start_secs: 0,
+            encoder: HwEncoder::Cpu,
+            hw_decode: false,
+            source_codec: Some("mpeg4"),
+            media_kind: "movie",
+            start_number: 0,
+            source_avg_kbps: None,
+            client_max_kbps: None,
+        }));
+        let playlist = dir.join("index.m3u8");
+        let on_disk = std::fs::read_to_string(&playlist).unwrap();
+        assert!(on_disk.contains("#EXT-X-MAP:URI=\"init.mp4\""), "{on_disk}");
+        let stream = probe(
+            &[
+                "-select_streams",
+                "v:0",
+                "-show_entries",
+                "stream=codec_name,codec_tag_string,pix_fmt",
+                "-of",
+                "default=nw=1",
+            ],
+            &playlist,
+        );
+        for want in ["codec_name=av1", "codec_tag_string=av01", "pix_fmt=yuv420p"] {
+            assert!(
+                stream.lines().any(|l| l == want),
+                "missing {want}:\n{stream}"
+            );
+        }
+        let segs = segments(&on_disk);
+        assert_eq!(segs.len(), 4, "{on_disk}");
+        let frame = 1.0 / 24.0;
+        let mut frames = 0;
+        for (i, (name, extinf)) in segs.iter().enumerate() {
+            let (starts_on_keyframe, _, secs, count) = inspect_segment(&dir, name);
+            assert!(starts_on_keyframe, "{name} does not start with a keyframe");
+            // ffmpeg's playlist describes the segment it wrote.
+            assert!(
+                (secs - extinf).abs() < frame / 2.0,
+                "{name}: {secs} vs {extinf}"
+            );
+            if i + 1 < segs.len() {
+                assert!(
+                    (SEGMENT_SECS - 0.001..SEGMENT_SECS + frame + 0.001).contains(extinf),
+                    "{name}: EXTINF {extinf} is not 2 s (+ at most one frame)"
+                );
+            }
+            frames += count;
+        }
+        assert_all_frames(frames, clip_frames(&clip), "segments");
+    }
+
+    /// The boot probe against the real binary: libx265 passes its smoke test
+    /// (the exact production encoder options), and CPU AV1 is never enabled
+    /// for live sessions even though libsvtav1 would encode.
+    #[test]
+    fn boot_probe_enables_libx265_and_never_cpu_av1() {
+        let test = "boot_probe_enables_libx265_and_never_cpu_av1";
+        let Some((ffmpeg, _)) = toolchain(test, "libx265") else {
+            return;
+        };
+        let rt = tokio::runtime::Runtime::new().expect("tokio runtime");
+        let policy = rt.block_on(probe_reencode_codecs(
+            &ffmpeg,
+            HwEncoder::Cpu,
+            &[VideoCodec::Hevc, VideoCodec::Av1],
+        ));
+        assert_eq!(policy.codecs, vec![VideoCodec::Hevc]);
+        // No GPU on a CI/dev box: the hardware smoke tests must FAIL cleanly
+        // (H.264 fallback), not hang or panic. Skipped where a render node
+        // exists, since the encoder might genuinely work there.
+        if !Path::new("/dev/dri/renderD128").exists() {
+            let policy = rt.block_on(probe_reencode_codecs(
+                &ffmpeg,
+                HwEncoder::Vaapi,
+                &[VideoCodec::Hevc, VideoCodec::Av1],
+            ));
+            assert_eq!(policy, ReencodePolicy::h264_only());
+        }
+    }
+}

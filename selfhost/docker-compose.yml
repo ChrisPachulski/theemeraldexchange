@@ -209,6 +209,11 @@ services:
       # ffmpeg may only read under the media mount; boot refuses without it.
       TRANSCODER_MEDIA_ROOT: "/media"
       TRANSCODER_HW_ENCODER: "${TRANSCODER_HW_ENCODER:-cpu}"
+      # Re-encode codecs in preference order: h264 (default) | hevc | hevc,av1.
+      # Off by default; verify on your own clients before enabling (DEPLOY.md
+      # "HEVC / AV1 re-encode"). On the CPU encoder hevc means libx265, which
+      # is several times slower than libx264.
+      TRANSCODER_REENCODE_CODECS: "${TRANSCODER_REENCODE_CODECS:-h264}"
       INTERNAL_PRINCIPAL_SECRET: "${INTERNAL_PRINCIPAL_SECRET}"
       MEDIA_INTERNAL_PRINCIPAL_MODE: "enforce"
       RUST_LOG: "transcoder=info"

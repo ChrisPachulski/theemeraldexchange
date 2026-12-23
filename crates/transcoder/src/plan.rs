@@ -51,6 +51,60 @@ const IMAGE_SUBTITLE_CODECS: &[&str] = &[
     "vobsub",
 ];
 
+/// Output codec of a video RE-ENCODE.
+///
+/// `H264` is the historical (and default) target, delivered in MPEG-TS. `Hevc`
+/// and `Av1` are opt-in ([`ReencodePolicy`], `TRANSCODER_REENCODE_CODECS`,
+/// default off): same picture at fewer bits, delivered in fMP4 segments to a
+/// client that advertised it can decode them there.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VideoCodec {
+    H264,
+    Hevc,
+    Av1,
+}
+
+impl VideoCodec {
+    /// Parse one `TRANSCODER_REENCODE_CODECS` token (case-insensitive).
+    pub fn parse(s: &str) -> Option<VideoCodec> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "h264" | "avc" => Some(VideoCodec::H264),
+            "hevc" | "h265" => Some(VideoCodec::Hevc),
+            "av1" => Some(VideoCodec::Av1),
+            _ => None,
+        }
+    }
+
+    /// Lowercase name, as used in logs and plan reasons.
+    pub fn name(self) -> &'static str {
+        match self {
+            VideoCodec::H264 => "h264",
+            VideoCodec::Hevc => "hevc",
+            VideoCodec::Av1 => "av1",
+        }
+    }
+}
+
+/// The shared shape of a plain (non-Dolby-Vision) video re-encode, whichever
+/// [`VideoOp`] variant carries it. See [`VideoOp::reencode`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Reencode {
+    pub codec: VideoCodec,
+    pub scale_to_height: Option<i64>,
+    pub tone_map: bool,
+    pub burn_subtitle_index: Option<i64>,
+    pub source_height: Option<i64>,
+}
+
+impl Reencode {
+    /// Height of the encoded picture: the scale target when down-scaling,
+    /// else the source's own height.
+    pub fn output_height(&self) -> Option<i64> {
+        self.scale_to_height.or(self.source_height)
+    }
+}
+
 /// What to do with the video stream.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub enum VideoOp {
@@ -75,6 +129,20 @@ pub enum VideoOp {
         burn_subtitle_index: Option<i64>,
         source_height: Option<i64>,
     },
+    /// Re-encode to `codec`: the same pipeline as [`VideoOp::EncodeH264`]
+    /// (identical scale / tone-map / burn semantics) with a different encoder.
+    /// The planner emits it ONLY for [`VideoCodec::Hevc`] / [`VideoCodec::Av1`],
+    /// always with fMP4 segments; an H.264 re-encode stays `EncodeH264`, so
+    /// the serialized plan and argv of every existing session are unchanged.
+    /// (`codec: H264` is accepted by the args builder and behaves exactly like
+    /// `EncodeH264`.)
+    Encode {
+        codec: VideoCodec,
+        scale_to_height: Option<i64>,
+        tone_map: bool,
+        burn_subtitle_index: Option<i64>,
+        source_height: Option<i64>,
+    },
     /// Re-encode a **Dolby Vision** source to H.264 SDR via libplacebo, which
     /// APPLIES the DV RPU metadata (`apply_dolbyvision`) before tone-mapping to
     /// BT.709. Profile 5 (single-layer, no HDR10-compatible base) is the reason
@@ -91,6 +159,117 @@ pub enum VideoOp {
         /// Probe height of the source — keys the H.264 bitrate ladder.
         source_height: Option<i64>,
     },
+}
+
+impl VideoOp {
+    /// The plain re-encode this op describes, or `None` for a copy and for the
+    /// Dolby Vision libplacebo route (which has its own fixed H.264 pipeline).
+    pub fn reencode(&self) -> Option<Reencode> {
+        match *self {
+            VideoOp::EncodeH264 {
+                scale_to_height,
+                tone_map,
+                burn_subtitle_index,
+                source_height,
+            } => Some(Reencode {
+                codec: VideoCodec::H264,
+                scale_to_height,
+                tone_map,
+                burn_subtitle_index,
+                source_height,
+            }),
+            VideoOp::Encode {
+                codec,
+                scale_to_height,
+                tone_map,
+                burn_subtitle_index,
+                source_height,
+            } => Some(Reencode {
+                codec,
+                scale_to_height,
+                tone_map,
+                burn_subtitle_index,
+                source_height,
+            }),
+            VideoOp::Copy | VideoOp::CopyDolbyVision { .. } | VideoOp::EncodeDolbyVision { .. } => {
+                None
+            }
+        }
+    }
+}
+
+/// Which codecs a video re-encode may target beyond H.264, in preference
+/// order. Empty (the default) means every re-encode is H.264, exactly as
+/// before the flag existed.
+///
+/// This is the RESOLVED policy: the operator's `TRANSCODER_REENCODE_CODECS`
+/// request intersected with what the boot-time encoder probe proved works for
+/// the selected encoder family (see [`ReencodePolicy::resolve`] and
+/// [`crate::encoders::probe_reencode_codecs`]). It is threaded into the
+/// planner as a parameter, like `dv_passthrough`, so the test matrix never
+/// touches process env.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ReencodePolicy {
+    /// Usable non-H.264 codecs, most preferred first. H.264 is never listed:
+    /// it is the implicit fallback when the client can decode none of these.
+    pub codecs: Vec<VideoCodec>,
+}
+
+/// Env var naming the re-encode codecs: a comma list in PREFERENCE order, e.g.
+/// `h264` (default), `hevc`, `hevc,av1`, `av1,hevc`. `h264` entries are
+/// accepted and ignored (H.264 is always the fallback).
+pub const REENCODE_CODECS_ENV: &str = "TRANSCODER_REENCODE_CODECS";
+
+impl ReencodePolicy {
+    /// H.264 only: today's behavior.
+    pub fn h264_only() -> Self {
+        Self::default()
+    }
+
+    /// Parse a `TRANSCODER_REENCODE_CODECS` value into the REQUESTED codecs in
+    /// the operator's preference order. Unknown tokens and `h264` are dropped,
+    /// duplicates collapse onto their first position; unset / empty / `h264`
+    /// yields an empty list (feature off).
+    pub fn parse_requested(value: &str) -> Vec<VideoCodec> {
+        let mut out = Vec::new();
+        for codec in value.split(',').filter_map(VideoCodec::parse) {
+            if codec != VideoCodec::H264 && !out.contains(&codec) {
+                out.push(codec);
+            }
+        }
+        out
+    }
+
+    /// The requested codecs from [`REENCODE_CODECS_ENV`]. Read once at boot.
+    pub fn requested_from_env() -> Vec<VideoCodec> {
+        Self::parse_requested(&std::env::var(REENCODE_CODECS_ENV).unwrap_or_default())
+    }
+
+    /// Keep each requested codec whose encoder the probe proved (`works`),
+    /// preserving the requested order.
+    pub fn resolve(requested: &[VideoCodec], works: impl Fn(VideoCodec) -> bool) -> Self {
+        ReencodePolicy {
+            codecs: requested
+                .iter()
+                .copied()
+                .filter(|c| *c != VideoCodec::H264 && works(*c))
+                .collect(),
+        }
+    }
+
+    /// The codec to re-encode to for this client: the first policy codec the
+    /// client advertised it can decode in fMP4 HLS, else H.264.
+    pub fn pick(&self, caps: &ClientCaps) -> VideoCodec {
+        self.codecs
+            .iter()
+            .copied()
+            .find(|c| match c {
+                VideoCodec::Hevc => caps.hls_fmp4_hevc,
+                VideoCodec::Av1 => caps.hls_fmp4_av1,
+                VideoCodec::H264 => false,
+            })
+            .unwrap_or(VideoCodec::H264)
+    }
 }
 
 /// What to do with the audio stream.
@@ -140,7 +319,8 @@ pub const DOWNMIX_AAC_BITRATE_KBPS: u32 = 256;
 ///
 /// MPEG-TS is the default (H.264-only delivery: hls.js transmuxes TS→fMP4
 /// itself but its transmuxer DEMUXES ONLY H.264). fMP4 is selected when (and
-/// only when) the plan copies an HEVC stream — HEVC must arrive already in
+/// only when) the output video is NOT H.264: an HEVC copy, or an opt-in
+/// HEVC/AV1 re-encode ([`VideoOp::Encode`]). Those must arrive already in
 /// fMP4 for hls.js/MSE (and Apple's HLS spec requires fMP4 for HEVC too).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Default)]
 #[serde(rename_all = "snake_case")]
@@ -208,10 +388,25 @@ impl TranscodePlan {
         matches!(
             self,
             TranscodePlan::Transcode {
-                video: VideoOp::EncodeH264 { .. } | VideoOp::EncodeDolbyVision { .. },
+                video: VideoOp::EncodeH264 { .. }
+                    | VideoOp::Encode { .. }
+                    | VideoOp::EncodeDolbyVision { .. },
                 ..
             }
         )
+    }
+
+    /// Codec of the video this plan DELIVERS when it re-encodes: `Some` for
+    /// every re-encode (the Dolby Vision route is always H.264), `None` for a
+    /// copy or direct play.
+    pub fn reencode_codec(&self) -> Option<VideoCodec> {
+        match self {
+            TranscodePlan::Transcode { video, .. } => match video {
+                VideoOp::EncodeDolbyVision { .. } => Some(VideoCodec::H264),
+                other => other.reencode().map(|r| r.codec),
+            },
+            TranscodePlan::DirectPlay { .. } => None,
+        }
     }
 }
 
@@ -350,13 +545,30 @@ pub fn plan_sidecar_subtitle(file: &MediaFileRow) -> Option<SidecarSubtitle> {
 ///
 /// Pure and deterministic — see the module-level test matrix.
 pub fn plan_transcode(file: &MediaFileRow, caps: &ClientCaps) -> TranscodePlan {
+    plan_transcode_with(file, caps, &ReencodePolicy::h264_only())
+}
+
+/// [`plan_transcode`] with an explicit [`ReencodePolicy`]: a video re-encode
+/// targets the first policy codec the client can decode in fMP4 HLS instead
+/// of H.264. With the default (empty) policy this IS `plan_transcode`.
+pub fn plan_transcode_with(
+    file: &MediaFileRow,
+    caps: &ClientCaps,
+    policy: &ReencodePolicy,
+) -> TranscodePlan {
     let decision = decide(file, caps);
     if decision.direct_play {
         return TranscodePlan::DirectPlay {
             reason: decision.reason,
         };
     }
-    plan_transcode_ops(file, caps, decision.reason)
+    plan_transcode_ops_policy(
+        file,
+        caps,
+        decision.reason,
+        dv_passthrough_enabled(),
+        policy,
+    )
 }
 
 /// Like [`plan_transcode`] but never returns `DirectPlay`: the client has
@@ -364,7 +576,23 @@ pub fn plan_transcode(file: &MediaFileRow, caps: &ClientCaps) -> TranscodePlan {
 /// file resolves to a lossless copy-remux (h264→TS, hevc→fMP4) instead of a
 /// progressive grant. Per-stream copy-vs-reencode safety gates are unchanged.
 pub fn plan_transcode_forced(file: &MediaFileRow, caps: &ClientCaps) -> TranscodePlan {
-    plan_transcode_ops(file, caps, "forced buffered delivery".to_string())
+    plan_transcode_forced_with(file, caps, &ReencodePolicy::h264_only())
+}
+
+/// [`plan_transcode_forced`] with an explicit [`ReencodePolicy`] (see
+/// [`plan_transcode_with`]).
+pub fn plan_transcode_forced_with(
+    file: &MediaFileRow,
+    caps: &ClientCaps,
+    policy: &ReencodePolicy,
+) -> TranscodePlan {
+    plan_transcode_ops_policy(
+        file,
+        caps,
+        "forced buffered delivery".to_string(),
+        dv_passthrough_enabled(),
+        policy,
+    )
 }
 
 /// True when the probed HDR label marks the source as Dolby Vision. media-core's
@@ -403,17 +631,37 @@ fn dv_passthrough_enabled() -> bool {
     )
 }
 
+#[cfg(test)]
 fn plan_transcode_ops(file: &MediaFileRow, caps: &ClientCaps, reason: String) -> TranscodePlan {
     plan_transcode_ops_with(file, caps, reason, dv_passthrough_enabled())
 }
 
-/// The env-independent core — `dv_passthrough` is threaded as a parameter so
-/// the test matrix never mutates process env (tests run in parallel).
+/// The H.264-only core, kept for the pre-policy test matrix.
+#[cfg(test)]
 fn plan_transcode_ops_with(
     file: &MediaFileRow,
     caps: &ClientCaps,
     reason: String,
     dv_passthrough: bool,
+) -> TranscodePlan {
+    plan_transcode_ops_policy(
+        file,
+        caps,
+        reason,
+        dv_passthrough,
+        &ReencodePolicy::h264_only(),
+    )
+}
+
+/// The env-independent core — `dv_passthrough` and the re-encode `policy` are
+/// threaded as parameters so the test matrix never mutates process env (tests
+/// run in parallel).
+fn plan_transcode_ops_policy(
+    file: &MediaFileRow,
+    caps: &ClientCaps,
+    reason: String,
+    dv_passthrough: bool,
+    policy: &ReencodePolicy,
 ) -> TranscodePlan {
     // ── Subtitles. burn_index is always None now (image subs are dropped, not
     // burned), so subtitles no longer force a video re-encode on their own. ──
@@ -546,21 +794,35 @@ fn plan_transcode_ops_with(
     {
         VideoOp::Copy
     } else {
-        VideoOp::EncodeH264 {
-            scale_to_height,
-            tone_map,
-            burn_subtitle_index: burn_index,
-            source_height: file.video_height,
+        // Re-encode target: H.264 unless the (default-empty) policy names a
+        // codec this client advertised it decodes in fMP4 HLS. The Dolby
+        // Vision libplacebo route above is deliberately NOT covered: it
+        // returned already and stays H.264.
+        match policy.pick(caps) {
+            VideoCodec::H264 => VideoOp::EncodeH264 {
+                scale_to_height,
+                tone_map,
+                burn_subtitle_index: burn_index,
+                source_height: file.video_height,
+            },
+            codec => VideoOp::Encode {
+                codec,
+                scale_to_height,
+                tone_map,
+                burn_subtitle_index: burn_index,
+                source_height: file.video_height,
+            },
         }
     };
 
-    // An HEVC copy is only legal in fMP4 segments; every other plan (H.264
-    // copy or any re-encode) stays on MPEG-TS, the smallest-blast-radius
-    // default the whole serving path is proven on.
-    let segment_format = if is_hevc && video == VideoOp::Copy {
-        SegmentFormat::Fmp4
-    } else {
-        SegmentFormat::MpegTs
+    // Non-H.264 output is only legal in fMP4 segments: an HEVC copy, or an
+    // HEVC/AV1 re-encode. Every other plan (H.264 copy or H.264 re-encode)
+    // stays on MPEG-TS, the smallest-blast-radius default the whole serving
+    // path is proven on.
+    let segment_format = match &video {
+        VideoOp::Copy if is_hevc => SegmentFormat::Fmp4,
+        VideoOp::Encode { codec, .. } if *codec != VideoCodec::H264 => SegmentFormat::Fmp4,
+        _ => SegmentFormat::MpegTs,
     };
 
     // ── Audio ────────────────────────────────────────────────────────────
@@ -2485,5 +2747,419 @@ mod tests {
             TranscodePlan::Transcode { video, .. } => assert_eq!(video, VideoOp::Copy),
             other => panic!("expected copy-remux, got {other:?}"),
         }
+    }
+}
+
+/// The opt-in HEVC/AV1 re-encode matrix (`ReencodePolicy`): flag off is
+/// today's plan exactly; flag on × client capability × probe result.
+#[cfg(test)]
+mod reencode_codec_tests {
+    use super::*;
+
+    fn track(index: i64, codec: &str, channels: i64) -> AudioTrack {
+        AudioTrack {
+            index,
+            codec: Some(codec.into()),
+            channels: Some(channels),
+            language: Some("eng".into()),
+            title: None,
+        }
+    }
+
+    fn file(codec: &str, height: i64, hdr: Option<&str>, audio: Vec<AudioTrack>) -> MediaFileRow {
+        MediaFileRow {
+            id: 1,
+            path: "/library/movie.mkv".into(),
+            size_bytes: 1_000_000,
+            mtime: "0".into(),
+            container: Some("mkv".into()),
+            duration_secs: Some(7200),
+            video_codec: Some(codec.into()),
+            video_height: Some(height),
+            video_profile: Some("main".into()),
+            video_codec_tag: None,
+            hdr_format: hdr.map(str::to_string),
+            audio_tracks_json: serde_json::to_string(&audio).unwrap(),
+            subtitle_tracks_json: "[]".into(),
+            scanned_at: "0".into(),
+        }
+    }
+
+    /// A web client: mp4/h264 direct play, 1080p SDR, plus whichever fMP4
+    /// decode bits the test turns on.
+    fn caps(fmp4_hevc: bool, fmp4_av1: bool) -> ClientCaps {
+        ClientCaps {
+            containers: vec!["mp4".into()],
+            video_codecs: if fmp4_hevc {
+                vec!["h264".into(), "hevc".into()]
+            } else {
+                vec!["h264".into()]
+            },
+            max_height: Some(1080),
+            hls_fmp4_hevc: fmp4_hevc,
+            hls_fmp4_av1: fmp4_av1,
+            ..ClientCaps::default()
+        }
+    }
+
+    fn policy(codecs: &[VideoCodec]) -> ReencodePolicy {
+        ReencodePolicy {
+            codecs: codecs.to_vec(),
+        }
+    }
+
+    /// A source every client here must have RE-ENCODED: 4K H.264 over the
+    /// 1080p `max_height`.
+    fn four_k_h264() -> MediaFileRow {
+        file("h264", 2160, None, vec![track(1, "aac", 2)])
+    }
+
+    fn video_and_format(plan: &TranscodePlan) -> (VideoOp, SegmentFormat) {
+        match plan {
+            TranscodePlan::Transcode {
+                video,
+                segment_format,
+                ..
+            } => (video.clone(), *segment_format),
+            other => panic!("expected a transcode, got {other:?}"),
+        }
+    }
+
+    fn encode(codec: VideoCodec) -> VideoOp {
+        VideoOp::Encode {
+            codec,
+            scale_to_height: Some(1080),
+            tone_map: false,
+            burn_subtitle_index: None,
+            source_height: Some(2160),
+        }
+    }
+
+    const H264_4K_TO_1080: VideoOp = VideoOp::EncodeH264 {
+        scale_to_height: Some(1080),
+        tone_map: false,
+        burn_subtitle_index: None,
+        source_height: Some(2160),
+    };
+
+    #[test]
+    fn requested_codecs_parse_in_preference_order() {
+        use VideoCodec::*;
+        let p = ReencodePolicy::parse_requested;
+        assert_eq!(p(""), vec![]);
+        assert_eq!(p("h264"), vec![]);
+        assert_eq!(p("hevc"), vec![Hevc]);
+        assert_eq!(p("h264,hevc"), vec![Hevc]);
+        assert_eq!(p("hevc,av1"), vec![Hevc, Av1]);
+        // Order is the operator's preference; spelling and case are lenient.
+        assert_eq!(p(" AV1 , H265 "), vec![Av1, Hevc]);
+        // Duplicates collapse, unknown tokens are dropped.
+        assert_eq!(p("hevc,hevc,vp9,,av1"), vec![Hevc, Av1]);
+        assert_eq!(p("on"), vec![], "a truthy value is not a codec list");
+    }
+
+    #[test]
+    fn resolve_keeps_only_probed_codecs_in_requested_order() {
+        use VideoCodec::*;
+        let r = |req: &[VideoCodec], ok: &[VideoCodec]| {
+            ReencodePolicy::resolve(req, |c| ok.contains(&c)).codecs
+        };
+        assert_eq!(r(&[], &[Hevc, Av1]), vec![], "flag off: probe is moot");
+        assert_eq!(r(&[Hevc], &[Hevc]), vec![Hevc]);
+        assert_eq!(r(&[Hevc], &[]), vec![], "probe failed: H.264 only");
+        // The deployed NAS shape: hevc_vaapi works, av1_vaapi does not.
+        assert_eq!(r(&[Hevc, Av1], &[Hevc]), vec![Hevc]);
+        assert_eq!(r(&[Av1, Hevc], &[Hevc, Av1]), vec![Av1, Hevc]);
+        // H.264 is never a policy entry, even if a caller passes it.
+        assert_eq!(r(&[H264, Hevc], &[H264, Hevc]), vec![Hevc]);
+    }
+
+    #[test]
+    fn flag_off_is_todays_plan_for_every_client() {
+        // The default policy must reproduce plan_transcode exactly, including
+        // for a client that advertises BOTH fMP4 decode bits.
+        let sources = [
+            four_k_h264(),
+            file("hevc", 2160, Some("HDR10"), vec![track(1, "eac3", 6)]),
+            file("hevc", 1080, None, vec![track(1, "aac", 2)]),
+            file("vp9", 1080, None, vec![track(1, "aac", 2)]),
+            file("h264", 1080, None, vec![track(1, "dts", 6)]),
+        ];
+        for f in &sources {
+            for c in [caps(false, false), caps(true, false), caps(true, true)] {
+                let off = ReencodePolicy::h264_only();
+                assert_eq!(plan_transcode_with(f, &c, &off), plan_transcode(f, &c));
+                assert_eq!(
+                    plan_transcode_forced_with(f, &c, &off),
+                    plan_transcode_forced(f, &c)
+                );
+                assert_ne!(
+                    plan_transcode(f, &c).reencode_codec(),
+                    Some(VideoCodec::Hevc)
+                );
+            }
+        }
+        let (video, format) = video_and_format(&plan_transcode(&four_k_h264(), &caps(true, true)));
+        assert_eq!(video, H264_4K_TO_1080);
+        assert_eq!(format, SegmentFormat::MpegTs);
+    }
+
+    #[test]
+    fn hevc_policy_reencodes_to_hevc_fmp4_for_a_capable_client() {
+        let plan = plan_transcode_with(
+            &four_k_h264(),
+            &caps(true, false),
+            &policy(&[VideoCodec::Hevc]),
+        );
+        let (video, format) = video_and_format(&plan);
+        assert_eq!(video, encode(VideoCodec::Hevc));
+        assert_eq!(format, SegmentFormat::Fmp4, "HEVC is only legal in fMP4");
+        assert!(plan.reencodes_video(), "an HEVC re-encode IS a re-encode");
+        assert_eq!(plan.reencode_codec(), Some(VideoCodec::Hevc));
+    }
+
+    #[test]
+    fn hevc_policy_keeps_h264_for_a_client_without_fmp4_hevc() {
+        let plan = plan_transcode_with(
+            &four_k_h264(),
+            &caps(false, false),
+            &policy(&[VideoCodec::Hevc]),
+        );
+        assert_eq!(
+            video_and_format(&plan),
+            (H264_4K_TO_1080, SegmentFormat::MpegTs)
+        );
+        // ...and it is the very plan the flag-off path produces.
+        assert_eq!(plan, plan_transcode(&four_k_h264(), &caps(false, false)));
+        // Listing "hevc" as a direct-play codec is NOT the fMP4 HLS bit.
+        let mut c = caps(false, false);
+        c.video_codecs.push("hevc".into());
+        let plan = plan_transcode_with(&four_k_h264(), &c, &policy(&[VideoCodec::Hevc]));
+        assert_eq!(plan.reencode_codec(), Some(VideoCodec::H264));
+    }
+
+    #[test]
+    fn preference_order_and_client_bits_pick_the_codec() {
+        use VideoCodec::*;
+        let f = four_k_h264();
+        let pick = |pol: &[VideoCodec], hevc: bool, av1: bool| {
+            plan_transcode_with(&f, &caps(hevc, av1), &policy(pol))
+                .reencode_codec()
+                .unwrap()
+        };
+        // Default order (hevc,av1): HEVC wins when the client decodes both.
+        assert_eq!(pick(&[Hevc, Av1], true, true), Hevc);
+        // Operator-reversed order: AV1 wins.
+        assert_eq!(pick(&[Av1, Hevc], true, true), Av1);
+        // The client decodes only one of them: that one, whatever the order.
+        assert_eq!(pick(&[Hevc, Av1], false, true), Av1);
+        assert_eq!(pick(&[Av1, Hevc], true, false), Hevc);
+        // Probe dropped AV1 (the NAS shape): an AV1-only client gets H.264.
+        assert_eq!(pick(&[Hevc], false, true), H264);
+        assert_eq!(pick(&[Av1], true, false), H264);
+        assert_eq!(pick(&[Hevc, Av1], false, false), H264);
+    }
+
+    #[test]
+    fn av1_reencode_rides_fmp4() {
+        let plan = plan_transcode_with(
+            &four_k_h264(),
+            &caps(false, true),
+            &policy(&[VideoCodec::Av1]),
+        );
+        assert_eq!(
+            video_and_format(&plan),
+            (encode(VideoCodec::Av1), SegmentFormat::Fmp4)
+        );
+    }
+
+    #[test]
+    fn a_copyable_stream_is_still_copied_never_reencoded() {
+        // The policy only changes the codec of a re-encode that was going to
+        // happen anyway; it never turns a copy into an encode.
+        let pol = policy(&[VideoCodec::Hevc, VideoCodec::Av1]);
+        let hevc = file("hevc", 1080, None, vec![track(1, "aac", 2)]);
+        let (video, format) =
+            video_and_format(&plan_transcode_with(&hevc, &caps(true, true), &pol));
+        assert_eq!(video, VideoOp::Copy);
+        assert_eq!(format, SegmentFormat::Fmp4);
+        // H.264 in mkv: container-only mismatch, copy into MPEG-TS.
+        let h264 = file("h264", 1080, None, vec![track(1, "aac", 2)]);
+        let (video, format) =
+            video_and_format(&plan_transcode_with(&h264, &caps(true, true), &pol));
+        assert_eq!(video, VideoOp::Copy);
+        assert_eq!(format, SegmentFormat::MpegTs);
+    }
+
+    #[test]
+    fn direct_play_is_untouched_by_the_policy() {
+        let mut f = file("h264", 1080, None, vec![track(1, "aac", 2)]);
+        f.container = Some("mp4".into());
+        let plan = plan_transcode_with(&f, &caps(true, true), &policy(&[VideoCodec::Hevc]));
+        assert!(plan.is_direct_play());
+        assert_eq!(plan.reencode_codec(), None);
+    }
+
+    #[test]
+    fn tone_map_and_scale_carry_into_the_hevc_op() {
+        // 4K HDR10 HEVC to an SDR 1080p client: scale + tone-map, now to HEVC.
+        let f = file("hevc", 2160, Some("HDR10"), vec![track(1, "aac", 2)]);
+        let plan = plan_transcode_with(&f, &caps(true, false), &policy(&[VideoCodec::Hevc]));
+        let (video, format) = video_and_format(&plan);
+        assert_eq!(
+            video,
+            VideoOp::Encode {
+                codec: VideoCodec::Hevc,
+                scale_to_height: Some(1080),
+                tone_map: true,
+                burn_subtitle_index: None,
+                source_height: Some(2160),
+            }
+        );
+        assert_eq!(format, SegmentFormat::Fmp4);
+        // Same shape as the H.264 op it replaces, field for field.
+        let h264 = plan_transcode(&f, &caps(true, false));
+        let (h264_video, _) = video_and_format(&h264);
+        assert_eq!(
+            video.reencode().map(|r| (r.scale_to_height, r.tone_map)),
+            h264_video
+                .reencode()
+                .map(|r| (r.scale_to_height, r.tone_map))
+        );
+    }
+
+    #[test]
+    fn an_undeliverable_codec_and_a_bitrate_cap_both_reencode_to_hevc() {
+        let pol = policy(&[VideoCodec::Hevc]);
+        // VP9 has no HLS copy path: re-encode, unscaled.
+        let vp9 = file("vp9", 1080, None, vec![track(1, "aac", 2)]);
+        let plan = plan_transcode_with(&vp9, &caps(true, false), &pol);
+        assert_eq!(plan.reencode_codec(), Some(VideoCodec::Hevc));
+        // Over the client's bitrate cap (the web Quality pick): a copyable
+        // HEVC source is re-encoded, and to HEVC rather than H.264.
+        let mut hevc = file("hevc", 1080, None, vec![track(1, "aac", 2)]);
+        hevc.size_bytes = 9_000_000_000; // 10 Mbps over 7200 s
+        let capped = ClientCaps {
+            max_bitrate: Some(4_000_000),
+            ..caps(true, false)
+        };
+        for plan in [
+            plan_transcode_with(&hevc, &capped, &pol),
+            plan_transcode_forced_with(&hevc, &capped, &pol),
+        ] {
+            let (video, format) = video_and_format(&plan);
+            assert!(
+                matches!(
+                    video,
+                    VideoOp::Encode {
+                        codec: VideoCodec::Hevc,
+                        scale_to_height: None,
+                        ..
+                    }
+                ),
+                "{video:?}"
+            );
+            assert_eq!(format, SegmentFormat::Fmp4);
+        }
+    }
+
+    #[test]
+    fn dolby_vision_stays_on_the_h264_libplacebo_route() {
+        let f = file(
+            "hevc",
+            2160,
+            Some("Dolby Vision P5"),
+            vec![track(1, "aac", 2)],
+        );
+        let pol = policy(&[VideoCodec::Hevc, VideoCodec::Av1]);
+        let plan = plan_transcode_ops_policy(&f, &caps(true, true), "t".into(), false, &pol);
+        let (video, format) = video_and_format(&plan);
+        assert!(
+            matches!(video, VideoOp::EncodeDolbyVision { .. }),
+            "{video:?}"
+        );
+        assert_eq!(format, SegmentFormat::MpegTs);
+        assert_eq!(plan.reencode_codec(), Some(VideoCodec::H264));
+        assert_eq!(
+            plan,
+            plan_transcode_ops_policy(
+                &f,
+                &caps(true, true),
+                "t".into(),
+                false,
+                &ReencodePolicy::h264_only()
+            )
+        );
+    }
+
+    #[test]
+    fn late_ac3_protection_covers_a_reencoded_fmp4_plan() {
+        // The fMP4 init-segment hazard is about the CONTAINER, so an HEVC
+        // re-encode that copies AC-3 needs the same start-time probe.
+        let f = file("h264", 2160, None, vec![track(1, "ac3", 6)]);
+        let c = ClientCaps {
+            audio_codecs: vec!["aac".into(), "ac3".into()],
+            ..caps(true, false)
+        };
+        let mut plan = plan_transcode_with(&f, &c, &policy(&[VideoCodec::Hevc]));
+        assert!(needs_audio_start_probe(&plan, &f));
+        let starts = std::collections::HashMap::from([(1i64, 5.4f64)]);
+        assert_eq!(
+            reencode_late_packet_configured_audio(&mut plan, &f, &starts),
+            vec![1]
+        );
+        // The H.264/MPEG-TS plan for the same file never needed the probe.
+        assert!(!needs_audio_start_probe(&plan_transcode(&f, &c), &f));
+    }
+
+    #[test]
+    fn serialized_h264_plan_is_unchanged_and_hevc_is_additive() {
+        let h264 = plan_transcode(&four_k_h264(), &caps(true, false));
+        let v = serde_json::to_value(&h264).unwrap();
+        assert_eq!(
+            v["video"],
+            serde_json::json!({ "EncodeH264": {
+                "scale_to_height": 1080,
+                "tone_map": false,
+                "burn_subtitle_index": null,
+                "source_height": 2160,
+            }})
+        );
+        assert_eq!(v["segment_format"], "mpeg_ts");
+        let hevc = plan_transcode_with(
+            &four_k_h264(),
+            &caps(true, false),
+            &policy(&[VideoCodec::Hevc]),
+        );
+        let v = serde_json::to_value(&hevc).unwrap();
+        assert_eq!(
+            v["video"],
+            serde_json::json!({ "Encode": {
+                "codec": "hevc",
+                "scale_to_height": 1080,
+                "tone_map": false,
+                "burn_subtitle_index": null,
+                "source_height": 2160,
+            }})
+        );
+        assert_eq!(v["segment_format"], "fmp4");
+    }
+
+    #[test]
+    fn reencode_view_covers_both_encode_variants_only() {
+        assert_eq!(
+            H264_4K_TO_1080.reencode().map(|r| r.codec),
+            Some(VideoCodec::H264)
+        );
+        let r = encode(VideoCodec::Av1).reencode().unwrap();
+        assert_eq!(r.codec, VideoCodec::Av1);
+        assert_eq!(r.output_height(), Some(1080));
+        assert_eq!(VideoOp::Copy.reencode(), None);
+        assert_eq!(VideoOp::CopyDolbyVision { dv_profile: 8 }.reencode(), None);
+        let dv = VideoOp::EncodeDolbyVision {
+            scale_to_height: None,
+            source_height: Some(1080),
+        };
+        assert_eq!(dv.reencode(), None);
     }
 }

@@ -252,6 +252,11 @@ pub fn encode_shape(file: &FileFacts, caps: &ClientCaps) -> EncodeShape {
                 source_height,
                 ..
             }
+            | VideoOp::Encode {
+                scale_to_height,
+                source_height,
+                ..
+            }
             | VideoOp::EncodeDolbyVision {
                 scale_to_height,
                 source_height,

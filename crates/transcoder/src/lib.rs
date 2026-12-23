@@ -14,6 +14,7 @@
 //! scope here.
 
 pub mod args;
+mod codec_string;
 pub mod concurrency;
 pub mod encoders;
 pub mod keyframes;
