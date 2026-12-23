@@ -602,7 +602,16 @@ async fn runs_are_deterministic_for_a_seed() {
     let auc = |o: &Value| o["totals"]["all"]["recipes"]["a"]["auc"].clone();
     assert_eq!(auc(&one)["value"], auc(&three)["value"]);
     assert_ne!(auc(&one), auc(&three));
-    assert!(!human(&one).is_empty());
+    // The table is what --summary writes for sharing: no title, no member.
+    let table = human(&one);
+    assert!(table.contains("verdict"));
+    assert!(!table.contains("Synthetic") && !table.contains(OWNER) && !table.contains(OTHER));
+    assert!(
+        synth
+            .dated
+            .keys()
+            .all(|(_, id)| !table.contains(&id.to_string()))
+    );
 }
 
 #[tokio::test]

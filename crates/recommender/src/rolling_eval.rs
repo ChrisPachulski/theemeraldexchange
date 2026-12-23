@@ -1205,12 +1205,16 @@ pub struct Opts {
     pub grader: bool,
     pub resamples: usize,
     pub seed: u64,
+    /// Also write the printed table here: dates, counts and scores only, so
+    /// it can leave the box when the snapshot may not.
+    pub summary: Option<PathBuf>,
 }
 
 pub const USAGE: &str = "eex-recommender rolling-eval [--snap DIR] [--recipe ranker|fused] \
     [--versus RECIPE] [--params JSON] [--versus-params JSON] [--kind movie|tv|both] \
     [--from YYYY-MM-DD] [--to YYYY-MM-DD] [--step-days N] [--horizon-days H] \
-    (--seal-after YYYY-MM-DD [--grader] | --unsealed) [--resamples N] [--seed N]";
+    (--seal-after YYYY-MM-DD [--grader] | --unsealed) [--resamples N] [--seed N] \
+    [--summary FILE]";
 
 impl Opts {
     /// The snapshot defaults to EEX_SNAP, then ~/eex-recsys-snap.
@@ -1235,6 +1239,7 @@ impl Opts {
             grader: false,
             resamples: 2000,
             seed: 20_260_101,
+            summary: None,
         };
         let mut it = args.iter();
         while let Some(flag) = it.next() {
@@ -1284,6 +1289,7 @@ impl Opts {
                         .filter(|n| *n >= 100)
                         .ok_or_else(|| format!("--resamples {val:?}: want at least 100"))?;
                 }
+                "--summary" => o.summary = Some(PathBuf::from(val)),
                 "--seed" => o.seed = val.parse().map_err(|_| format!("--seed {val:?}"))?,
                 _ => return Err(format!("unknown flag {flag:?}")),
             }
@@ -1302,7 +1308,11 @@ pub async fn run(opts: &Opts, owner: String) -> Result<()> {
     let res = run_with(&RecipeEngine { pool: &pool }, &pool, opts, owner, &now).await;
     pool.close().await;
     let out = res?;
-    eprint!("{}", human(&out));
+    let table = human(&out);
+    if let Some(path) = &opts.summary {
+        std::fs::write(path, &table).map_err(|e| invalid(format!("{}: {e}", path.display())))?;
+    }
+    eprint!("{table}");
     println!("{out}");
     Ok(())
 }
