@@ -3,6 +3,7 @@ import { useQuery } from '@tanstack/react-query'
 import { SearchInput } from '../search/SearchInput'
 import { ResultGrid } from '../search/ResultGrid'
 import { MediaCard } from '../search/MediaCard'
+import { MomentResults } from '../search/MomentResults'
 import { PlainResults, type PlainHit } from '../search/PlainResults'
 import { ProgrammeResults } from '../iptv/ProgrammeResults'
 import { MediaPlayer } from '../media/MediaPlayer'
@@ -14,12 +15,14 @@ import { useRadarrLibrary } from '../../lib/hooks/useRadarrLibrary'
 import { useSonarrLibrary } from '../../lib/hooks/useSonarrLibrary'
 import { useMovieSearch } from '../../lib/hooks/useMovieSearch'
 import { useSeriesSearch } from '../../lib/hooks/useSeriesSearch'
+import { useMoments } from '../../lib/hooks/useMoments'
 import { usePlainSearch } from '../../lib/hooks/usePlainSearch'
 import { useIptvLive } from '../../lib/hooks/useIptvLive'
 import { EPG_SEARCH_MIN_CHARS } from '../../lib/hooks/useIptvEpg'
 import { resumePosition, useMediaWatch } from '../../lib/hooks/useMediaLibrary'
 import { pickPoster } from '../../lib/hooks/useRecentlyAdded'
 import { openIntent } from '../../lib/router'
+import { momentTitle, readsAsLine } from '../../lib/moments'
 import { ratedUpTo, readsAsRequest, understoodChips } from '../../lib/plainSearch'
 import { rankWords } from '../../lib/wordMatch'
 import { stripArticle } from '../../lib/title'
@@ -65,7 +68,12 @@ function ranked<T>(items: T[] | undefined, q: string, title: (t: T) => string): 
  *  takes a request in plain words. Its SUGGESTIONS sit on top when the text
  *  reads as a request and no library title matches, else last and only when
  *  something beyond a title was understood. They never hold back or replace the
- *  title matches, and a failed call leaves the page as it is without them. */
+ *  title matches, and a failed call leaves the page as it is without them.
+ *
+ *  Where the server has indexed the library's subtitles (limits.momentsEnabled),
+ *  a remembered line finds its MOMENTS, and picking one starts the player
+ *  there. They sit on top, their space held from the start, when the text could
+ *  be a line and no library title matches, else last and only when found. */
 export function SearchTab() {
   const [query, setQuery] = useState(savedQuery)
   const q = useDebounced(query.trim())
@@ -133,7 +141,13 @@ export function SearchTab() {
     [episodeSearch.data, showIndex.data, ratingGate],
   )
   const watch = useMediaWatch(mediaOn && active)
-  const [playing, setPlaying] = useState<{ id: number; title: string; startPositionSecs?: number } | null>(null)
+  const [playing, setPlaying] = useState<{
+    kind: 'movie' | 'episode'
+    id: number
+    title: string
+    startPositionSecs?: number
+    autoResume?: boolean
+  } | null>(null)
 
   const channelSearch = useIptvLive({ q, limit: CHANNEL_HITS }, liveOn && active)
   const channels = active ? (channelSearch.data?.items ?? []) : []
@@ -218,6 +232,28 @@ export function SearchTab() {
     />
   )
 
+  // Where a remembered line is said.
+  const momentsOn = limits.data?.momentsEnabled === true && mediaOn
+  const moments = useMoments(q, momentsOn && active)
+  const momentsLead =
+    momentsOn && active && librariesIn && movies.length + shows.length === 0 && readsAsLine(q)
+  const momentsShown =
+    momentsOn &&
+    active &&
+    !moments.isError &&
+    (momentsLead
+      ? !moments.down || (moments.data !== undefined && !moments.isPlaceholderData)
+      : !moments.isPlaceholderData && !!moments.data?.length)
+  const momentGroup = momentsShown && (
+    <MomentResults
+      moments={moments.data ?? null}
+      busy={moments.isPlaceholderData}
+      onPlay={(m) =>
+        setPlaying({ kind: m.kind, id: m.id, title: momentTitle(m), startPositionSecs: m.startSecs, autoResume: true })
+      }
+    />
+  )
+
   // Programs run inside ProgrammeResults, which reports back for the empty state.
   const [programmes, setProgrammes] = useState<number | null>(0)
   const searching =
@@ -235,15 +271,18 @@ export function SearchTab() {
         ariaLabel="Search everything"
         autoFocus
       />
-      <div className={'search-tab__results' + (plainOn ? ' search-tab__results--plain' : '')} aria-busy={searching || undefined}>
+      <div className={'search-tab__results' + (plainOn || momentsOn ? ' search-tab__results--plain' : '')} aria-busy={searching || undefined}>
         {!active && (
           <p className="search-tab__hint">
             {liveOn
               ? 'Search your library’s movies, TV shows and episodes, live channels and programs, and titles to add.'
               : 'Search your library’s movies, TV shows and episodes, and titles to add.'}
             {plainOn && ' Or say what you feel like: “something funny under 90 minutes”.'}
+            {momentsOn && ' Or type a line you remember to jump to where it is said.'}
           </p>
         )}
+
+        {momentsLead && momentGroup}
 
         {plainLeads && suggestions}
 
@@ -294,6 +333,7 @@ export function SearchTab() {
                       className="iptv-prog-card iptv-prog-card--link"
                       onClick={() =>
                         setPlaying({
+                          kind: 'episode',
                           id: ep.id,
                           title: `${show.title}: ${title}`,
                           startPositionSecs: resumePosition(watch.data?.get(`episode:${ep.id}`)),
@@ -374,18 +414,21 @@ export function SearchTab() {
 
         {!plainLeads && suggestions}
 
-        {active && !searching && !found && !plainShown && (
+        {!momentsLead && momentGroup}
+
+        {active && !searching && !found && !plainShown && !(momentsShown && moments.data?.length !== 0) && (
           <p className="search-tab__hint">No results for “{q}”.</p>
         )}
       </div>
 
       {playing && (
         <MediaPlayer
-          key={playing.id}
-          kind="episode"
+          key={`${playing.kind}:${playing.id}`}
+          kind={playing.kind}
           id={playing.id}
           title={playing.title}
           startPositionSecs={playing.startPositionSecs}
+          autoResume={playing.autoResume}
           onClose={() => setPlaying(null)}
         />
       )}

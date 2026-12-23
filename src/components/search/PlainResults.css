@@ -10,8 +10,8 @@
 }
 
 /* A card grid in an auto column asks for its full max-width, which runs past
-   the window between the breakpoints. Only with suggestions on, so the page is
-   untouched without them. */
+   the window between the breakpoints. Only with suggestions or moments on, so
+   the page is untouched without them. */
 .search-tab__results--plain {
   grid-template-columns: minmax(0, 1fr);
 }

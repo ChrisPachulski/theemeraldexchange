@@ -10,7 +10,8 @@ import { cleanup, fireEvent, render, screen, within } from '@testing-library/rea
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-const { openIntentMock, allShowsMock, searchEpisodesMock, plainSearchMock, limits } = vi.hoisted(() => ({
+const { openIntentMock, allShowsMock, searchEpisodesMock, plainSearchMock, momentsMock, limits } = vi.hoisted(() => ({
+  momentsMock: vi.fn(),
   plainSearchMock: vi.fn(),
   openIntentMock: vi.fn(),
   allShowsMock: vi.fn(),
@@ -25,6 +26,7 @@ vi.mock('../../lib/api/media', () => ({
   mediaApi: { allShows: allShowsMock, searchEpisodes: searchEpisodesMock },
 }))
 vi.mock('../../lib/api/plainSearch', () => ({ plainSearch: plainSearchMock, PLAIN_SEARCH_MAX_CHARS: 500 }))
+vi.mock('../../lib/api/moments', () => ({ searchMoments: momentsMock, MOMENTS_MAX_CHARS: 500 }))
 vi.mock('../../lib/hooks/useDebounced', () => ({ useDebounced: <T,>(v: T) => v }))
 vi.mock('../../lib/hooks/useLimits', () => ({ useLimits: () => limits }))
 vi.mock('../../lib/hooks/usePolicy', () => ({
@@ -86,9 +88,9 @@ vi.mock('../../lib/hooks/useMediaLibrary', async () => {
 vi.mock('../../lib/hooks/useRecentlyAdded', () => ({ pickPoster: () => undefined }))
 vi.mock('../iptv/ProgrammeResults', () => ({ ProgrammeResults: () => null }))
 vi.mock('../media/MediaPlayer', () => ({
-  MediaPlayer: (p: { title: string; startPositionSecs?: number; onClose: () => void }) => (
+  MediaPlayer: (p: { kind: string; title: string; startPositionSecs?: number; autoResume?: boolean; onClose: () => void }) => (
     <div role="dialog" aria-label={p.title}>
-      resume at {p.startPositionSecs ?? 0}
+      {p.autoResume ? `${p.kind} straight from` : 'resume at'} {p.startPositionSecs ?? 0}
       <button type="button" onClick={p.onClose}>
         Close player
       </button>
@@ -251,6 +253,102 @@ describe('SearchTab in plain words', () => {
     search(FUNNY + ' please')
     fireEvent.click(await screen.findByRole('button', { name: 'Show all 9' }))
     expect(screen.getAllByRole('button', { name: /Title \d/ })).toHaveLength(9)
+  })
+})
+
+const moment = (id: number, more: object = {}) => ({
+  kind: 'movie',
+  id,
+  title: 'Heat',
+  year: 1995,
+  season: null,
+  episode: null,
+  episodeTitle: null,
+  line: 'I do what I do best.',
+  startSecs: 3725,
+  exact: true,
+  ...more,
+})
+const LINE = 'you broke my heart'
+
+describe('SearchTab with remembered lines', () => {
+  beforeEach(() => {
+    limits.data = { momentsEnabled: true }
+    searchEpisodesMock.mockResolvedValue({ items: [], total: 0 })
+  })
+
+  it('is off unless the server says so, and never asks for a name', () => {
+    mount()
+    search('scooby doo')
+    limits.data = {}
+    search(LINE)
+    expect(momentsMock).not.toHaveBeenCalled()
+    expect(screen.queryByRole('region', { name: 'Moments' })).not.toBeInTheDocument()
+  })
+
+  it('holds the row, then shows line, title and time, and plays from there without asking', async () => {
+    momentsMock.mockResolvedValue([
+      moment(4),
+      moment(9001, {
+        kind: 'episode',
+        title: 'Scooby-Doo, Where Are You!',
+        season: 1,
+        episode: 3,
+        episodeTitle: 'Hassle in the Castle',
+        startSecs: 62,
+      }),
+    ])
+    mount()
+    search(LINE)
+    const region = screen.getByRole('region', { name: 'Moments' })
+    expect(region).toHaveAttribute('aria-busy', 'true')
+    expect(within(region).queryAllByRole('button')).toHaveLength(0)
+    expect(within(region).getByRole('status')).toHaveTextContent('Looking for the line')
+    expect(screen.getAllByRole('region').map((r) => r.getAttribute('aria-label'))[1]).toBe('Moments')
+
+    const [film, episode] = await within(region).findAllByRole('button')
+    expect(momentsMock.mock.calls[0][0]).toBe(LINE)
+    expect(within(region).getByRole('status')).toHaveTextContent('2 moments')
+    expect(film).toHaveAccessibleName('Heat 1995 “I do what I do best.” Play from 1:02:05')
+    expect(episode).toHaveAccessibleName(/Where Are You! S1 E3 .* Play from 1:02$/)
+
+    fireEvent.click(film)
+    let player = screen.getByRole('dialog', { name: 'Heat' })
+    expect(player).toHaveTextContent('movie straight from 3725')
+    fireEvent.click(within(player).getByRole('button', { name: 'Close player' }))
+    fireEvent.click(episode)
+    player = screen.getByRole('dialog', { name: 'Scooby-Doo, Where Are You!: Hassle in the Castle' })
+    expect(player).toHaveTextContent('episode straight from 62')
+  })
+
+  it('goes last, and only when found, while a library title matches', async () => {
+    momentsMock.mockResolvedValue([])
+    mount()
+    search('scooby doo where')
+    await vi.waitFor(() => expect(momentsMock).toHaveBeenCalled())
+    await Promise.resolve()
+    expect(screen.queryByRole('region', { name: 'Moments' })).not.toBeInTheDocument()
+
+    momentsMock.mockResolvedValue([moment(4)])
+    search('scooby doo where are')
+    await screen.findByRole('region', { name: 'Moments' })
+    const regions = screen.getAllByRole('region').map((r) => r.getAttribute('aria-label'))
+    expect(regions.indexOf('Moments')).toBe(regions.length - 1)
+  })
+
+  it('says so when nobody says it, and keeps out of the way when it fails', async () => {
+    momentsMock.mockResolvedValue([])
+    mount()
+    search(LINE)
+    expect(await screen.findByText(/Nobody says that/)).toBeInTheDocument()
+
+    momentsMock.mockRejectedValue(new Error('502'))
+    search(LINE + ' again')
+    await vi.waitFor(() => expect(screen.queryByRole('region', { name: 'Moments' })).not.toBeInTheDocument())
+    expect(screen.getByRole('region', { name: 'Channels' })).toBeInTheDocument()
+    // No space is held for the next one either.
+    search(LINE + ' and again')
+    expect(screen.queryByRole('region', { name: 'Moments' })).not.toBeInTheDocument()
   })
 })
 

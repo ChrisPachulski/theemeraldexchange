@@ -52,6 +52,9 @@ export type Limits = {
   /** Plain-language search is on (PLAIN_SEARCH_ENABLED with the local
    *  recommender). The search box adds its suggestions only when true. */
   plainSearchEnabled?: boolean
+  /** The library's subtitles are indexed (MOMENTS_ENABLED with media-core).
+   *  The search box finds remembered lines only when true. */
+  momentsEnabled?: boolean
 }
 
 const DEFAULT_LIMITS: Limits = {
