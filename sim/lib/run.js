@@ -435,7 +435,7 @@ async function makeCtx({ stack, provider, fx, plan, note, violate, T, runDir }) 
       case 'ff_hang': stack.ffMode('hang'); return async () => stack.ffMode('ok')
       case 'ff_slow': stack.ffMode('slow:' + f.secs); return async () => stack.ffMode('ok')
       case 'ff_dieafter': stack.ffMode('dieafter:' + f.secs); return async () => stack.ffMode('ok')
-      case 'panel_5xx': provider.setFault('panel', { type: 'panel_5xx' }); return async () => provider.clearFaults()
+      case 'panel_5xx': { const n = provider.setFault('panel', { type: 'panel_5xx' }); return async () => provider.removeFault('panel', n) }
       case 'disk_fill': {
         if (!plan.params.disk || !stack.mounts.length) { note('disk_fill skipped: no tmpfs'); return null }
         const filler = path.join(stack.state, plan.params.disk.dir, '.sim-filler')
@@ -444,8 +444,7 @@ async function makeCtx({ stack, provider, fx, plan, note, violate, T, runDir }) 
         return async () => { try { fs.unlinkSync(filler) } catch {} }
       }
       default:
-        provider.setFault(f.ch, { type: f.type })
-        return async () => { provider.clearFaults() }
+      { const n = provider.setFault(f.ch, { type: f.type }); return async () => { provider.removeFault(f.ch, n) } }
     }
   }
 
@@ -548,8 +547,11 @@ async function makeCtx({ stack, provider, fx, plan, note, violate, T, runDir }) 
     const orphans = ff.filter((p) => ctx.killedFf.includes(p.pid) || p.ppid === 1)
     verdict('no-ffmpeg-outlives-session', ff.length === 0,
       `${ff.length} ffmpeg alive ${bound}s after every viewer ${vanish ? 'vanished' : 'stopped'} (${orphans.length} orphaned by a service kill): ` + JSON.stringify(ff.slice(0, 3)))
-    await sleep(1500)
-    const res = { remux: stack.dirBytes('remux') - fillerBytes(stack, 'remux'), scratch: stack.dirBytes('scratch') - fillerBytes(stack, 'scratch') }
+    // Same bound as the processes: a vanished viewer's files live until the server's idle reaper runs.
+    const residual = () => ({ remux: stack.dirBytes('remux') - fillerBytes(stack, 'remux'), scratch: stack.dirBytes('scratch') - fillerBytes(stack, 'scratch') })
+    let res = residual()
+    const dirEnd = Math.max(end, Date.now() + 5000)
+    while (Date.now() < dirEnd && (res.remux > B.RESIDUAL || res.scratch > B.RESIDUAL)) { await sleep(1000); res = residual() }
     note(`teardown residual bytes: ${JSON.stringify(res)}`)
     verdict('temp-dirs-cleaned', res.remux <= B.RESIDUAL && res.scratch <= B.RESIDUAL, `after all sessions ended: remux=${res.remux}B scratch=${res.scratch}B (limit ${B.RESIDUAL}B) ${listDir(path.join(stack.state, isVod ? 'scratch' : 'remux'))}`)
   }
