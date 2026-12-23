@@ -17,7 +17,7 @@
 import { isBackspace, registerPlatformKeys, remoteKey, type RemoteKey } from './keys'
 import { dropOrphanLayers, isTvLayer, openOsk, openPicker, type TvLayer } from './layers'
 import { prefersNativeIme } from './mode'
-import { pick, type Box, type Direction } from './spatial'
+import { score, type Box, type Direction } from './spatial'
 
 const CONTROL_SEL =
   'a[href],button,input,select,textarea,summary,[role=button],[role=link],[role=tab],[role=menuitem],' +
@@ -154,11 +154,39 @@ function scrollParent(el: Element, horizontal: boolean): Element | null {
   return document.scrollingElement
 }
 
-function tryMove(from: Box, exclude: Element | null, scope: ParentNode, dir: Direction): boolean {
-  const list = controlsIn(scope).filter((el) => el !== exclude)
-  const i = pick(from, list.map(box), dir)
-  if (i < 0) return false
-  focusEl(list[i])
+/** The fixed-position ancestor an element is pinned in (the nav, the home
+ *  entry bar, a dock), or null for page content. Walks offsetParent, which
+ *  ends at a fixed box, so it costs a handful of steps. */
+function fixedLayer(el: HTMLElement): Element | null {
+  let node: HTMLElement | null = el
+  let last: HTMLElement = el
+  while (node) {
+    last = node
+    node = node.offsetParent as HTMLElement | null
+  }
+  return last !== document.body && last !== document.documentElement && getComputedStyle(last).position === 'fixed' ? last : null
+}
+
+/** Pinned chrome floats over scrolling content, so a bar can share a row's
+ *  vertical band without being part of the row. A candidate on another
+ *  layer only wins when nothing on the origin's own layer lies that way. */
+const OTHER_LAYER = 1_000_000
+
+function tryMove(from: Box, origin: HTMLElement | null, scope: ParentNode, dir: Direction, layer: Element | null): boolean {
+  let best: HTMLElement | null = null
+  let bestScore = Infinity
+  for (const el of controlsIn(scope)) {
+    if (el === origin) continue
+    let s = score(from, box(el), dir)
+    if (s === Infinity) continue
+    if (fixedLayer(el) !== layer) s += OTHER_LAYER
+    if (s < bestScore) {
+      bestScore = s
+      best = el
+    }
+  }
+  if (!best) return false
+  focusEl(best)
   return true
 }
 
@@ -174,7 +202,8 @@ function move(dir: Direction): boolean {
     return true
   }
   const from = box(active)
-  if (tryMove(from, active, root, dir)) return true
+  const layer = fixedLayer(active)
+  if (tryMove(from, active, root, dir, layer)) return true
   const horizontal = dir === 'left' || dir === 'right'
   const scroller = scrollParent(active, horizontal)
   if (!scroller) return false
@@ -190,7 +219,7 @@ function move(dir: Direction): boolean {
     : { ...from, top: from.top - moved, bottom: from.bottom - moved }
   window.setTimeout(() => {
     const still = document.activeElement === active && active.isConnected ? active : null
-    tryMove(shifted, still, root, dir)
+    tryMove(shifted, still, root, dir, layer)
   }, 60)
   return true
 }

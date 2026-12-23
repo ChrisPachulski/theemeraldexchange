@@ -18,6 +18,7 @@ import { installTvMocks } from './fixtures'
 //   TV_LABEL=baseline npx playwright test -c tests/tv/playwright.tv.config.ts --project=tv-measure
 //
 // Output: TV_RESULT (a path) or tests/tv/results/<TV_LABEL>.json.
+// TV_ROUTES=home,live limits the run to those routes.
 //
 // Method notes (they bound what the numbers mean):
 //   - "visible" = rendered with a non-zero box, not visibility:hidden, not
@@ -218,9 +219,37 @@ async function walk(page: Page) {
       }
     }
   }
-  const missed = [...wanted.entries()].filter(([id]) => !reached.has(id)).map(([, l]) => l)
+  // A control that React re-mounted after load (a shelf re-sorted when a
+  // second request landed) lost its stamp: the load-time node can no longer
+  // be focused by anyone. It counts as reached when the node that replaced
+  // it (same tag, class and label) was focused; `remounted` says how many
+  // were settled that way.
+  const reachedLabels = new Set(
+    await page.evaluate(
+      (ids) => ids.map((id) => {
+        const el = document.querySelector<HTMLElement>(`[data-tvm-id="${id}"]`)
+        return el ? (window as unknown as { __tvm: Probe }).__tvm.label(el) : ''
+      }),
+      [...reached],
+    ),
+  )
+  const gone = new Set(
+    await page.evaluate((ids) => ids.filter((id) => !document.querySelector(`[data-tvm-id="${id}"]`)), [...wanted.keys()]),
+  )
+  let remounted = 0
+  const missed = [...wanted.entries()]
+    .filter(([id, l]) => {
+      if (reached.has(id)) return false
+      if (gone.has(id) && reachedLabels.has(l)) {
+        remounted++
+        return false
+      }
+      return true
+    })
+    .map(([, l]) => l)
   return {
     controls: wanted.size,
+    remounted,
     reachable: wanted.size - missed.length,
     statesVisited: seen.size,
     presses,
@@ -301,7 +330,9 @@ test('measure the 9 routes with a 5-key remote', async ({ page }) => {
     routes: {} as Record<string, unknown>,
   }
   const routes = result.routes as Record<string, unknown>
+  const only = (process.env.TV_ROUTES ?? '').split(',').filter(Boolean)
   for (const route of ROUTES) {
+    if (only.length && !only.includes(route)) continue
     await page.goto(`/?tv=1#/${route}`)
     await settle(page, route)
     await installProbe(page)
@@ -322,7 +353,7 @@ test('measure the 9 routes with a 5-key remote', async ({ page }) => {
       controls: nav.controls,
       reachable: nav.reachable,
       reachablePct: nav.controls ? Math.round((nav.reachable / nav.controls) * 1000) / 10 : 0,
-      walk: { statesVisited: nav.statesVisited, presses: nav.presses, truncated: nav.truncated },
+      walk: { statesVisited: nav.statesVisited, presses: nav.presses, truncated: nav.truncated, remounted: nav.remounted },
       unreached: nav.unreached,
       textNodes: text.total,
       textUnder24: text.under,

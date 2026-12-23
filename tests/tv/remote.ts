@@ -74,8 +74,10 @@ export class Remote {
         const horizontal: 'ArrowLeft' | 'ArrowRight' = dx > 0 ? 'ArrowRight' : 'ArrowLeft'
         const vertical: 'ArrowUp' | 'ArrowDown' = dy > 0 ? 'ArrowDown' : 'ArrowUp'
         const other = (k: string) => (k === 'ArrowLeft' ? 'ArrowRight' : k === 'ArrowRight' ? 'ArrowLeft' : k === 'ArrowUp' ? 'ArrowDown' : 'ArrowUp') as typeof horizontal | typeof vertical
-        // Get onto the target's row first, then along it.
-        order = sameRow ? [horizontal, vertical] : sameCol ? [vertical, horizontal] : [vertical, horizontal]
+        // Along the row when the target shares it, straight up/down when it
+        // shares the column; otherwise line up under/over it first, as a
+        // viewer does, then go vertically.
+        order = sameRow ? [horizontal, vertical] : sameCol ? [vertical, horizontal] : [horizontal, vertical]
         order.push(other(order[1]), other(order[0]))
       }
       let moved = false
