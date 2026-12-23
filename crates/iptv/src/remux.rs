@@ -315,9 +315,6 @@ impl Probe {
 enum Sig {
     /// SIGTERM now, SIGKILL after the grace.
     Term,
-    /// SIGSTOP / SIGCONT (tuner sessions only).
-    Freeze,
-    Thaw,
 }
 
 struct Session {
@@ -327,10 +324,6 @@ struct Session {
     last_seen: Instant,
     child: u64,
     ctl: UnboundedSender<Sig>,
-    /// Frozen since: its viewer left and may flip back (tuner sessions only).
-    paused: Option<Instant>,
-    /// What a tuner session reads.
-    hub: Option<Arc<crate::tuner::Hub>>,
 }
 
 #[derive(Default)]
@@ -415,8 +408,9 @@ struct Shared {
     inner: Mutex<Inner>,
     reencode: Mutex<HashMap<String, Instant>>,
     film: Mutex<HashMap<String, Instant>>,
-    /// How long a left tuner session stays frozen instead of ending.
-    linger: Duration,
+    /// Threads of a tuner encode. Its input is paced by the broadcast, so more
+    /// threads do not cost more CPU; they shorten the burst at the start.
+    encoder_threads: u64,
     /// Tuner pictures at most this high; 0: the CPU budget decides.
     tuner_height: u64,
     /// Encoders waiting for input, by the warm channel each is for.
@@ -517,7 +511,9 @@ impl Remux {
             reencode: Mutex::default(),
             film: Mutex::default(),
             patient: Mutex::default(),
-            linger: Duration::from_secs(config.iptv_tuner_linger_secs),
+            encoder_threads: std::thread::available_parallelism()
+                .map_or(2, |n| n.get() as u64)
+                .clamp(1, 4),
             tuner_height: config.iptv_tuner_max_height,
             too_dear: Mutex::default(),
             spares: Mutex::default(),
@@ -911,8 +907,6 @@ impl Remux {
                         last_seen: now,
                         child: id,
                         ctl: tx,
-                        paused: None,
-                        hub: None,
                     },
                 );
                 drop(inner);
@@ -1331,7 +1325,6 @@ async fn supervise(
                             let _ = child.start_kill();
                             term_kill.get_or_insert(Instant::now() + t.kill_grace);
                         }
-                        Some(Sig::Freeze | Sig::Thaw) => {}
                         None => rx_open = false,
                     },
                 }

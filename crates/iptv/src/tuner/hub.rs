@@ -31,7 +31,7 @@
 //! let ch = tuners.candidates(&db, stream_id).await?.remove(0);
 //! // One call: the tuner lease (Purpose::Record) and the reader. The lease
 //! // is freed when `rec` is dropped. Joins a hub a viewer already has open.
-//! let mut rec = tuners.record(&ch, &format!("record:{id}"), Join::Behind(pre_roll))?;
+//! let mut rec = tuners.record(&ch, &format!("record:{id}"), Join::Within(pre_roll))?;
 //! while let Some(ev) = rec.next().await {
 //!     match ev {
 //!         Event::Data(d) => file.write_all(&d.bytes).await?,      // d.wall: arrival time
@@ -70,6 +70,9 @@ const BUSY_SETTLE: Duration = Duration::from_secs(2);
 const BUSY_RETRY: Duration = Duration::from_millis(60);
 /// Wait this long for the socket this hub replaces to close.
 const SLOT_WAIT: Duration = Duration::from_millis(500);
+
+/// A viewer that fell out of the ring continues at most this far back.
+const SKIP_TO: Duration = Duration::from_secs(2);
 
 /// How much the ring keeps.
 #[derive(Clone, Copy, Debug)]
@@ -134,8 +137,9 @@ pub enum Event {
 pub enum Join {
     /// The newest random access point.
     Latest,
-    /// The newest one at least this old, or the oldest there is.
-    Behind(Duration),
+    /// The oldest one that is at most this old, else (long picture groups) the
+    /// newest there is.
+    Within(Duration),
     /// The first one at or after this offset.
     From(u64),
     /// The oldest byte in the ring, start of a picture or not; never waits.
@@ -453,10 +457,9 @@ impl State {
             Join::Oldest => (self.head > self.tail).then_some(self.tail),
             Join::Latest => keys().next_back().map(|k| k.key.offset),
             Join::From(o) => self.keys.iter().map(|k| k.key.offset).find(|k| *k >= o),
-            Join::Behind(d) => keys()
-                .rev()
-                .find(|k| now.duration_since(k.at) >= d)
-                .or_else(|| keys().next())
+            Join::Within(d) => keys()
+                .find(|k| now.duration_since(k.at) <= d)
+                .or_else(|| keys().next_back())
                 .map(|k| k.key.offset),
         }
     }
@@ -484,6 +487,13 @@ pub struct Reader {
 impl Reader {
     pub fn hub(&self) -> &Arc<Hub> {
         &self.hub
+    }
+
+    /// There is a random access point after what was delivered.
+    pub fn newer_start(&self) -> bool {
+        let st = self.hub.st.lock().unwrap();
+        let newest = st.keys.back().map(|k| k.key.offset);
+        self.pos.is_some_and(|p| newest.is_some_and(|n| n > p))
     }
 
     /// It has found its place in the stream.
@@ -572,7 +582,7 @@ impl Reader {
                     st.tail
                 } else {
                     // Waits when the ring has no start at all.
-                    st.find(Join::Behind(hub.limits.keep / 2), Instant::now())?
+                    st.find(Join::Within(SKIP_TO), Instant::now())?
                 };
                 let wall = st.chunk_at(to).map(|i| st.ring[i].data.wall)?;
                 self.pos = Some(to);

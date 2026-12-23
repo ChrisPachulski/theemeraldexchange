@@ -209,8 +209,7 @@ impl LiveMap {
         Ok(Some(entry))
     }
 
-    /// [`LiveMap::ensure`] for a tuner channel: the encoder reads `hub`. A
-    /// frozen session of the same viewer and channel is thawed. No reconnect
+    /// [`LiveMap::ensure`] for a tuner channel: the encoder reads `hub`. No reconnect
     /// backoff, because nothing is dialed here; only an encoder that keeps
     /// dying is held back.
     pub fn ensure_tuner(
@@ -224,11 +223,7 @@ impl LiveMap {
         let k = key(stream_id, sub);
         let mut st = self.st.lock().unwrap();
         if let Some(entry) = self.active_or_reap(&mut st, &k, now) {
-            if self.remux.resume(&entry.session_id) {
-                return Ok(Some(entry));
-            }
-            st.index.remove(&k);
-            self.remux.stop(&entry.session_id, "stale");
+            return Ok(Some(entry));
         }
         let held_back = st.streak.get(&k).copied().unwrap_or(0) > 1
             && st
@@ -331,26 +326,14 @@ impl LiveMap {
         let mut st = self.st.lock().unwrap();
         st.redirects
             .retain(|_, r| !(r.sub == sub && r.stream_id != keep));
-        let mut gone: Vec<(bool, String)> = st
+        let gone: Vec<String> = st
             .index
             .iter()
             .filter(|(_, ix)| ix.entry.sub == sub && ix.entry.stream_id != keep)
-            .map(|(k, ix)| (!self.remux.is_paused(&ix.entry.session_id), k.clone()))
+            .map(|(k, _)| k.clone())
             .collect();
-        // Only the channel left last is worth freezing: end older ones first.
-        gone.sort();
         let mut stopped = Vec::new();
-        for (running, k) in gone {
-            // A tuner channel's encoder is frozen for a while instead: the
-            // entry stays, so flipping back finds it.
-            if running
-                && st
-                    .index
-                    .get(&k)
-                    .is_some_and(|ix| self.remux.pause(&ix.entry.session_id))
-            {
-                continue;
-            }
+        for k in gone {
             if let Some(ix) = st.index.remove(&k) {
                 self.remux.stop(&ix.entry.session_id, "drop-other");
                 stopped.push(ix.entry.stream_id);

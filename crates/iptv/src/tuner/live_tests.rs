@@ -619,6 +619,104 @@ mod encoder {
         assert_eq!(shape.lines().next(), Some("16:9"));
     }
 
+    /// Seconds between the newest picture the tuner has sent and the first one
+    /// a player shows from this playlist. The clip's brightness is its clock.
+    async fn age(app: &App, playlist: &str, dir: &std::path::Path) -> f64 {
+        // The player starts three seconds before the end of what is listed.
+        let lens: Vec<f64> = playlist
+            .lines()
+            .filter_map(|l| l.strip_prefix("#EXTINF:")?.split(',').next()?.parse().ok())
+            .collect();
+        let start = (lens.iter().sum::<f64>() - 3.0).max(0.0);
+        let mut t = 0.0;
+        let n = lens.iter().position(|d| {
+            t += d;
+            t > start + 0.001
+        });
+        let seg = app.segment(playlist, n.unwrap(), ME).await;
+        let now = chrono::Utc::now().timestamp_millis() as f64 / 1000.0;
+        let file = dir.join("first.ts");
+        std::fs::write(&file, seg).unwrap();
+        let out = Command::new("ffmpeg")
+            .args(["-v", "error", "-i"])
+            .arg(&file)
+            .args([
+                "-frames:v",
+                "1",
+                "-vf",
+                "extractplanes=y,scale=1:1:flags=area",
+            ])
+            .args(["-f", "rawvideo", "-"])
+            .output()
+            .unwrap();
+        let shown = (out.stdout[0] as f64 - 20.0) / 8.0;
+        let round = app.tuner.media_info()[0].as_ref().unwrap().duration_secs;
+        let age = (now - shown).rem_euclid(round);
+        // A picture is sent up to a second before it is due.
+        if age > round - 3.0 { age - round } else { age }
+    }
+
+    /// Two channels, back and forth: every picture is a fresh one.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn flipping_between_two_channels_never_shows_an_old_picture() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("clock.ts");
+        let video = "color=c=black:size=320x180:rate=30000/1001,geq=lum=20+8*T:cb=128:cr=128";
+        ff(&[
+            "-f",
+            "lavfi",
+            "-i",
+            video,
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=440:sample_rate=48000",
+            "-t",
+            "26.026",
+            "-c:a",
+            "ac3",
+            "-ac",
+            "2",
+            "-b:a",
+            "192k",
+            "-pix_fmt",
+            "yuv420p",
+            "-g",
+            "15",
+            "-c:v",
+            "mpeg2video",
+            "-b:v",
+            "2M",
+            "-f",
+            "mpegts",
+            src.to_str().unwrap(),
+        ]);
+        let app = App::start(
+            softtuner::Config {
+                channels: vec![
+                    Channel::new("5.1", "A", &src),
+                    Channel::new("8.1", "B", &src),
+                ],
+                ..Default::default()
+            },
+            &[("IPTV_TUNER_MAX_HEIGHT", "1080"), ("IPTV_TUNER_WARM", "1")],
+        )
+        .await;
+        let mut ages = Vec::new();
+        for flip in 0..7 {
+            let g = app.grant(["5.1", "8.1"][flip % 2], ME, "?client=web").await;
+            let (st, text) = app.playlist(&g, ME, "").await;
+            assert_eq!(st, StatusCode::OK, "{text}");
+            ages.push(age(&app, &text, dir.path()).await);
+            // Keep polling as a player does.
+            for _ in 0..8 {
+                app.playlist(&g, ME, "").await;
+                tokio::time::sleep(Duration::from_millis(500)).await;
+            }
+        }
+        assert!(ages.iter().all(|a| *a <= 5.0), "{ages:.1?}");
+    }
+
     /// The sound turns from stereo to 5.1 and back in the middle of the
     /// stream, as at the edges of an advert.
     #[tokio::test(flavor = "multi_thread")]
@@ -793,7 +891,7 @@ async fn timings() {
             ],
             ..Default::default()
         },
-        &[("IPTV_TUNER_LINGER_SECS", "0"), ("IPTV_TUNER_WARM", "0")],
+        &[("IPTV_TUNER_WARM", "0")],
     )
     .await;
     for warm in [true, false] {

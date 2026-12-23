@@ -101,10 +101,14 @@ async fn a_reader_starts_at_a_picture_with_the_tables_and_then_follows_live() {
     assert_eq!(key.info.audio.unwrap().channels, 6);
     assert!(key.info.video.unwrap().interlaced && events.len() == 1);
     // Two seconds back.
-    let mut behind = rig.hub.reader(Join::Behind(Duration::from_secs(2)), false);
+    let mut behind = rig.hub.reader(Join::Within(Duration::from_secs(2)), false);
     assert_eq!(drain(&mut behind).0.len(), TABLES + 4 * rig.gop - LEAD);
+    // Less than the time between two pictures: the newest.
+    let mut close = rig.hub.reader(Join::Within(Duration::ZERO), false);
+    assert_eq!(drain(&mut close).0, data);
+    drop(close);
     // Further back than there is: from the first picture.
-    let mut all = rig.hub.reader(Join::Behind(Duration::from_secs(60)), false);
+    let mut all = rig.hub.reader(Join::Within(Duration::from_secs(60)), false);
     assert_eq!(drain(&mut all).0[TABLES..], rig.sent[LEAD..]);
     assert_eq!(drain(&mut early).0, data, "it joins when it asks");
 
@@ -147,7 +151,7 @@ async fn a_slow_viewer_skips_ahead_to_a_picture_and_holds_nobody_up() {
     let g = gaps(&events);
     assert_eq!(g.len(), 1);
     assert_eq!(g[0].reason, GapReason::Overrun);
-    // It continues half a ring back, at a picture, and says what it skipped.
+    // It continues two seconds back, at a picture, and says what it skipped.
     assert_eq!(data.len(), 5 * rig.gop - LEAD);
     assert_eq!(
         g[0].lost_bytes as usize + data.len() + rig.gop,
@@ -232,7 +236,7 @@ async fn a_lost_connection_is_a_gap_and_a_viewer_waits_for_the_next_picture() {
     let (data, events) = drain(&mut rec);
     assert_eq!((data.len(), events.len()), (rig.gop, 0), "told once");
     // Someone who comes now starts after the gap.
-    let mut late = rig.hub.reader(Join::Behind(Duration::from_secs(60)), false);
+    let mut late = rig.hub.reader(Join::Within(Duration::from_secs(60)), false);
     let (data, events) = drain(&mut late);
     assert_eq!(
         (data.len(), gaps(&events).len()),
@@ -244,7 +248,7 @@ async fn a_lost_connection_is_a_gap_and_a_viewer_waits_for_the_next_picture() {
 async fn a_new_format_is_announced_at_its_picture() {
     let mut rig = Rig::new(Limits::default());
     rig.push();
-    let mut r = rig.hub.reader(Join::Behind(Duration::from_secs(60)), false);
+    let mut r = rig.hub.reader(Join::Within(Duration::from_secs(60)), false);
     rig.push_as(false, true);
     rig.push_as(false, false);
     rig.push_as(false, false);

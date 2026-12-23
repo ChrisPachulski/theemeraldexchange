@@ -52,7 +52,7 @@ fn the_tuner_argv_is_exact() {
     let expected = "-hide_banner -loglevel info -nostats -protocol_whitelist file,pipe \
         -fflags +discardcorrupt+genpts -dts_delta_threshold 1 -probesize 1000000 \
         -analyzeduration 200000 -fpsprobesize 0 -f mpegts -i pipe:0 -map 0:v:0 -map 0:a:0? \
-        -vf bwdif=mode=send_field:deint=interlaced,scale=-2:min(1080\\,ih),format=yuv420p \
+        -vf bwdif=mode=send_field:deint=interlaced,scale=-2:min(1080\\,ih):flags=bilinear,format=yuv420p \
         -fps_mode vfr -c:v libx264 -preset superfast -tune zerolatency -a53cc 1 -crf 22 \
         -maxrate 12000k -bufsize 18000k -g 240 -sc_threshold 0 -force_key_frames \
         expr:gte(t,if(lt(n_forced,2),n_forced*0.1,if(lt(n_forced,3),0.3,if(lt(n_forced,19),(n_forced-2)*0.5+0.1,n_forced-10+0.1)))) \
@@ -149,13 +149,19 @@ fn a_launch_covers_less_sound_but_not_more_nor_another_picture() {
 fn the_cpu_budget_picks_the_picture() {
     let pick = |cores, n, h| Rung::pick(cores, n, h, Rung::Full);
     assert_eq!(pick(4.0, 1, 1080), Rung::Full);
-    assert_eq!(pick(4.0, 2, 1080), Rung::Full);
-    assert_eq!(pick(4.0, 3, 1080), Rung::Reduced);
+    assert_eq!(pick(4.0, 2, 1080), Rung::Reduced);
+    assert_eq!(pick(4.0, 2, 720), Rung::Full, "it is no larger than 720");
     // The iptv container's default quota.
     assert_eq!(pick(1.5, 1, 1080), Rung::Reduced);
     assert_eq!(pick(1.5, 2, 1080), Rung::Least);
     assert_eq!(pick(1.5, 3, 480), Rung::Full, "SD is cheap");
     assert_eq!(pick(0.1, 1, 1080), Rung::Least);
+    // The quota, less when the rest of the machine is busy.
+    assert_eq!(budget(6.0, Some(3.0), Some(1.0), 0), 3.0);
+    assert_eq!(budget(6.0, Some(3.0), Some(5.0), 0), 1.5);
+    assert_eq!(budget(6.0, None, Some(5.0), 1), 3.0, "2 of the 5 are ours");
+    assert_eq!(budget(6.0, None, None, 0), 6.0);
+    assert_eq!(budget(4.0, None, Some(40.0), 0), 1.0);
     // What could not keep up lately is not tried again.
     assert_eq!(Rung::pick(4.0, 1, 1080, Rung::Reduced), Rung::Reduced);
 
