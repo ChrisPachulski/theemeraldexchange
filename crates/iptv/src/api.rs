@@ -27,7 +27,7 @@ use crate::catalog::{self, GridOpts, ListOpts};
 use crate::config::{Config, PrincipalMode};
 use crate::playlist;
 use crate::xtream::{iso, parse_js_number};
-use crate::{dvr, streams};
+use crate::{ad_detect, dvr, streams};
 use media_core::rate_limit::RateLimiter;
 use media_core::route_table::mount;
 
@@ -140,6 +140,7 @@ fn handler(id: IptvRoute, m: MethodFilter) -> MethodRouter<AppState> {
         IptvRoute::InternalRevokeTokens => on(m, internal_revoke_tokens),
         IptvRoute::InternalEraseMember => on(m, internal_erase_member),
         IptvRoute::InternalAvailability => on(m, internal_availability),
+        IptvRoute::InternalActivity => on(m, internal_activity),
         IptvRoute::ListSessions => on(m, streams::list_sessions),
         IptvRoute::ReleaseSession => on(m, streams::release_session),
         IptvRoute::LiveGrant => on(m, streams::live_grant),
@@ -159,6 +160,9 @@ fn handler(id: IptvRoute, m: MethodFilter) -> MethodRouter<AppState> {
         IptvRoute::DvrDelete => on(m, dvr::delete_route),
         IptvRoute::DvrGrant => on(m, dvr::grant_route),
         IptvRoute::DvrPlay => on(m, dvr::play_route),
+        IptvRoute::DvrMarkers => on(m, ad_detect::get_markers),
+        IptvRoute::DvrPutMarker => on(m, ad_detect::put_marker),
+        IptvRoute::DvrDeleteMarker => on(m, ad_detect::delete_marker),
     }
 }
 
@@ -961,6 +965,22 @@ async fn internal_erase_member(
     }
     tx.commit().await.map_err(db)?;
     Ok(json_ok(&json!({ "ok": true })))
+}
+
+/// How many streams and recordings this service is carrying, for media-core's
+/// background work to give way to. A count only, so any principal may ask.
+async fn internal_activity(State(s): State<AppState>) -> ApiResult {
+    use crate::concurrency::Kind;
+    // The remux's count has the live streams and recordings, each once.
+    let on_demand = s
+        .streams
+        .tracker
+        .list()
+        .iter()
+        .filter(|x| matches!(x.kind, Kind::Vod | Kind::Series | Kind::Catchup))
+        .count();
+    let active = s.streams.live.remux.live_upstream_count() + on_demand;
+    Ok(json_ok(&json!({ "active": active })))
 }
 
 /// tagIptvAvailability: which of these TMDB ids a live catalog title links to.

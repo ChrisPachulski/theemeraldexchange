@@ -10,6 +10,18 @@ per-feature release; the current package version is 0.9.0.
 
 ### Added
 
+- First-run owner claim: a server with no `ADMIN_SUBS` and no admin member
+  prints a one-time claim code at startup (also written 0600 to `claim-code`
+  beside `server.db`). Entering it in the browser with a name and password
+  creates the owner as a local account, so a new install needs no sign-in
+  provider and no `.env` edit. Until claimed, the server answers only
+  `/api/health`, its release, the SPA shell and `/api/setup/*`. Five wrong codes replace
+  the code and lock claiming for ten minutes. `ADMIN_SUBS` is unchanged and
+  turns the claim off.
+- Local accounts (name and argon2id password, `local:<ulid>` subs): sign-in at
+  `POST /api/auth/local/login`, and `POST /api/auth/local/signup` redeems an
+  invite into one, so invites work with no provider configured. Both are 404
+  on an install that has a provider and no local account.
 - `POST /api/media/playback/{kind}/{id}` takes `original_file: true` from a
   client that opens the original file itself. It is granted the file as it is,
   whatever the container, sound or Dolby Vision, within its `max_bitrate`.

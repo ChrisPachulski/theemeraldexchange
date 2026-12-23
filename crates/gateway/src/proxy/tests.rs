@@ -448,6 +448,40 @@ async fn iptv_and_dvr_404_when_disabled_and_dvr_needs_its_flag() {
 }
 
 #[tokio::test]
+async fn recording_markers_are_read_by_members_and_changed_by_admins() {
+    let fake = Fake::start(SECRET).await;
+    let base = "/iptv/api/dvr/recordings/r1/markers";
+    let one = format!("{base}/7");
+    fake.set_routes(vec![
+        Route::json("GET", base, 200, json!({ "items": [] })),
+        Route::json("PUT", base, 200, json!({ "ok": true })),
+        Route::json("DELETE", &one, 200, json!({ "ok": true })),
+    ]);
+    let dir = tempfile::tempdir().unwrap();
+    let st = state(&fake, &dir, &[("DVR_ENABLED", "1")]).await;
+    let user = member(&st, ALICE, "alice", "user").await;
+    let admin = member(&st, ADMIN, "admin", "admin").await;
+    let app = crate::router(st);
+    let markers = "/api/dvr/recordings/r1/markers";
+    let marker = "/api/dvr/recordings/r1/markers/7";
+    for (method, path, cookie, status) in [
+        ("GET", markers, None, 401),
+        ("GET", markers, Some(&user), 200),
+        ("PUT", markers, Some(&user), 403),
+        ("DELETE", marker, Some(&user), 403),
+        ("PUT", markers, Some(&admin), 200),
+        ("DELETE", marker, Some(&admin), 200),
+    ] {
+        let r = send(
+            &app,
+            json_req(method, path, cookie.map(String::as_str), None),
+        )
+        .await;
+        assert_eq!(r.status, status, "{method} {path}: {}", r.body);
+    }
+}
+
+#[tokio::test]
 async fn the_iptv_proxy_passes_a_gzipped_body_through_untouched() {
     let fake = Fake::start(SECRET).await;
     // A gzip-labelled body: the gateway must neither inflate nor re-encode it.
