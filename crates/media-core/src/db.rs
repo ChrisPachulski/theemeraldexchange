@@ -202,6 +202,11 @@ pub const MIGRATIONS: &[(i64, &str, &str)] = &[
         "0033_marker_detection",
         include_str!("../migrations/0033_marker_detection.sql"),
     ),
+    (
+        34,
+        "0034_content_marks",
+        include_str!("../migrations/0034_content_marks.sql"),
+    ),
 ];
 
 #[derive(Clone)]
