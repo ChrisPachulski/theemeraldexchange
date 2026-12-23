@@ -130,11 +130,93 @@ Commit `c1e8828d` (origin/main, 2026-12-23), debug binaries, ffmpeg 6.1.1, 4 sha
 (`sim/run.sh --gen 2 --seeds ...`). No server code was changed. Paths under `<run>` are `$SIM_OUT/runs/seed-N-*/`;
 numbers quoted come from `metrics.json` / `notes.log` of the named run.
 
-@@SUMMARY@@
+Seeds run: 1..99, 106..142, 144, 151..201 = **188 scenarios** (live_watch 33, zap 32, concurrent 31, dvr 32, browser_live 30, vod 18, ops 12), 272 min of scenario wall time, 13146 s scripted.
+**96 pass, 83 violation, 9 harness-error** (every harness-error is "machine overloaded: timing verdicts void", after two repeats). 49 of the 188 runs were marked starved.
+Upstream fault x live workload x phase cells actually executed with a verdict: 628 of 720 (628 in seeds 1..200, of which 178 ran).
+
+| class | seeds | which |
+| --- | --- | --- |
+| F10 audio behind video after an audio dropout | 1 | 161 |
+| F2 temp-dirs-cleaned after kill -9 of iptv | 70 | 1 2 4 7 10 16 17 18 19 22 23 24 25 30 31 34 37 39 40 42 46 47 48 49 54 55 58 61 63 64 66 70 72 75 76 78 84 85 87 91 94 96 99 108 111 115 117 118 120 121 123 124 126 127 129 132 133 135 138 139 140 141 153 156 162 163 164 165 169 190 |
+| F4 codec switch (audio-video-present) | 5 | 20 66 68 138 166 |
+| F4 codec switch (av-sync) | 5 | 20 66 68 138 166 |
+| F4 codec switch (playback-rate) | 2 | 20 166 |
+| F4 codec switch (player-no-page-error) | 1 | 90 |
+| F4 codec switch (player-recovers) | 1 | 90 |
+| F4 codec switch (segments-decodable) | 5 | 20 66 68 138 166 |
+| F4 codec switch (self-heal) | 1 | 118 |
+| F4 codec switch (timestamps-continuous) | 5 | 20 66 68 138 166 |
+| F7 two players of one member (self-heal) | 2 | 67 153 |
+| F7 two players of one member (session-stable) | 5 | 17 21 118 132 199 |
+| F8 started without audio, stays silent | 5 | 13 41 65 89 133 |
+| harness-error: machine overloaded | 9 | 52 79 93 109 112 113 114 128 200 |
+| other: dvr-complete-is-playable | 1 | 59 |
+| other: player-audio-video-present | 1 | 65 |
+
+Measured on runs that were not starved: start with no fault on the channel, first decoded frame: median 11502 ms, p90 17536 ms, max 30127 ms (n=282); channel change: median 11909 ms, p90 21579 ms, max 30081 ms (n=70).
+Playing again after a fault cleared (ms, attached viewer, start of the first 10 s of unbroken playing; 0 = never interrupted):
+
+| fault | n | median | max |
+| --- | --- | --- | --- |
+| av_diverge | 9 | 0 | 5770 |
+| codec_change | 6 | 15498 | 32026 |
+| degrade | 8 | 8673 | 22381 |
+| discontinuity | 6 | 0 | 1128 |
+| drift | 6 | 0 | 7934 |
+| dup_pkts | 4 | 14163 | 22727 |
+| eof | 10 | 4069 | 9352 |
+| ff_die | 1 | 12559 | 12559 |
+| ff_dieafter | 1 | 0 | 0 |
+| ff_hang | 2 | 6298 | 6298 |
+| ff_kill | 1 | 0 | 0 |
+| hls_upstream | 5 | 0 | 4012 |
+| http404 | 10 | 15229 | 22007 |
+| http5xx | 4 | 13795 | 20756 |
+| kill_restart:gateway | 5 | 0 | 0 |
+| kill_restart:iptv | 2 | 0 | 0 |
+| kill_restart:mediacore | 2 | 0 | 0 |
+| kill_restart:transcoder | 2 | 4054 | 4054 |
+| no_audio | 5 | 0 | 20275 |
+| params_change | 7 | 14714 | 30166 |
+| playlist_stale | 6 | 4614 | 11952 |
+| pts_back | 7 | 0 | 855 |
+| pts_fwd | 10 | 7198 | 20553 |
+| pts_storm | 4 | 0 | 0 |
+| redirect | 8 | 0 | 4346 |
+| reorder | 8 | 0 | 27249 |
+| reset | 2 | 28334 | 28334 |
+| restart:iptv | 85 | 11283 | 19146 |
+| sigstop:gateway | 3 | 0 | 0 |
+| sigstop:iptv | 3 | 0 | 0 |
+| sigstop:transcoder | 3 | 0 | 12 |
+| slow_ok | 8 | 0 | 3256 |
+| stall | 6 | 7582 | 10439 |
+| trickle | 7 | 0 | 12461 |
+| ts_wrap | 5 | 0 | 1159 |
+| wrong_ct | 11 | 0 | 16325 |
+
+Not reached: 300 seeds. The batch was restarted five times for the harness mistakes listed at the end, and for about
+70 of its 180 minutes another job held the 4 cores with 16-17 busy loops; seeds 100..105, 143, 145..150 and 202..300 were
+not run with the final code. Seeds 1..200 of generator 2 hold all 720 cells by plan (`--coverage`); generator 1 holds 85.
+
+Determinism: seeds 1..16 were run a second time into a separate output dir: **16 of 16** canonical traces byte-identical
+(8 of them violations). Outside that sample, seed 161 changed verdict in 1 of 6 runs (F10) and seed 30's page error
+appeared in 1 of 4 (F9). Generator 1 is untouched: seeds 24, 42 and 69 run from the previous tree and from this tree
+against the same binaries gave byte-identical canonical traces (violations F1, F2, F4 as before).
+
+Replays and minimization (`confirm.sh N 3 --gen 2`, `--minimize N --gen 2`):
+
+| finding | seed | replays | minimal schedule |
+| --- | --- | --- | --- |
+| F7 | 199 | 3/3 | no fault in the plan |
+| F8 | 41 | 5/5 | `no_audio @startup` alone |
+| F9 | 30 | 1/4 | not minimized (race) |
+| F10 | 161 | 4/5 (+ batch) | `no_audio @steady` held 30 s alone |
+
 
 ## F7 — live: one member, two players on one channel: closing one kills the other, and two starting at once evict each other in a loop
 
-- **Seeds**: 199 (`ops`, sub `twin_tabs`) reproduces **3/3**; the same violation on 17 and 21 (`session-stable`) and 153 (`self-heal`: the main viewer's playlist answered 410 when its twin closed and it had no new segment 12.7 s later, a full channel start) (plans that contain a `twin` step).
+- **Seeds**: 199 (`ops`, sub `twin_tabs`) reproduces **3/3**; the same violation on 17, 21, 118 and 132 (`session-stable`) and 67, 153 (`self-heal`; in 153 the main viewer's playlist answered 410 when its twin closed and it had no new segment 12.7 s later, a full channel start)) (plans that contain a `twin` step).
 - **Invariant**: `session-stable` (a granted playlist is not refused three times while nothing is wrong).
 - **Schedule**: no fault at all. `--minimize` has nothing to drop: the plan is `attach v0 ch=102`, `twin v0 ch=102 secs=8`, `hold 4`, `twin v0 ch=102 secs=6`.
   "twin" = the same member (same session cookie) asks for the same channel from a second player, watches, and closes it
@@ -154,7 +236,7 @@ numbers quoted come from `metrics.json` / `notes.log` of the named run.
 
 ## F8 — live: a channel started while the feed has no audio stays silent for the rest of the session
 
-- **Seeds**: 41 (`live_watch`) reproduces **5/5** (two batch runs, minimizer base run, two replays); also `--long --seed 6` and 13 (`no_audio @zap`: the viewer changed TO a channel whose audio was missing).
+- **Seeds**: 41 (`live_watch`) reproduces **5/5** (two batch runs, minimizer base run, two replays); also `--long --seed 6` and 13 (`no_audio @zap`: the viewer changed TO a channel whose audio was missing), 89 (`dvr`), 133, and 65 (`browser_live`), where the real web player shows it too: `player-audio-video-present: picture advances but no audio has been decoded for 6.0 s (audio bytes decoded: 0)`.
 - **Invariant**: `audio-video-present` (strict: every segment has both streams; the source has both).
 - **Schedule from the seed**: `no_audio ch=102 @startup +second_viewer` held 30 s, `dup_pkts @steady`, `pts_back @recovery`.
 - **Minimal schedule** (`--minimize 41 --gen 2`): `no_audio ch=102 @startup`, one fault. Dropping it removes the violation; the other two were dropped.
@@ -170,7 +252,7 @@ numbers quoted come from `metrics.json` / `notes.log` of the named run.
 
 ## F9 — web player: every failed segment request throws an uncaught exception in the page
 
-- **Seeds**: 30 (`browser_live`): the page error appeared in **1 of 4** runs of the seed (the other three ran the same schedule without a failed segment request); also none of the other `browser_live` seeds of the batch.
+- **Seeds**: 30 (`browser_live`): the page error appeared in **1 of 4** runs of the seed (the other three ran the same schedule without a failed segment request); also seed 90 (`browser_live` with `codec_change`) in the batch, same message, not replayed.
 - **Invariant**: `player-no-page-error`.
 - **Schedule from the seed**: `reset @startup`, `hls_upstream @steady`, restart of iptv, `degrade @recovery`. What matters is
   the `kill -9` + restart of iptv with the player open: the player's segment requests then answer 4xx/5xx for a while.
@@ -207,9 +289,9 @@ numbers quoted come from `metrics.json` / `notes.log` of the named run.
 - **F1 family** (DVR `completed` without the content): seed 59 (`dvr`: `stall @startup`, `redirect @steady`, `params_change @recovery`),
   `dvr-complete-is-playable`: the row is `completed` with a file of 2.62 s for a 42 s window. Seen once, not replayed.
 
-- **F2** (`temp-dirs-cleaned` after `kill -9` of iptv): @@F2N@@ seeds (see the table above). Every plan with the `after_restart` phase or an iptv
+- **F2** (`temp-dirs-cleaned` after `kill -9` of iptv): 70 seeds (see the table above). Every plan with the `after_restart` phase or an iptv
   kill leaves the killed process's `remux_*` directories behind (2-5 MB each here).
-- **F4** (codec switch is stream-copied forever): seeds 20 (`browser_live`) and 166 (`live_watch`). The attached viewer now shows what that session serves after the
+- **F4** (codec switch is stream-copied forever): seeds 20, 66, 68, 138, 166 (HTTP viewer), 90 (`browser_live`: `player-recovers`, the open player at `readyState 0` 90 s after the clear) and 118. The attached viewer now shows what that session serves after the
   switch, with no fault active (seed 20 / seed 166): the playlist advances 1362.8 s of media in 71.1 s (rate 19.2) /
   586.6 s in 30.1 s (rate 19.5) in segments of 8-11 KB; a listed segment that does not decode; audio 414.2 s / 360.7 s
   away from video; video-only segments; 0.5 s timestamp jumps with no `EXT-X-DISCONTINUITY`

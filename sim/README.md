@@ -82,7 +82,7 @@ Measured with commits picked by date (`git rev-list -1 --before=<date> origin/ma
 | `e92805e3` (2026-07-29) | node with DVR | 14 | 6 | 0 |
 | `6461af0f` (2026-05-31) | node, live only | 2 | 11 | 7 (5 `vod`, 2 `dvr`: the kinds that era lacks) |
 
-Generator 2 on the same adapter: `9b0f1fea` (2026-10-08, node with DVR), `--gen 2 --seeds 1..20`: @@OLD@@.
+Generator 2 on the same adapter: `9b0f1fea` (2026-10-08, node with DVR), `--gen 2 --seeds 1..20`: 9 pass, 10 violation, 1 harness-error (machine overloaded).
 The violations are that commit's own: 8 of them are `kill -9` of the Node server leaving its remux ffmpeg and remux dirs
 behind (`tuners-bounded`, `no-ffmpeg-outlives-session`, `no-ffmpeg-after-shutdown`, `temp-dirs-cleaned`), 6 also show the
 orphans holding provider connections past the account's limit (`provider-cap-respected`).
@@ -246,7 +246,8 @@ strict during every other channel's fault, under all the invariants above.
 
 **The seed space is dense.** Every 200 consecutive seeds starting at 1 + 200k hold every cell of *upstream fault type
 (24) x live workload (5) x phase (6)* by construction; the seed's RNG decides channels, hold lengths, extras.
-`--coverage` prints the table. Seeds 1..200: generator 1 hits 85 of 720 cells, generator 2 hits 720 of 720.
+`--coverage` prints the table. Seeds 1..200: generator 1 hits 85 of 720 cells, generator 2 hits 720 of 720 by plan
+(628 were executed with a verdict in the run recorded in FINDINGS.md, where 178 of the 200 seeds ran).
 
 - Fault types added: `pts_storm` (a jump back 20 s, forward 5 min or a 33-bit wrap every 1.5 s while held), `drift`
   (PTS 40 % fast against the wall clock), `dup_pkts` (every 7th TS packet twice), `reorder` (every 11th packet three

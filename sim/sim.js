@@ -208,7 +208,7 @@ async function main() {
     // the batch starts at min(jobs, 3) scenarios at a time, drops one whenever a finished run reports that it was starved
     // (metrics.machine.starved), and adds one back after three runs in a row that were not. A run that ends as
     // "machine overloaded" is put back at the end of the queue, twice at most.
-    let limit = Math.min(Math.max(1, o.jobs), 3); let running = 0; let calmStreak = 0; let requeued = 0; let minLimit = limit
+    let limit = genOf(seeds[0], o) === 2 ? Math.min(Math.max(1, o.jobs), 3) : Math.max(1, o.jobs); let running = 0; // generator 1 runs --jobs at a time, as it always did let calmStreak = 0; let requeued = 0; let minLimit = limit
     const attempts = {}
     const worker = async () => {
       while (next < seeds.length || running > 0) {
@@ -263,7 +263,7 @@ async function main() {
       harnessError: all.filter((r) => r.verdict === 'harness-error').length, violationsByInvariant: allBy,
       simulatedSecs: all.reduce((a, r) => a + (r.simSecs || 0), 0), batches,
     }, null, 1))
-    if (requeued || minLimit < Math.min(o.jobs, 3)) console.log(`${requeued} overloaded run(s) repeated; concurrency went as low as ${minLimit}`)
+    if (genOf(seeds[0], o) === 2 && (requeued || minLimit < Math.min(o.jobs, 3))) console.log(`${requeued} overloaded run(s) repeated; concurrency went as low as ${minLimit}`)
     console.log(`\n${results.length} seeds in ${wall.toFixed(0)}s (${summary.scenariosPerMinute}/min): pass=${summary.pass} violation=${summary.violation} harness-error=${summary.harnessError}` + (o.twice ? ` deterministic=${summary.deterministicShare}` : ''))
     console.log('violations by invariant: ' + JSON.stringify(by)); console.log('summary: ' + file)
     return summary.violation ? 1 : summary.harnessError ? 2 : 0
