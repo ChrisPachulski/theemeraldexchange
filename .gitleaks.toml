@@ -23,3 +23,12 @@ commits = [
   "d1e4222bcf8b009b406a679bc58eb6fa4aa72ff7",
   "eaed42b558a4392f94975f90cdf390a56a5a8455",
 ]
+
+# A made-up value for the outage-replay rig's throwaway gateway, used nowhere
+# else. Exact value in one file; anything else there is scanned.
+[[allowlists]]
+description = "outage-replay rig placeholder"
+condition = "AND"
+regexTarget = "secret"
+paths = ['''^tests/outage-replay/derive_compose\.py$''']
+regexes = ['''^rig-internal-secret-0123456789abcdef01234$''']
