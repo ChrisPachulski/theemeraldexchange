@@ -144,23 +144,30 @@ const TARGETS = [
   { key: 'hls', name: 'attachHlsSource', files: ['src/components/player/IptvPlayer.tsx', 'src/components/player/hlsConfig.ts', 'src/components/IptvPlayer.tsx'] },
   { key: 'caps', name: 'probedCaps', files: ['src/lib/api/media.ts', 'src/lib/api/playbackCaps.ts'] },
   { key: 'caps', name: 'browserCaps', files: ['src/lib/api/media.ts', 'src/lib/api/playbackCaps.ts'] },
+  // Subtitles (present once the player lists tracks itself): which track
+  // opens by itself, how often the late-track list is asked for, and how cue
+  // times are moved onto a resumed session's clock.
+  { key: 'subs', name: 'startupSubtitleIndex', files: ['src/lib/playbackPrefs.ts'] },
+  { key: 'subs', name: 'DEFAULT_PLAYBACK_PREFS', files: ['src/lib/playbackPrefs.ts'] },
+  { key: 'subs', name: 'subtitlePollDelayMs', files: ['src/lib/subtitleTracks.ts'] },
+  { key: 'subs', name: 'shiftCues', files: ['src/components/player/IptvPlayer.tsx'] },
 ]
 
 /** Build the script injected into the page. Never throws. */
 export function buildSpaAdapter(repoRoot) {
-  const report = { typescript: false, hls: null, caps: null }
+  const report = { typescript: false, hls: null, caps: null, subs: null }
   if (process.env.RIG_NO_SPA === '1') {
-    report.hls = report.caps = 'disabled by RIG_NO_SPA=1'
+    report.hls = report.caps = report.subs = 'disabled by RIG_NO_SPA=1'
     return { script: 'window.__rigSpa = {};', report }
   }
   const ts = loadTypescript(repoRoot)
   if (!ts) {
-    report.hls = report.caps = 'fallback: no `typescript` module found (run `npm ci` in the checkout, or set NODE_PATH)'
+    report.hls = report.caps = report.subs = 'fallback: no `typescript` module found (run `npm ci` in the checkout, or set NODE_PATH)'
     return { script: 'window.__rigSpa = {};', report }
   }
   report.typescript = ts.version
-  const parts = ['window.__rigSpa = { hls: {}, caps: {} };']
-  const notes = { hls: [], caps: [] }
+  const parts = ['window.__rigSpa = { hls: {}, caps: {}, subs: {} };']
+  const notes = { hls: [], caps: [], subs: [] }
   for (const t of TARGETS) {
     let done = false
     let lastError = 'source file not found'
@@ -191,5 +198,6 @@ export function buildSpaAdapter(repoRoot) {
   }
   report.hls = `spa: ${notes.hls.join('; ')}`
   report.caps = `spa: ${notes.caps.join('; ')}`
+  report.subs = `spa: ${notes.subs.join('; ')}`
   return { script: parts.join('\n'), report }
 }

@@ -342,3 +342,111 @@ RIG SUBTITLE ONE
 00:00:03,500 --> 00:00:07,000
 RIG SUBTITLE TWO
 `
+
+// ── image subtitles with real text ──────────────────────────────────────────
+// A subtitle a reader (human or OCR) can read: each cue's text is drawn by
+// ffmpeg's drawtext (white fill, dark outline, the look of a disc subtitle),
+// quantised to a three-entry palette and written as a genuine PGS stream.
+
+const SUB_FONTS = [
+  '/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf',
+  '/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf',
+  '/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf',
+]
+
+/** Render one line of text to palette indices: 0 clear, 1 fill, 2 outline. */
+export async function renderSubtitleBitmap(text, { width = 600, height = 56, fontsize = 30 } = {}) {
+  const font = process.env.RIG_SUB_FONT || SUB_FONTS.find((f) => existsSync(f))
+  if (!font) throw new RecipeError('no TrueType font found to draw subtitle text (set RIG_SUB_FONT)')
+  const safe = text.replace(/[\\':%,]/g, '')
+  const r = await run(FFMPEG, ['-hide_banner', '-loglevel', 'error', '-f', 'lavfi', '-i', `color=c=black:s=${width}x${height}:d=1`, '-vf',
+    `drawtext=fontfile=${font}:text='${safe}':fontcolor=white:fontsize=${fontsize}:borderw=3:bordercolor=0x707070:x=(w-tw)/2:y=(h-th)/2`,
+    '-frames:v', '1', '-pix_fmt', 'gray', '-f', 'rawvideo', '-'])
+  if (r.code !== 0 || r.stdout.length !== width * height) throw new RecipeError(`could not draw subtitle text: ${r.stderr.trim().split('\n').slice(-2).join(' | ')}`)
+  const pix = new Uint8Array(width * height)
+  for (let i = 0; i < pix.length; i++) pix[i] = r.stdout[i] > 190 ? 1 : r.stdout[i] > 50 ? 2 : 0
+  return { w: width, h: height, pix }
+}
+
+/** A PGS (.sup) stream from drawn cues: [{ start, end, bitmap }]. */
+export function buildPgsFromBitmaps({ width = 640, height = 360, cues }) {
+  const seg = (pts, type, payload) => {
+    const hd = Buffer.alloc(13)
+    hd.write('PG', 0, 'ascii')
+    hd.writeUInt32BE(pts >>> 0, 2)
+    hd.writeUInt32BE(0, 6)
+    hd.writeUInt8(type, 10)
+    hd.writeUInt16BE(payload.length, 11)
+    return Buffer.concat([hd, payload])
+  }
+  const rleOf = ({ w, h, pix }) => {
+    const o = []
+    for (let y = 0; y < h; y++) {
+      let x = 0
+      while (x < w) {
+        const c = pix[y * w + x]
+        let n = 1
+        while (x + n < w && pix[y * w + x + n] === c && n < 16383) n++
+        if (c !== 0 && n < 3) for (let i = 0; i < n; i++) o.push(c)
+        else if (c === 0) n < 64 ? o.push(0x00, n) : o.push(0x00, 0x40 | (n >> 8), n & 0xff)
+        else n < 64 ? o.push(0x00, 0x80 | n, c) : o.push(0x00, 0xc0 | (n >> 8), n & 0xff, c)
+        x += n
+      }
+      o.push(0x00, 0x00)
+    }
+    return Buffer.from(o)
+  }
+  const parts = []
+  let comp = 0
+  // An empty display set at 0: without it ffmpeg treats the first cue's time
+  // as the stream's start and shifts every cue earlier by that much.
+  {
+    const b = Buffer.alloc(11)
+    b.writeUInt16BE(width, 0)
+    b.writeUInt16BE(height, 2)
+    b.writeUInt8(0x10, 4)
+    b.writeUInt16BE(comp++, 5)
+    b.writeUInt8(0x80, 7)
+    parts.push(seg(0, 0x16, b), seg(0, 0x80, Buffer.alloc(0)))
+  }
+  for (const { start, end, bitmap } of cues) {
+    const bw = bitmap.w
+    const bh = bitmap.h
+    const x = (width - bw) >> 1
+    const y = height - bh - 20
+    const rle = rleOf(bitmap)
+    if (rle.length + 4 > 0xffef) throw new RecipeError('subtitle bitmap too large for one PGS object segment')
+    const pcs = (state, withObject) => {
+      const b = Buffer.alloc(11 + (withObject ? 8 : 0))
+      b.writeUInt16BE(width, 0)
+      b.writeUInt16BE(height, 2)
+      b.writeUInt8(0x10, 4)
+      b.writeUInt16BE(comp++, 5)
+      b.writeUInt8(state, 7)
+      b.writeUInt8(withObject ? 1 : 0, 10)
+      if (withObject) {
+        b.writeUInt16BE(x, 15)
+        b.writeUInt16BE(y, 17)
+      }
+      return b
+    }
+    const wds = Buffer.alloc(10)
+    wds.writeUInt8(1, 0)
+    wds.writeUInt16BE(x, 2)
+    wds.writeUInt16BE(y, 4)
+    wds.writeUInt16BE(bw, 6)
+    wds.writeUInt16BE(bh, 8)
+    // palette id, version, then entries: index, Y, Cr, Cb, alpha
+    const pds = Buffer.from([0, 0, 1, 235, 128, 128, 255, 2, 16, 128, 128, 255])
+    const ods = Buffer.alloc(11)
+    ods.writeUInt8(0xc0, 3)
+    ods.writeUIntBE(rle.length + 4, 4, 3)
+    ods.writeUInt16BE(bw, 7)
+    ods.writeUInt16BE(bh, 9)
+    const p0 = Math.round(start * 90000)
+    const p1 = Math.round(end * 90000)
+    parts.push(seg(p0, 0x16, pcs(0x80, true)), seg(p0, 0x17, wds), seg(p0, 0x14, pds), seg(p0, 0x15, Buffer.concat([ods, rle])), seg(p0, 0x80, Buffer.alloc(0)))
+    parts.push(seg(p1, 0x16, pcs(0x00, false)), seg(p1, 0x17, wds), seg(p1, 0x80, Buffer.alloc(0)))
+  }
+  return Buffer.concat(parts)
+}

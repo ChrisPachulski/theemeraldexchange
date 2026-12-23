@@ -35,7 +35,7 @@ window that flags the early start.
 | 5 | A Matroska file with timestamps before zero loses its first 2 s: ffmpeg exits on the first packets and the session restarts at `-ss 2` | `t-negative-audio-start-mkv` | consistent |
 | 6 | One damaged packet ends the film: the copy-remux ffmpeg exits at it, the respawns skip ahead and overwrite the playlist, and the browser hits `MEDIA_ERR_DECODE` | `t-corrupt-packets-mkv`, `t-corrupt-keyframe-mkv` | consistent |
 | 7 | A video with an odd width or height never plays: libx264 refuses the size, ffmpeg is respawned to the restart cap, the manifest 404s | `v-h264-odd-853x479-yuv444-mkv` | consistent |
-| 8 | Image subtitles (PGS, VobSub, DVB) are silently dropped, forced ones included | `s-pgs-mkv`, `s-pgs-forced-mkv`, `s-vobsub-mkv`, `s-dvbsub-ts`, `s-pgs-hevc-hdr10-mkv`, `seek-pgs-mkv-at-5` | consistent (known gap: the transcoder logs it at debug) |
+| 8 | Image subtitles (PGS, VobSub, DVB) are never offered, forced ones included. Corrected 2026-12-23: the gap is real, but the first version of these cases could not have passed on any server (see 8) | `s-pgs-mkv`, `s-pgs-forced-mkv`, `s-vobsub-mkv`, `s-dvbsub-ts`, `s-pgs-hevc-hdr10-mkv`, `seek-pgs-mkv-at-5` | consistent (3/3) with the reworked fixtures |
 | 9 | Embedded text subtitles of a direct-played mp4 are unreachable | `s-movtext-mp4` | consistent |
 | 10 | `.m2ts` files are never indexed, so they cannot be played | `c-m2ts` | consistent |
 | 11 | 4K HDR10 on a CPU-only box: the first segment arrives after the gateway's 12 s budget and after hls.js's manifest timeout; the SPA's retry gets a picture 20–40 s later | `v-hevc-4k-hdr10-mkv` | flaky: depends on machine load (see below) |
@@ -146,11 +146,47 @@ pass.
 
 ## 8–10. Gaps rather than regressions
 
-- **Image subtitles.** The plan drops them (`dropping image-only subtitles
-  (burn-in not yet supported)`, debug level). Nothing tells the viewer; a
-  forced PGS track (foreign-language dialogue) simply does not appear.
-- **`mov_text` in a direct-played mp4.** The grant is `progressive` with no
-  subtitle; the browser exposes no text track for `mov_text`. The same
+- **Image subtitles — what is a gap on `main`, and what was the rig's own
+  mistake.**
+
+  *Real on `main` (`ba5d742a`, re-run 2026-12-23 with readable fixtures,
+  3 of 3 attempts each):* a title whose only subtitles are pictures is offered
+  no subtitle at all. The grant carries no `subtitle`, the plan logs `dropping
+  image-only subtitles (burn-in not yet supported)` at debug level, nothing is
+  burned in. All six cases fail with `no track offered (route none)`. A forced
+  PGS track (foreign-language dialogue) simply does not appear.
+
+  *Wrong in the first version of these cases (and so in the earlier wording
+  "image subtitles never shown"):*
+  1. **The pictures held no text.** `buildPgsSup` drew an empty white box. A
+     server that delivers image subtitles as text read by OCR had nothing to
+     read; the fixture could only ever pass by burn-in.
+  2. **The check demanded burn-in.** It looked for the white box in the
+     picture and reported anything else as "not on screen", so a correct
+     sidecar delivery would have failed. It is now: a track is offered, its
+     cues say the expected words at the expected title times, a forced track
+     opens by itself, and the cue is on screen at the right moment of the
+     session. The pixel check is kept only for a plan that burns in.
+  3. **Cue times were one second off.** ffmpeg rebased the `.sup` to its first
+     cue, so the cues sat at 0–2 s and 3–6 s, not the 1–3 s and 4–7 s the rig
+     assumed. The stream now opens with an empty display set at 0.
+  4. **The VobSub cue never ended.** PGS → `dvdsub` without
+     `-fix_sub_duration` wrote a duration of 4294967 s on each cue.
+  5. **The DVB file was malformed.** Written from PGS, only the first picture
+     was at its time; the other three packets sat at 8.66 s, the end of the
+     file. It is now written from the DVD track.
+  6. **Tags.** Subtitle language was lost (`und`) on several files and the
+     audio carried no language, which is what a forced track is matched
+     against.
+
+  None of this changes the verdict on `main`; it changes what the cases can
+  tell apart. On the open subtitles branch (`claude/bets-07-subtitles` at
+  `1363f634`, tesseract 5.3.4 with the English pack installed) the same twelve
+  cases pass: image tracks arrive as `ocr-*` WebVTT tracks with the drawn
+  sentences word for word at 1–3 s and 4–7 s.
+- **`mov_text` in a direct-played mp4.** Real on `main` (3 of 3): the grant is
+  `progressive` with no subtitle and no list to ask; the browser exposes no
+  text track for `mov_text`. The same
   subtitles in Matroska arrive as a sidecar WebVTT (`s-srt-mkv`, `s-ass-mkv`,
   `s-webvtt-mkv` pass).
 - **`.m2ts`.** Not in media-core's scanned extensions; the same bytes named
@@ -317,40 +353,6 @@ One representative case per finding, from the last full run. The other failing c
   media-core | 2026-12-23T02:17:58.428707Z  INFO media_core::routes::stream: transcode required; handing off to transcoder path=<work>/library/movies/Rigfixture adjq (1990)/Rigfixture adjq (1990).mkv reason=container matroska not supported by client
   ```
 - **Attempts:** fail (820 ms), fail (985 ms), fail (1034 ms), fail (761 ms)
-
-### `s-movtext-mp4` — fail, consistent (failed 4/4)
-
-- **Reason:** text subtitle not delivered: no cues (grant.subtitle absent, 0 text tracks, hls subtitle tracks 0, delivery progressive)
-- **Source (ffprobe):** mov: h264(High) 640x360 yuv420p + aac 2ch [und] + subtitle:mov_text [eng]; duration 8.020833, start_time 0.000000
-- **Request:** {}; caps {"containers":["mp4"],"video_codecs":["h264","av1"],"max_height":2160,"hdr":false,"audio_codecs":["aac"],"aac_max_channels":6,"hls_fmp4_hevc":false,"alt_audio":true}
-- **Grant:** progressive, durationSecs 8, subtitle no
-- **Plan:** direct play (original file, no ffmpeg)
-- **Browser:** first frame after 129 ms (640x360); currentTime 1.597 of 8.021; buffered [[0,8.021]]; frames presented 39; audio decoded 30065 B; source seconds seen [0,1]; finished: conditions-met
-- **Subtitles:** {"text_tracks":0,"cue_count":0,"cues":[],"track_ready_state":null,"image_frames_in_cue_window":0,"image_box_seen_frames":0}
-- **Attempts:** fail (129 ms), fail (119 ms), fail (108 ms), fail (134 ms)
-
-### `s-pgs-forced-mkv` — fail, consistent (failed 4/4)
-*PGS flagged forced (foreign-dialogue track that should always show)*
-
-- **Reason:** image subtitle not on screen: 48 frames sampled inside the cue window, none show the subtitle box (plan subtitle: none)
-- **Source (ffprobe):** matroska: h264(High) 640x360 yuv420p + aac 2ch + subtitle:hdmv_pgs_subtitle; duration 8.042000, start_time 0.000000
-- **Request:** {}; caps {"containers":["mp4"],"video_codecs":["h264","av1"],"max_height":2160,"hdr":false,"audio_codecs":["aac"],"aac_max_channels":6,"hls_fmp4_hevc":false,"alt_audio":true}
-- **Grant:** hls, durationSecs 8, subtitle no
-- **Plan:** video: copy · audio: copy · subs: none · mpegts
-- **ffmpeg:**
-  ```
-  ffmpeg -hide_banner -loglevel warning -nostdin -fflags +genpts -protocol_whitelist file -i <work>/library/movies/Rigfixture adqq (1990)/Rigfixture adqq (1990).mkv -map 0:v:0 -map 0:a:0? -c:v copy -c:a copy -f hls -hls_time 2 -hls_list_size 0 -hls_flags append_list -hls_playlist_type event -hls_segment_filename <work>/scratch/tx_movie_169_local_01JR1G00000000000000000000_1797992399-95/seg_%05d.ts <work>/scratch/tx_movie_169_local_01JR1G00000000000000000000_1797992399-95/index.m3u8
-  ```
-- **Browser:** first frame after 899 ms (640x360); currentTime 3.095 of 8.083; buffered [[0.083,8.083]]; frames presented 72; audio decoded 54082 B; source seconds seen [0,1,2,3]; finished: conditions-met
-- **Playlist:** EVENT, 4 fragments, 7.968 s, endlist true, first seg_00000.ts, discontinuity false; fragments loaded 4; buffer codecs {"audio":{"codec":"mp4a.40.2","levelCodec":"mp4a.40.2","container":"audio/mp4"},"video":{"codec":"avc1.64001e","levelCodec":null,"container":"video/mp4"},"tracks":{"codec":null,"levelCodec":null,"container":null}}
-- **Subtitles:** {"text_tracks":0,"cue_count":0,"cues":[],"track_ready_state":null,"image_frames_in_cue_window":48,"image_box_seen_frames":0}
-- **Server log:**
-  ```
-  transcoder | 2026-12-23T02:19:59.712147Z DEBUG transcoder::plan: dropping image-only subtitles (burn-in not yet supported) path=<work>/library/movies/Rigfixture adqq (1990)/Rigfixture adqq (1990).mkv
-  transcoder | 2026-12-23T02:19:59.909062Z  INFO transcoder::session: ffmpeg completed (clean exit); keeping segments for drain session=tx:movie:169:local_01JR1G00000000000000000000:1797992399-95
-  media-core | 2026-12-23T02:19:59.707814Z  INFO media_core::routes::stream: transcode required; handing off to transcoder path=<work>/library/movies/Rigfixture adqq (1990)/Rigfixture adqq (1990).mkv reason=container matroska not supported by client
-  ```
-- **Attempts:** fail (899 ms), fail (859 ms), fail (1013 ms), fail (820 ms)
 
 ### `t-negative-audio-start-mkv` — fail, consistent (failed 4/4)
 *matroska whose audio starts 1 s before zero*
@@ -520,4 +522,43 @@ One representative case per finding, from the last full run. The other failing c
   media-core | 2026-12-23T02:25:55.293664Z  INFO media_core::routes::stream: transcode required; handing off to transcoder path=<work>/library/movies/Rigfixture afiq (1990)/Rigfixture afiq (1990).ts reason=container mpegts not supported by client
   ```
 - **Attempts:** fail (803 ms), fail (769 ms), fail (767 ms), fail (978 ms)
+
+## Evidence for 8 and 9 (reworked subtitle cases, `main` at `ba5d742a`)
+
+The subtitle lines in the list above are the first version's wording. The current evidence:
+
+### `s-movtext-mp4` — fail, consistent (failed 3/3)
+*text track inside a direct-played mp4*
+
+- **Reason:** text subtitle (eng) not delivered: no track offered (route none, delivery progressive, plan subtitle: none)
+- **Source (ffprobe):** mov: h264(High) 640x360 yuv420p + aac 2ch [eng] + subtitle:mov_text [eng]; duration 8.020833, start_time 0.000000
+- **Request:** {}; caps {"containers":["mp4"],"video_codecs":["h264","av1"],"max_height":2160,"hdr":false,"audio_codecs":["aac"],"aac_max_channels":6,"hls_fmp4_hevc":false,"alt_audio":true}
+- **Grant:** progressive, durationSecs 8, subtitle no
+- **Plan:** direct play (original file, no ffmpeg)
+- **Browser:** first frame after 71 ms (640x360); currentTime 1.533 of 8.021; buffered [[0,8.021]]; frames presented 37; audio decoded 29046 B; source seconds seen [0,1]; finished: conditions-met
+- **Subtitles:** {"route":"none","tracks":[],"polls":0,"pending":false,"list_status":null,"settled_ms":24,"selection":"single sidecar: <track default={forced}>","auto_key":null,"shown_key":null,"offset_secs":0,"start_secs":null,"on_screen":[],"mounted_ms":124,"track_cues_after_shift":null,"playing_audio_language":null,"settled":true,"text_tracks":0,"cue_count":0,"played":[0.01,1.53],"burn":{"frames_in_cue":0,"frames_outside":0,"bright_in":null,"bright_out":null}}
+- **Attempts:** fail (71 ms), fail (32 ms), fail (26 ms)
+
+### `s-pgs-forced-mkv` — fail, consistent (failed 3/3)
+*forced PGS under English audio: shown without being asked*
+
+- **Reason:** image subtitle (eng, forced) not delivered: no track offered (route none, delivery hls, plan subtitle: none)
+- **Source (ffprobe):** matroska: h264(High) 640x360 yuv420p + aac 2ch [eng] + subtitle:hdmv_pgs_subtitle [eng]; duration 8.042000, start_time 0.000000
+- **Request:** {}; caps {"containers":["mp4"],"video_codecs":["h264","av1"],"max_height":2160,"hdr":false,"audio_codecs":["aac"],"aac_max_channels":6,"hls_fmp4_hevc":false,"alt_audio":true}
+- **Grant:** hls, durationSecs 8, subtitle no
+- **Plan:** video: copy · audio: copy · subs: none · mpegts
+- **ffmpeg:**
+  ```
+  ffmpeg -hide_banner -loglevel warning -nostdin -fflags +genpts -protocol_whitelist file -i <work>/library/movies/Rigfixture aagq (1990)/Rigfixture aagq (1990).mkv -map 0:v:0 -map 0:a:0? -c:v copy -c:a copy -f hls -hls_time 2 -hls_list_size 0 -hls_flags append_list -hls_playlist_type event -hls_segment_filename <work>/scratch/tx_movie_3_local_01JR1G00000000000000000000_1797996968-7/seg_%05d.ts <work>/scratch/tx_movie_3_local_01JR1G00000000000000000000_1797996968-7/index.m3u8
+  ```
+- **Browser:** first frame after 628 ms (640x360); currentTime 3.152 of 8.083; buffered [[0.083,8.083]]; frames presented 74; audio decoded 55131 B; source seconds seen [0,1,2,3]; finished: conditions-met
+- **Playlist:** EVENT, 4 fragments, 7.968 s, endlist true, first seg_00000.ts, discontinuity false; fragments loaded 4; buffer codecs {"audio":{"codec":"mp4a.40.2","levelCodec":"mp4a.40.2","container":"audio/mp4"},"video":{"codec":"avc1.64001e","levelCodec":null,"container":"video/mp4"},"tracks":{"codec":null,"levelCodec":null,"container":null}}
+- **Subtitles:** {"route":"none","tracks":[],"polls":0,"pending":false,"list_status":null,"settled_ms":521,"selection":"single sidecar: <track default={forced}>","auto_key":null,"shown_key":null,"offset_secs":0,"start_secs":null,"on_screen":[],"mounted_ms":621,"track_cues_after_shift":null,"playing_audio_language":null,"settled":true,"text_tracks":0,"cue_count":0,"played":[0.09,3.15],"burn":{"frames_in_cue":48,"frames_outside":26,"bright_in":0.1568,"bright_out":0.1806}}
+- **Server log:**
+  ```
+  transcoder | 2026-12-23T03:36:08.403723Z DEBUG transcoder::plan: dropping image-only subtitles (burn-in not yet supported) path=<work>/library/movies/Rigfixture aagq (1990)/Rigfixture aagq (1990).mkv
+  transcoder | 2026-12-23T03:36:08.455591Z  INFO transcoder::session: ffmpeg completed (clean exit); keeping segments for drain session=tx:movie:3:local_01JR1G00000000000000000000:1797996968-7
+  media-core | 2026-12-23T03:36:08.402392Z  INFO media_core::routes::stream: transcode required; handing off to transcoder path=<work>/library/movies/Rigfixture aagq (1990)/Rigfixture aagq (1990).mkv reason=container matroska not supported by client
+  ```
+- **Attempts:** fail (628 ms), fail (647 ms), fail (616 ms)
 

@@ -21,7 +21,7 @@ import { installFfmpegWrapper, parsePlan, recordedCommands, recordedInvocations 
 import { summarize, writeHtml, writeJson } from './lib/report.mjs'
 import { startRigServer } from './lib/server.mjs'
 import { buildSpaAdapter } from './lib/spaAdapter.mjs'
-import { bootStack, ffmpegCommandsFor, HarnessError, killAllServices, scanLibrary } from './lib/stack.mjs'
+import { bootStack, ffmpegCommandsFor, HarnessError, killAllServices, listMovies, scanLibrary } from './lib/stack.mjs'
 
 const RIG = dirname(fileURLToPath(import.meta.url))
 const REPO = resolve(RIG, '..')
@@ -280,13 +280,18 @@ async function main() {
       const dir = join(libraryRoot, name)
       mkdirSync(dir, { recursive: true })
       const dest = join(dir, `${name}.${c.ext}`)
-      try {
-        linkSync(fx.get(c.id).path, dest)
-      } catch {
-        copyFileSync(fx.get(c.id).path, dest)
+      const put = () => {
+        try {
+          linkSync(fx.get(c.id).path, dest)
+        } catch {
+          copyFileSync(fx.get(c.id).path, dest)
+        }
       }
-      placed.set(c.id, { title, path: dest })
+      // `fresh`: the file reaches the library only when its case starts.
+      if (!c.fresh) put()
+      placed.set(c.id, { title, path: dest, put: c.fresh ? put : null })
     })
+    const settled = runnable.filter((c) => !c.fresh).length
     const realFfmpeg = process.env.RIG_SERVER_FFMPEG || '/usr/bin/ffmpeg'
     const wrapper = installFfmpegWrapper(work, realFfmpeg, realFfmpeg.replace(/ffmpeg$/, 'ffprobe'))
     process.env.RIG_SERVER_FFMPEG_WRAPPED = wrapper.ffmpeg
@@ -299,9 +304,9 @@ async function main() {
     meta.host.server_ffmpeg = (spawnSync(realFfmpeg, ['-version'], { encoding: 'utf8' }).stdout || '').split('\n')[0]
     meta.stack = { gateway: stack.gatewayMode, binaries: stack.bins, stale_binary_warnings: stack.stale, server_ffmpeg: realFfmpeg, principal_mode: stack.principalMode }
     for (const [k, b] of Object.entries(stack.bins)) log(`  ${k}: ${b || '(none — rig shim)'}`)
-    const rows = await scanLibrary(stack, runnable.length, log)
-    log(`  library scan indexed ${rows.length} of ${runnable.length} files`)
-    if (rows.length === 0 && runnable.length > 0) {
+    const rows = await scanLibrary(stack, settled, log)
+    log(`  library scan indexed ${rows.length} of ${settled} files`)
+    if (rows.length === 0 && settled > 0) {
       throw new HarnessError(`media-core indexed none of the ${runnable.length} library files:\n${stack.mediaCore.logTail(15)}`)
     }
     // Titles are "Rigfixture <code>…": key each row by its first two words.
@@ -339,11 +344,30 @@ async function main() {
     const playOnce = async (c) => {
       const f = fx.get(c.id)
       const place = placed.get(c.id)
+      let fresh = null
+      if (place.put) {
+        // Drop the file in, have it indexed, and play it at once: no earlier
+        // scan, play or overnight job has seen it.
+        const t = Date.now()
+        place.put()
+        place.put = null
+        await stack.api('/api/media/scan', { method: 'POST', body: '{}' }).catch(() => null)
+        for (let i = 0; i < 120 && !byTitle.has(key(place.title)); i++) {
+          await sleep(500)
+          if (i % 20 === 19) await stack.api('/api/media/scan', { method: 'POST', body: '{}' }).catch(() => null)
+          for (const r of await listMovies(stack).catch(() => [])) byTitle.set(key(r.title || r.name), r)
+        }
+        fresh = { added_to_library_ms_before_play: Date.now() - t }
+      }
       const row = byTitle.get(key(place.title))
       if (!row) {
         return { status: 'fail', reason: `the library scan did not index this file (${place.path.split('/').pop()}); it can never be played`, ttff_ms: null, plan: null, obs: null, planDetail: null, warnings: [], serverLog: { media_core: stack.mediaCore.logSince(0, 4000).filter((l) => l.includes(place.title)).slice(0, 8) } }
       }
-      const cueSeconds = c.subs === 'image' ? [1, 2, 4, 5, 6, 7, 8, 9, 10].filter((s) => s !== 3 && s < (c.request?.start_secs ? 11 : 7)) : []
+      // Seconds of the title during which an image subtitle is due (only used
+      // to look for burned-in text in the picture).
+      const structured = c.subs && typeof c.subs === 'object'
+      const cueSeconds = []
+      if (structured) for (const e of c.subs.expect) if (e.kind === 'image' && !e.optional) for (const q of e.cues) for (let t = Math.ceil(q.start); t < Math.floor(q.end); t++) cueSeconds.push(t)
       // `warm`: have the transcoder cache this file's keyframes first, the
       // state every file of a settled library is in (see matrix.mjs).
       let warmed = null
@@ -366,7 +390,7 @@ async function main() {
           page.evaluate((o) => window.rigPlay(o), {
             kind: 'movie', id: row.id, startSecs: c.request?.start_secs || 0, forceHls: !!c.request?.force_hls, capsProfile: c.request?.caps || null,
             deadlineMs: c.deadlineMs || args.deadlineMs, hasAudio: c.audio !== false && f.probe.streams.some((s) => s.type === 'audio'),
-            needAdvance: c.needAdvance ?? null, needAdvanceHls: 3.0, needAdvanceProgressive: 1.5, reachSec: c.reach ?? null, switchAudio: c.switchAudio ?? null, cueSeconds,
+            needAdvance: c.needAdvance ?? null, needAdvanceHls: 3.0, needAdvanceProgressive: 1.5, reachSec: c.reach ?? null, switchAudio: c.switchAudio ?? null, cueSeconds, subs: structured ? { language: c.subs.expect[0]?.language || 'eng' } : c.subs ? {} : null,
           }),
           new Promise((_, rej) => setTimeout(() => rej(new Error('page did not answer within the case deadline + 30 s')), (c.deadlineMs || args.deadlineMs) + 30_000)),
         ])
@@ -387,6 +411,7 @@ async function main() {
         gateway: stack.gateway ? stack.gateway.logSince(logMark.g, 12).filter((l) => /WARN|ERROR/.test(l)) : ['(rig shim: no gateway process on this commit)'],
       }
       if (obs && warmed) obs.warmed = warmed
+      if (obs && fresh) obs.fresh = fresh
       if (obs) {
         obs.console = consoleLog.slice(0, 12)
         obs.http = {

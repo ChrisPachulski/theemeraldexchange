@@ -144,27 +144,11 @@ export function judge(c, source, obs, plan, ctx) {
     }
     // subtitles
     if (c.subs === 'text' && !(obs.subs?.cue_count > 0)) {
-      fails.push(`text subtitle not delivered: no cues (grant.subtitle ${obs.grant?.subtitle ? 'present' : 'absent'}, ${obs.subs?.text_tracks ?? 0} text tracks, hls subtitle tracks ${obs.hls?.subtitle_tracks ?? 0}, delivery ${obs.grant?.delivery})`)
+      fails.push(`text subtitle not delivered: no cues (route ${obs.subs?.route ?? 'none'}, ${obs.subs?.tracks?.length ?? 0} tracks offered, delivery ${obs.grant?.delivery})`)
     }
-    if (c.subs === 'image') {
-      const s = obs.subs || {}
-      if (!(s.image_frames_in_cue_window > 0)) warns.push('no frame inside a subtitle cue window was sampled')
-      if (!(s.image_box_seen_frames > 0)) {
-        fails.push(`image subtitle not on screen: ${s.image_frames_in_cue_window ?? 0} frames sampled inside the cue window, none show the subtitle box (plan subtitle: ${plan?.subtitle ?? 'n/a'})`)
-      }
-    }
+    if (c.subs && typeof c.subs === 'object') judgeSubtitles(c, obs, plan, fails, warns)
   }
 
-  // ── blocked: the plan needs a working Vulkan device and the host has none.
-  // Checked before pass: on a Vulkan that renders garbage even a "decoded,
-  // non-flat" frame proves nothing about the server.
-  const usesVulkan = (plan?.commands || []).some((k) => k.role === 'hls' && k.argv.includes('vulkan'))
-  if (usesVulkan && ctx.host && ctx.host.vulkan === false) {
-    return out('blocked', `needs a working Vulkan GPU: the transcoder's plan (${plan.video}) runs libplacebo on Vulkan, and on this host ffmpeg's Vulkan device is absent or renders a test frame incorrectly [observed here: ${fails[0] || 'a frame was presented, but it cannot be trusted'}]`)
-  }
-  if (obs.first_frame && obs.first_frame.chroma < 45 && fails.length === 0) warns.push(`picture is weakly saturated (mean chroma ${obs.first_frame.chroma}; the source pattern is fully saturated colour bars)`)
-  if (obs.warmed && !obs.warmed.ok) warns.push(obs.warmed.detail)
-  if (plan?.hls_spawns > 1) warns.push(`the transcoder spawned ffmpeg ${plan.hls_spawns} times for this one session (respawn after an ffmpeg exit, or a re-seek)${plan.respawn_seeks ? `: later -ss ${plan.respawn_seeks}` : ''}`)
   // A commit whose web player never asks for alternate audio has no Audio
   // menu on the HLS path: there is nothing to switch.
   if (c.switchAudio != null && obs.honest_caps && !obs.honest_caps.alt_audio && obs.grant?.delivery === 'hls') {
@@ -189,4 +173,102 @@ export function judge(c, source, obs, plan, ctx) {
     fails.push(`the server passed through ${names}, which this browser cannot decode (${mode}) — the probed caps sent with the request are in the case details`)
   }
   return out('fail', fails.join('; '))
+}
+
+// ── subtitles ───────────────────────────────────────────────────────────────
+// Judged by what a viewer gets: a track with the expected words at the
+// expected title times, shown by itself when it should be, and on screen at
+// the right moment of the session that was played.
+
+const words = (t) => String(t || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').split(' ').filter(Boolean)
+/** Share of the expected words that the text contains (OCR slack: case,
+ *  punctuation and a wrong word or two do not matter). */
+export function textScore(expected, got) {
+  const e = words(expected)
+  const g = new Set(words(got))
+  return e.length ? e.filter((w) => g.has(w)).length / e.length : 0
+}
+const TEXT_MIN = 0.6
+const START_TOL = 1.0
+const END_TOL = 1.5
+
+function matchTrack(expect, track) {
+  const out = { key: track.key, matched: 0, timed: 0, details: [] }
+  for (const e of expect.cues) {
+    let best = null
+    for (const cue of track.cues || []) {
+      const sc = textScore(e.text, cue.text)
+      if (sc >= TEXT_MIN && (!best || Math.abs(cue.start - e.start) < Math.abs(best.start - e.start))) best = { ...cue, score: sc }
+    }
+    if (!best) {
+      out.details.push(`"${e.text}" (${e.start}–${e.end} s) is in no cue`)
+      continue
+    }
+    out.matched++
+    if (Math.abs(best.start - e.start) <= START_TOL && Math.abs(best.end - e.end) <= END_TOL) out.timed++
+    else out.details.push(`"${e.text}" is at ${best.start}–${best.end} s, expected ${e.start}–${e.end} s`)
+  }
+  return out
+}
+
+function judgeSubtitles(c, obs, plan, fails, warns) {
+  const s = obs.subs || {}
+  const tracks = s.tracks || []
+  const burned = /burn/.test(plan?.subtitle || '')
+  if (s.settled === false) warns.push('the subtitle track list was still pending when the rig stopped waiting')
+  let primary = null
+  for (const e of c.subs.expect) {
+    const label = `${e.kind} subtitle (${e.language}${e.forced ? ', forced' : ''})`
+    const scored = tracks.filter((t) => t.cues).map((t) => matchTrack(e, t)).sort((a, b) => b.timed - a.timed || b.matched - a.matched)
+    const best = scored[0]
+    if (best && best.timed === e.cues.length) {
+      if (!primary && !e.optional) primary = { expect: e, key: best.key }
+      continue
+    }
+    if (e.optional) {
+      warns.push(`optional ${label} not offered with its text (${tracks.length} tracks: ${tracks.map((t) => `${t.key}/${t.language ?? '?'}`).join(', ') || 'none'})`)
+      continue
+    }
+    if (burned && e.kind === 'image') {
+      const b = s.burn || {}
+      if (b.bright_in != null && b.bright_out != null && b.bright_in - b.bright_out > 0.01) {
+        if (!primary) primary = { expect: e, key: null, burned: true }
+        continue
+      }
+      fails.push(`${label}: the plan burns it in, but the bottom of the picture is no brighter inside the cue windows (${b.bright_in} vs ${b.bright_out})`)
+      continue
+    }
+    if (tracks.length === 0) {
+      fails.push(`${label} not delivered: no track offered (route ${s.route ?? 'none'}${s.polls ? `, ${s.polls} list polls, last HTTP ${s.list_status}, pending ${s.pending}` : ''}, delivery ${obs.grant?.delivery}, plan subtitle: ${plan?.subtitle ?? 'n/a'})`)
+    } else if (!best || best.matched === 0) {
+      const shown = tracks.map((t) => `${t.key}/${t.language ?? '?'}${t.source ? `/${t.source}` : ''}: ${t.cues == null ? `no file (HTTP ${t.http})` : `${t.cue_count} cues ${JSON.stringify((t.cues || []).slice(0, 2).map((q) => q.text))}`}`).join('; ')
+      fails.push(`${label} not delivered: none of the ${tracks.length} offered tracks says the expected words (${shown})`)
+    } else {
+      fails.push(`${label}: track ${best.key} is wrong — ${best.details.join('; ')}`)
+    }
+  }
+  if (!primary) return
+  // shown without being asked
+  if (!primary.burned) {
+    if (c.subs.autoShow && s.auto_key !== primary.key) {
+      fails.push(`forced subtitle is not shown by itself: the player's startup choice was ${s.auto_key ?? 'no track'} (${s.selection}; playing audio ${s.playing_audio_language ?? 'unknown'}), expected ${primary.key}`)
+    }
+    if (!c.subs.autoShow && s.auto_key) warns.push(`a subtitle track (${s.auto_key}) was shown without being asked`)
+  }
+  // on screen at the right moment
+  if (primary.burned || s.shown_key !== primary.key || !s.played) return
+  const off = s.applied_offset_secs ?? s.offset_secs ?? 0
+  const [p0, p1] = s.played
+  const seen = (s.on_screen || []).filter((x) => x.text)
+  for (const x of seen) {
+    const title = x.t + off
+    const ok = primary.expect.cues.some((e) => title >= e.start - 0.7 && title <= e.end + 0.7 && textScore(e.text, x.text) >= TEXT_MIN)
+    if (!ok) fails.push(`wrong subtitle on screen: at ${x.t} s of the session (title time ${title.toFixed(1)} s, session starts at ${off} s) it showed "${x.text.slice(0, 60)}"`)
+  }
+  const due = primary.expect.cues.filter((e) => Math.min(e.end, p1 + off) - Math.max(e.start, p0 + off) > 1.2)
+  for (const e of due) {
+    if (!seen.some((x) => textScore(e.text, x.text) >= TEXT_MIN)) {
+      fails.push(`subtitle never appeared on screen: "${e.text}" (title ${e.start}–${e.end} s) while title ${(p0 + off).toFixed(1)}–${(p1 + off).toFixed(1)} s played; on screen: ${JSON.stringify(s.on_screen || [])}; track cues after the session-clock shift: ${JSON.stringify(s.track_cues_after_shift)}`)
+    }
+  }
 }

@@ -140,13 +140,17 @@
         clock = sec
       }
     }
-    // Subtitle box of the image-subtitle fixtures (buildPgsSup): a white
-    // 320x48 box, 24 px above the bottom of a 640x360 frame.
-    const boxInner = region(0.3, 0.825, 0.7, 0.905)
-    const boxAbove = region(0.3, 0.7, 0.7, 0.76)
+    // Where a burned-in subtitle line would be: the share of near-white
+    // pixels in the bottom band (compared in and out of the cue windows).
+    let bright = 0
+    let band = 0
+    for (let y = Math.floor(ch * 0.8); y < Math.floor(ch * 0.96); y++) for (let x = Math.floor(cw * 0.05); x < Math.floor(cw * 0.95); x++) {
+      band++
+      if (luma[y * cw + x] > 225) bright++
+    }
     return {
       mean: +mean.toFixed(1), std: +std.toFixed(1), min, max, chroma: +(chroma / n).toFixed(1),
-      clock, sub_box: boxInner > 185 && boxInner - boxAbove > 25, box_luma: +boxInner.toFixed(0),
+      clock, sub_bright: +(bright / Math.max(1, band)).toFixed(4),
       luma,
     }
   }
@@ -239,6 +243,7 @@
       stopUrl = grant.stopUrl || null
       res.grant = {
         delivery: grant.delivery, url: redact(grant.url), durationSecs: grant.durationSecs ?? null, sessionId: grant.sessionId ?? null,
+        startSecs: grant.startSecs ?? null, subtitles: Array.isArray(grant.subtitles) ? grant.subtitles.length : null, subtitlesUrl: grant.subtitlesUrl ? redact(grant.subtitlesUrl).split('?')[0] : null,
         subtitle: grant.subtitle ? { url: redact(grant.subtitle.url), language: grant.subtitle.language ?? null, forced: !!grant.subtitle.forced } : null,
         trickplay: !!grant.trickplayUrl, heartbeat: !!grant.heartbeatUrl,
       }
@@ -267,7 +272,9 @@
       let lastMeta = null
       let frames = 0
       let subFramesInWindow = 0
-      let subBoxSeen = 0
+      let subFramesOutside = 0
+      let brightIn = 0
+      let brightOut = 0
       const clockSeen = []
       let maxClock = -1
       video.addEventListener('waiting', () => {
@@ -303,9 +310,14 @@
           lastSample = s
           if (s.clock != null && clockSeen[clockSeen.length - 1] !== s.clock && clockSeen.length < 40) clockSeen.push(s.clock)
           if (s.clock != null && s.clock > maxClock) maxClock = s.clock
-          if (s.clock != null && inCue(s.clock)) {
-            subFramesInWindow++
-            if (s.sub_box) subBoxSeen++
+          if (s.clock != null && o.cueSeconds?.length) {
+            if (inCue(s.clock)) {
+              subFramesInWindow++
+              brightIn += s.sub_bright
+            } else {
+              subFramesOutside++
+              brightOut += s.sub_bright
+            }
           }
         } else if (s?.error && !res.sample_error) {
           res.sample_error = s.error
@@ -413,18 +425,185 @@
           }, { once: true })
         }
       }
-      // Sidecar subtitle: IptvPlayer adds it as a <track>.
+      // ── subtitles ─────────────────────────────────────────────────────
+      // Two contracts, discovered from the grant:
+      //  * `grant.subtitles` (tracks ready now) and `grant.subtitlesUrl`
+      //    (ask again while `pending`): the player lists tracks itself;
+      //  * the older single `grant.subtitle` sidecar.
+      // Either way every offered track's WebVTT is fetched and its cues kept,
+      // then the track a viewer would see is mounted as a <track>.
+      const spaSubs = window.__rigSpa?.subs || {}
+      const subs = {
+        route: [], tracks: [], polls: 0, pending: false, list_status: null, settled_ms: null, selection: null,
+        auto_key: null, shown_key: null, offset_secs: 0, start_secs: grant.startSecs ?? null, on_screen: [], mounted_ms: null, track_cues_after_shift: null,
+      }
+      res.subs = subs
+      const sleep = (t) => new Promise((x) => setTimeout(x, t))
+      const parseVtt = (text) => {
+        const cues = []
+        const lines = String(text).replace(/\r/g, '').split('\n')
+        const ts = (v) => {
+          const p = v.split(':').map(Number)
+          return p.length === 3 ? p[0] * 3600 + p[1] * 60 + p[2] : p[0] * 60 + p[1]
+        }
+        for (let i = 0; i < lines.length; i++) {
+          const m = /^((?:\d+:)?\d\d:\d\d\.\d{3})\s+-->\s+((?:\d+:)?\d\d:\d\d\.\d{3})/.exec(lines[i])
+          if (!m) continue
+          const body = []
+          for (i++; i < lines.length && lines[i].trim() !== ''; i++) body.push(lines[i])
+          cues.push({ start: +ts(m[1]).toFixed(3), end: +ts(m[2]).toFixed(3), text: body.join(' ').replace(/<[^>]+>/g, '').replace(/\{[^}]*\}/g, '').trim() })
+        }
+        return cues
+      }
+      const known = new Map()
+      const addTracks = (list, via) => {
+        for (const t of Array.isArray(list) ? list : []) {
+          if (!t || typeof t.url !== 'string' || !t.url) continue
+          const key = typeof t.key === 'string' && t.key ? t.key : 'legacy'
+          if (known.has(key)) continue
+          known.set(key, { key, url: t.url, language: t.language ?? null, title: t.title ?? null, forced: t.forced === true, sdh: t.sdh === true, source: t.source ?? null, via, at_ms: ms(), http: null, cues: null })
+        }
+      }
+      const loadCues = async (t) => {
+        // The older sidecar is published a moment after the grant: retry as the SPA's <track> does.
+        for (let attempt = 0; attempt < 10 && t.cues == null; attempt++) {
+          try {
+            const r = await fetch(t.url, { credentials: 'include' })
+            t.http = r.status
+            if (r.ok) {
+              const text = await r.text()
+              t.is_webvtt = /^\uFEFF?WEBVTT/.test(text)
+              t.cues = parseVtt(text)
+              break
+            }
+          } catch (e) {
+            t.http = String(e)
+          }
+          await sleep(600)
+        }
+      }
+      const listsTracks = Array.isArray(grant.subtitles) || typeof grant.subtitlesUrl === 'string'
+      if (Array.isArray(grant.subtitles)) {
+        subs.route.push('grant.subtitles')
+        addTracks(grant.subtitles, 'grant')
+      }
+      if (known.size === 0 && grant.subtitle?.url) {
+        subs.route.push('grant.subtitle')
+        addTracks([{ key: 'legacy', ...grant.subtitle }], 'grant.subtitle')
+      }
+      let subsSettled = false
+      const subsDone = (async () => {
+        if (typeof grant.subtitlesUrl === 'string' && grant.subtitlesUrl) {
+          subs.route.push('subtitlesUrl')
+          const t0 = performance.now()
+          let failures = 0
+          for (let n = 0; ; n++) {
+            const delay = spaSubs.subtitlePollDelayMs ? spaSubs.subtitlePollDelayMs(n) : n === 0 ? 0 : Math.min(1000 * 2 ** (n - 1), 60000)
+            if (performance.now() - t0 + delay > (o.subsWaitMs ?? 60000)) break
+            await sleep(delay)
+            subs.polls++
+            try {
+              const r = await fetch(grant.subtitlesUrl, { credentials: 'include' })
+              subs.list_status = r.status
+              if (!r.ok) {
+                if (++failures >= 5) break
+                subs.pending = true
+                continue
+              }
+              const body = await r.json()
+              addTracks(body.subtitles, `list poll ${n}`)
+              subs.pending = body.pending === true
+              if (!subs.pending) break
+            } catch (e) {
+              subs.list_status = String(e)
+              if (++failures >= 5) break
+            }
+          }
+        }
+        // Once the server lists tracks, the single legacy sidecar is the same
+        // subtitle again and the player drops it (grantSubtitleTracks).
+        if (known.size > 1) known.delete('legacy')
+        await Promise.all([...known.values()].map(loadCues))
+        subs.settled_ms = ms()
+        subsSettled = true
+      })()
+      // HLS sessions run on their own clock from the resume point; cue files are in title time.
+      subs.offset_secs = grant.delivery === 'hls' ? Math.max(0, grant.startSecs ?? o.startSecs ?? 0) : 0
       let track = null
-      if (grant.subtitle?.url) {
+      const mountSubtitle = () => {
+        const list = [...known.values()]
+        const playingAudio = hls && hls.audioTracks?.length ? (hls.audioTracks[Math.max(0, hls.audioTrack)]?.lang || null) : null
+        subs.playing_audio_language = playingAudio
+        let auto = null
+        if (listsTracks && spaSubs.startupSubtitleIndex) {
+          try {
+            const prefs = spaSubs.DEFAULT_PLAYBACK_PREFS || { subtitleMode: 'off', subtitleLanguage: 'en', audioLanguage: 'en' }
+            const i = spaSubs.startupSubtitleIndex({ tracks: list, memory: null, prefs, playingAudioLanguage: playingAudio })
+            auto = i >= 0 ? list[i] : null
+            subs.selection = 'spa: startupSubtitleIndex with DEFAULT_PLAYBACK_PREFS'
+          } catch (e) {
+            subs.selection = `fallback (startupSubtitleIndex threw: ${e})`
+            auto = list.find((t) => t.forced) || null
+          }
+        } else if (listsTracks) {
+          subs.selection = 'fallback: a forced track in the audio language (en), else none'
+          auto = list.find((t) => t.forced && (!t.language || /^en/i.test(t.language))) || null
+        } else {
+          // the single-sidecar player: <track default={subtitle.forced}>
+          subs.selection = 'single sidecar: <track default={forced}>'
+          auto = list.find((t) => t.forced) || null
+        }
+        subs.auto_key = auto ? auto.key : null
+        // What gets mounted: the automatic choice, else the track a viewer
+        // would pick from the menu (the wanted language, plain before forced).
+        const want = o.subs?.language || 'en'
+        const lang = (t) => !t.language || t.language.toLowerCase().startsWith(want.slice(0, 2))
+        const shown = auto || list.filter((t) => t.cues && lang(t)).sort((a, b) => Number(a.forced) - Number(b.forced))[0] || list.find((t) => t.cues) || null
+        if (!shown) return
+        subs.shown_key = shown.key
         track = document.createElement('track')
         track.kind = 'subtitles'
-        track.src = grant.subtitle.url
-        track.srclang = grant.subtitle.language || 'und'
-        track.default = true
+        track.setAttribute('data-sidecar', '')
+        track.src = shown.url
+        track.srclang = shown.language || 'und'
         track.addEventListener('error', () => ev('track:error'))
-        track.addEventListener('load', () => ev('track:load'))
+        track.addEventListener('load', () => {
+          ev('track:load')
+          // Only the player that lists tracks itself moves cues onto the
+          // session's clock; the single-sidecar player mounts the file as is.
+          const off = listsTracks ? subs.offset_secs : 0
+          subs.applied_offset_secs = off
+          if (off) {
+            if (spaSubs.shiftCues) {
+              spaSubs.shiftCues(track.track, off)
+              subs.shift = 'spa: shiftCues'
+            } else {
+              subs.shift = 'fallback: cue times minus the session start'
+              for (const cue of Array.from(track.track.cues || [])) {
+                if (cue.endTime <= off) {
+                  track.track.removeCue(cue)
+                  continue
+                }
+                cue.startTime = Math.max(0, cue.startTime - off)
+                cue.endTime -= off
+              }
+            }
+          }
+          subs.track_cues_after_shift = Array.from(track.track.cues || []).slice(0, 6).map((c) => ({ start: +c.startTime.toFixed(3), end: +c.endTime.toFixed(3), text: String(c.text).slice(0, 80) }))
+        })
         video.appendChild(track)
         track.track.mode = 'showing'
+        subs.mounted_ms = ms()
+      }
+      let lastShownText
+      const sampleOnScreen = () => {
+        if (!track) return
+        const cue = track.track.activeCues && track.track.activeCues[0]
+        const text = cue ? String(cue.text).replace(/<[^>]+>/g, '').trim() : null
+        if (text !== lastShownText && subs.on_screen.length < 30) {
+          lastShownText = text
+          subs.on_screen.push({ t: +video.currentTime.toFixed(2), text })
+        }
       }
       video.play().catch((e) => {
         res.play_rejected = String(e)
@@ -441,6 +620,11 @@
       let lastMove = performance.now()
       while (performance.now() < deadline) {
         await new Promise((x) => setTimeout(x, 100))
+        if (subsSettled && !track && subs.mounted_ms == null) {
+          subs.mounted_ms = ms()
+          mountSubtitle()
+        }
+        sampleOnScreen()
         if (video.error) {
           done = 'video-error'
           break
@@ -460,8 +644,10 @@
         if (first) {
           const advanced = video.currentTime - first.currentTime
           const audioOk = !o.hasAudio || (video.webkitAudioDecodedByteCount || 0) > 0
-          const subsOk = !o.cueSeconds?.length || subFramesInWindow >= 10
-          const textOk = !track || track.readyState >= 2
+          // Subtitle cases keep playing until the track list has settled and
+          // the mounted track has had 2.5 s (or the title's end) to show a cue.
+          const subsOk = !o.subs || (subsSettled && (!track || performance.now() - T0 - subs.mounted_ms > 2500))
+          const textOk = true
           const reachOk = !o.reachSec || maxClock >= o.reachSec
           if (advanced >= need && frames >= 5 && audioOk && subsOk && textOk && reachOk) {
             done = 'conditions-met'
@@ -536,10 +722,19 @@
       res.advanced = first ? +(video.currentTime - first.currentTime).toFixed(3) : 0
       res.clock_seen = clockSeen
       res.max_clock = maxClock
-      res.subs = {
-        text_tracks: video.textTracks.length, cue_count: cueCount, cues, track_ready_state: track ? track.readyState : null,
-        image_frames_in_cue_window: subFramesInWindow, image_box_seen_frames: subBoxSeen,
+      // The list may still be settling when playback is over (a short clip, a slow first read).
+      if (o.subs && !subsSettled) await Promise.race([subsDone, sleep(Math.max(0, (o.subsWaitMs ?? 60000) + 5000 - ms()))])
+      if (subsSettled && !track && subs.mounted_ms == null) {
+        subs.mounted_ms = ms()
+        mountSubtitle()
       }
+      subs.settled = subsSettled
+      subs.route = subs.route.length ? subs.route.join(' + ') : 'none'
+      subs.tracks = [...known.values()].map((t) => ({ key: t.key, language: t.language, title: t.title, forced: t.forced, sdh: t.sdh, source: t.source, via: t.via, at_ms: t.at_ms, http: t.http, is_webvtt: t.is_webvtt ?? null, cue_count: t.cues ? t.cues.length : null, cues: (t.cues || []).slice(0, 8), url: redact(t.url).split('?')[0] }))
+      subs.text_tracks = video.textTracks.length
+      subs.cue_count = Math.max(cueCount, ...subs.tracks.map((t) => t.cue_count || 0), 0)
+      subs.played = first ? [+first.currentTime.toFixed(2), +video.currentTime.toFixed(2)] : null
+      subs.burn = { frames_in_cue: subFramesInWindow, frames_outside: subFramesOutside, bright_in: subFramesInWindow ? +(brightIn / subFramesInWindow).toFixed(4) : null, bright_out: subFramesOutside ? +(brightOut / subFramesOutside).toFixed(4) : null }
       res.fatal = fatal
       res.network_recoveries = recoveries
       if (hls) {

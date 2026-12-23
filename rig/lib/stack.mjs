@@ -213,6 +213,7 @@ export async function bootStack(o) {
     if (src && bin < src) stale.push(`${bins[k]} is older than crates/${crate}/src — it was probably not built from this checkout (run rig/run.sh without RIG_SKIP_BUILD)`)
   }
   for (const w of stale) o.log(`  WARNING: ${w}`)
+  const tesseract = process.env.RIG_TESSERACT || ['/usr/bin/tesseract', '/usr/local/bin/tesseract'].find((p) => existsSync(p)) || null
   const [tPort, mPort, gPort] = [await freePort(), await freePort(), await freePort()]
   const data = join(o.workDir, 'data')
   const scratch = join(o.workDir, 'scratch')
@@ -254,6 +255,8 @@ export async function bootStack(o) {
       TRANSCODER_MEDIA_ROOT: o.libraryRoot,
       // No GPU here; say so instead of relying on the boot probe.
       TRANSCODER_FORCE_CPU: '1',
+      // Image-subtitle OCR, where the commit has it and the host has the tool.
+      ...(tesseract ? { TRANSCODER_TESSERACT_BIN: tesseract } : {}),
       // The boot-time keyframe warmer walks the library in the background and
       // changes how a copy-remux is planned once it reaches a file, so whether
       // a case ran "cold" or "warm" would depend on timing. Off by default:
@@ -347,7 +350,7 @@ export async function bootStack(o) {
     }
     return {
       bins, ffmpegBin, urls: { transcoder: tUrl, mediaCore: mUrl, gateway: gUrl },
-      stale, transcoder, mediaCore, gateway, gatewayMode, cookie, api, stop, scratch, logs, principalMode,
+      stale, tesseract, transcoder, mediaCore, gateway, gatewayMode, cookie, api, stop, scratch, logs, principalMode,
     }
   } catch (e) {
     await stop()

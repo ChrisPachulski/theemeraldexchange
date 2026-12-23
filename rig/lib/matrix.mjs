@@ -4,7 +4,11 @@
 //   audio:    false when the source deliberately has no audio (default true)
 //   request:  { start_secs, force_hls, caps } — how playback is asked for
 //             (default: exactly what the SPA sends: probed caps, no offset)
-//   subs:     'text' | 'image' — the clip carries a subtitle the rig checks
+//   subs:     { expect: [{ kind, language, forced, cues, optional }], autoShow }
+//             — the subtitle tracks a viewer must be offered (known text at
+//             known title times) and whether one must show by itself.
+//             (legacy: 'text' = at least one cue arrives)
+//   fresh:    true — the file enters the library only when its case starts
 //   firstSec: [min, max] — which SOURCE second the first decoded frame may
 //             show (default [0, 1]; seek cases default to the offset window)
 //   reach:    N — keep playing until a frame shows SOURCE second N (cases
@@ -27,7 +31,7 @@
 
 import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
-import { buildPgsSup, clockFilter, SRT_TEXT } from './fixtures.mjs'
+import { buildPgsFromBitmaps, buildPgsSup, clockFilter, renderSubtitleBitmap, SRT_TEXT } from './fixtures.mjs'
 
 const cases = []
 const add = (id, category, ext, make, extra = {}) => cases.push({ id, category, ext, make, ...extra })
@@ -206,11 +210,6 @@ const withSubs = (subCodec, { ext = 'mkv', fmt = [], forced = false } = {}) => a
   await h.ff(['-i', base, '-i', srt, '-map', '0', '-map', '1', '-c:v', 'copy', '-c:a', 'copy', '-c:s', subCodec, ...h.DET,
     '-metadata:s:s:0', 'language=eng', ...(forced ? ['-disposition:s:0', 'default+forced'] : ['-disposition:s:0', 'default']), ...fmt, h.out])
 }
-add('s-srt-mkv', 'subtitle', 'mkv', withSubs('srt'), { subs: 'text' })
-add('s-srt-forced-mkv', 'subtitle', 'mkv', withSubs('srt', { forced: true }), { subs: 'text' })
-add('s-ass-mkv', 'subtitle', 'mkv', withSubs('ass'), { subs: 'text' })
-add('s-webvtt-mkv', 'subtitle', 'mkv', withSubs('webvtt'), { subs: 'text' })
-add('s-movtext-mp4', 'subtitle', 'mp4', withSubs('mov_text', { fmt: FAST }), { subs: 'text' })
 const pgsBase = async (h) => {
   const base = h.tmp('base.mkv')
   await h.baseAv(base)
@@ -220,36 +219,86 @@ const pgsBase = async (h) => {
   await h.ff(['-i', base, '-i', sup, '-map', '0', '-map', '1', '-c', 'copy', ...h.DET, '-metadata:s:s:0', 'language=eng', '-disposition:s:0', 'default', pgs])
   return pgs
 }
-add('s-pgs-mkv', 'subtitle', 'mkv', async (h) => {
-  const pgs = await pgsBase(h)
-  await h.ff(['-i', pgs, '-map', '0', '-c', 'copy', ...h.DET, h.out])
-}, { subs: 'image', note: 'Blu-ray PGS (hand-built .sup, see fixtures.mjs)' })
-add('s-pgs-forced-mkv', 'subtitle', 'mkv', async (h) => {
-  const pgs = await pgsBase(h)
-  await h.ff(['-i', pgs, '-map', '0', '-c', 'copy', ...h.DET, '-disposition:s:0', 'default+forced', h.out])
-}, { subs: 'image', note: 'PGS flagged forced (foreign-dialogue track that should always show)' })
-add('s-vobsub-mkv', 'subtitle', 'mkv', async (h) => {
-  const pgs = await pgsBase(h)
-  await h.ff(['-i', pgs, '-map', '0', '-c:v', 'copy', '-c:a', 'copy', '-c:s', 'dvdsub', '-t', '8', ...h.DET, h.out])
-}, { subs: 'image', note: 'DVD VobSub (dvd_subtitle)' })
-add('s-dvbsub-ts', 'subtitle', 'ts', async (h) => {
-  const pgs = await pgsBase(h)
-  await h.ff(['-i', pgs, '-map', '0', '-c:v', 'copy', '-c:a', 'copy', '-c:s', 'dvbsub', ...h.DET, h.out])
-}, { subs: 'image', note: 'DVB bitmap subtitles in MPEG-TS' })
-add('s-pgs-hevc-hdr10-mkv', 'subtitle', 'mkv', async (h) => {
-  const v = h.tmp('v.mkv')
-  await h.ff([...h.vsrc(), ...h.asrc(), ...x265(h, { pix: 'yuv420p10le', params: HDR10, extra: HDR10_TAGS }), ...h.aac(2), ...h.DET, v])
-  const sup = h.tmp('subs.sup')
-  h.write(sup, buildPgsSup())
-  await h.ff(['-i', v, '-i', sup, '-map', '0', '-map', '1', '-c', 'copy', ...h.DET, '-metadata:s:s:0', 'language=eng', '-disposition:s:0', 'default+forced', h.out])
-}, { subs: 'image', note: 'forced PGS over HDR10 HEVC (burn-in + tone-map in one filter chain)' })
-add('s-multi-srt-pgs-mkv', 'subtitle', 'mkv', async (h) => {
-  const pgs = await pgsBase(h)
+
+// @subs-begin  (this block is keyed per subtitle case, not in the shared cache key)
+// Subtitle fixtures say known sentences at known title times, as text or as
+// pictures of that text, with English audio (a forced track is only shown by
+// itself when it is in the audio's language).
+const TEXT_CUES = [{ start: 0.5, end: 3, text: 'The harbor lights are green tonight' }, { start: 3.5, end: 7, text: 'Nobody answered the second bell' }]
+const IMAGE_CUES = [{ start: 1, end: 3, text: 'The harbor lights are green tonight' }, { start: 4, end: 7, text: 'Nobody answered the second bell' }]
+const RESUME_CUES = [{ start: 1, end: 3, text: 'The harbor lights are green tonight' }, { start: 4, end: 11, text: 'Nobody answered the second bell' }]
+const FRENCH_CUES = [{ start: 1, end: 3, text: 'Le phare du port est vert ce soir' }, { start: 4, end: 7, text: 'Personne ne repond a la cloche' }]
+const srtOf = (cues) => {
+  const t = (x) => `${new Date(x * 1000).toISOString().slice(11, 23).replace('.', ',')}`
+  return cues.map((c, i) => `${i + 1}\n${t(c.start)} --> ${t(c.end)}\n${c.text}\n`).join('\n')
+}
+const ENG_AUDIO = ['-metadata:s:a:0', 'language=eng']
+const subBase = async (h, { dur = 8, hdr = false } = {}) => {
+  const f = h.tmp('base.mkv')
+  await h.ff([...h.vsrc({ dur }), ...h.asrc({ dur }), ...(hdr ? x265(h, { pix: 'yuv420p10le', params: HDR10, extra: HDR10_TAGS }) : h.x264()), ...h.aac(2), ...h.DET, ...ENG_AUDIO, f])
+  return f
+}
+const textSubs = (codec, { forced = false, fmt = [] } = {}) => async (h) => {
+  const base = await subBase(h)
   const srt = h.tmp('subs.srt')
-  h.write(srt, SRT_TEXT)
-  await h.ff(['-i', pgs, '-i', srt, '-map', '0:v', '-map', '0:a', '-map', '0:s', '-map', '1', '-c:v', 'copy', '-c:a', 'copy', '-c:s:0', 'copy', '-c:s:1', 'srt', ...h.DET,
+  h.write(srt, srtOf(TEXT_CUES))
+  await h.ff(['-i', base, '-i', srt, '-map', '0', '-map', '1', '-c:v', 'copy', '-c:a', 'copy', '-c:s', codec, ...h.DET, ...ENG_AUDIO,
+    '-metadata:s:s:0', 'language=eng', '-disposition:s:0', forced ? 'default+forced' : 'default', ...fmt, h.out])
+}
+/** base + a PGS track drawn from `cues`; returns the muxed mkv. */
+const withPgs = async (h, { cues = IMAGE_CUES, forced = false, language = 'eng', dur = 8, hdr = false } = {}) => {
+  const base = await subBase(h, { dur, hdr })
+  const drawn = []
+  for (const c of cues) drawn.push({ start: c.start, end: c.end, bitmap: await renderSubtitleBitmap(c.text) })
+  const sup = h.tmp('subs.sup')
+  h.write(sup, buildPgsFromBitmaps({ cues: drawn }))
+  const out = h.tmp('pgs.mkv')
+  await h.ff(['-i', base, '-i', sup, '-map', '0', '-map', '1', '-c', 'copy', ...h.DET, ...ENG_AUDIO, '-metadata:s:s:0', `language=${language}`, '-disposition:s:0', forced ? 'default+forced' : 'default', out])
+  return out
+}
+/** PGS -> DVD subtitles. -fix_sub_duration gives each picture its real end
+ *  time; without it ffmpeg writes a first cue that never ends. */
+const toVobsub = async (h, pgs, out) => h.ff(['-fix_sub_duration', '-i', pgs, '-map', '0', '-c:v', 'copy', '-c:a', 'copy', '-c:s', 'dvdsub', '-t', '8', ...h.DET, ...ENG_AUDIO, '-metadata:s:s:0', 'language=eng', out])
+const EXPECT_TEXT = { kind: 'text', language: 'eng', cues: TEXT_CUES }
+const EXPECT_IMAGE = { kind: 'image', language: 'eng', cues: IMAGE_CUES }
+
+add('s-srt-mkv', 'subtitle', 'mkv', textSubs('srt'), { subs: { expect: [EXPECT_TEXT], autoShow: false } })
+add('s-srt-forced-mkv', 'subtitle', 'mkv', textSubs('srt', { forced: true }), { subs: { expect: [{ ...EXPECT_TEXT, forced: true }], autoShow: true }, note: 'forced English track under English audio: shown without being asked' })
+add('s-ass-mkv', 'subtitle', 'mkv', textSubs('ass'), { subs: { expect: [EXPECT_TEXT], autoShow: false } })
+add('s-webvtt-mkv', 'subtitle', 'mkv', textSubs('webvtt'), { subs: { expect: [EXPECT_TEXT], autoShow: false } })
+add('s-movtext-mp4', 'subtitle', 'mp4', textSubs('mov_text', { fmt: FAST }), { subs: { expect: [EXPECT_TEXT], autoShow: false }, note: 'text track inside a direct-played mp4' })
+add('s-pgs-mkv', 'subtitle', 'mkv', async (h) => {
+  const pgs = await withPgs(h)
+  await h.ff(['-i', pgs, '-map', '0', '-c', 'copy', ...h.DET, ...ENG_AUDIO, '-metadata:s:s:0', 'language=eng', h.out])
+}, { subs: { expect: [EXPECT_IMAGE], autoShow: false }, fresh: true, note: 'Blu-ray PGS; the file is added to the library seconds before it is played (nothing prepared it)' })
+add('s-pgs-forced-mkv', 'subtitle', 'mkv', async (h) => {
+  const pgs = await withPgs(h, { forced: true })
+  await h.ff(['-i', pgs, '-map', '0', '-c', 'copy', ...h.DET, ...ENG_AUDIO, '-metadata:s:s:0', 'language=eng', '-disposition:s:0', 'default+forced', h.out])
+}, { subs: { expect: [{ ...EXPECT_IMAGE, forced: true }], autoShow: true }, note: 'forced PGS under English audio: shown without being asked' })
+add('s-vobsub-mkv', 'subtitle', 'mkv', async (h) => {
+  await toVobsub(h, await withPgs(h), h.out)
+}, { subs: { expect: [EXPECT_IMAGE], autoShow: false }, note: 'DVD VobSub (dvd_subtitle)' })
+add('s-dvbsub-ts', 'subtitle', 'ts', async (h) => {
+  const vob = h.tmp('vob.mkv')
+  await toVobsub(h, await withPgs(h), vob)
+  await h.ff(['-i', vob, '-map', '0', '-c:v', 'copy', '-c:a', 'copy', '-c:s', 'dvbsub', ...h.DET, '-metadata:s:s:0', 'language=eng', h.out])
+}, { subs: { expect: [EXPECT_IMAGE], autoShow: false }, note: 'DVB bitmap subtitles in MPEG-TS, built from the DVD track' })
+add('s-pgs-hevc-hdr10-mkv', 'subtitle', 'mkv', async (h) => {
+  const pgs = await withPgs(h, { forced: true, hdr: true })
+  await h.ff(['-i', pgs, '-map', '0', '-c', 'copy', ...h.DET, ...ENG_AUDIO, '-metadata:s:s:0', 'language=eng', '-disposition:s:0', 'default+forced', h.out])
+}, { subs: { expect: [{ ...EXPECT_IMAGE, forced: true }], autoShow: true }, note: 'forced PGS over HDR10 HEVC (a tone-mapped re-encode session)' })
+add('s-multi-srt-pgs-mkv', 'subtitle', 'mkv', async (h) => {
+  const pgs = await withPgs(h, { cues: FRENCH_CUES, language: 'fra' })
+  const srt = h.tmp('subs.srt')
+  h.write(srt, srtOf(TEXT_CUES))
+  await h.ff(['-i', pgs, '-i', srt, '-map', '0:v', '-map', '0:a', '-map', '0:s', '-map', '1', '-c:v', 'copy', '-c:a', 'copy', '-c:s:0', 'copy', '-c:s:1', 'srt', ...h.DET, ...ENG_AUDIO,
     '-metadata:s:s:0', 'language=fra', '-metadata:s:s:1', 'language=eng', '-disposition:s:0', '0', '-disposition:s:1', 'default', h.out])
-}, { subs: 'text', note: 'PGS (fra) first, SRT (eng, default) second' })
+}, { subs: { expect: [EXPECT_TEXT, { kind: 'image', language: 'fra', cues: FRENCH_CUES, optional: true }], autoShow: false }, note: 'PGS (fra) first, SRT (eng, default) second; the French track is optional (a server may prepare only its configured languages)' })
+add('seek-pgs-mkv-at-5', 'seek', 'mkv', async (h) => {
+  const pgs = await withPgs(h, { cues: RESUME_CUES, forced: true, dur: 12 })
+  await h.ff(['-i', pgs, '-map', '0', '-c', 'copy', ...h.DET, ...ENG_AUDIO, '-metadata:s:s:0', 'language=eng', '-disposition:s:0', 'default+forced', h.out])
+}, { request: { start_secs: 5 }, warm: true, firstSec: [2, 6], subs: { expect: [{ kind: 'image', language: 'eng', forced: true, cues: RESUME_CUES }], autoShow: true }, note: 'resume with a forced image subtitle due on screen: cue times against the start offset' })
+// @subs-end
 
 // ── broken timestamps ───────────────────────────────────────────────────────
 add('t-negative-start-mp4', 'timestamps', 'mp4', (h) =>
@@ -371,13 +420,6 @@ add('seek-large-start-ts-at-5', 'seek', 'ts', (h) =>
 add('seek-mpeg2-interlaced-mkv-at-5', 'seek', 'mkv', (h) =>
   h.ff([...h.vsrc({ size: '720x480', rate: '60000/1001', dur: 12 }), ...h.asrc(L), '-vf', 'interlace=scan=bff,setsar=8/9', '-c:v', 'mpeg2video', '-b:v', '4M', '-flags', '+ilme+ildct', '-top', '0', '-g', '15', '-pix_fmt', 'yuv420p', '-c:a', 'ac3', '-b:a', '192k', '-ac', '2', ...h.DET, h.out]),
   { request: { start_secs: 5 }, warm: true })
-add('seek-pgs-mkv-at-5', 'seek', 'mkv', async (h) => {
-  const base = h.tmp('base.mkv')
-  await h.baseAv(base, L)
-  const sup = h.tmp('subs.sup')
-  h.write(sup, buildPgsSup({ cues: [[1, 3], [4, 11]] }))
-  await h.ff(['-i', base, '-i', sup, '-map', '0', '-map', '1', '-c', 'copy', ...h.DET, '-metadata:s:s:0', 'language=eng', '-disposition:s:0', 'default+forced', h.out])
-}, { request: { start_secs: 5 }, warm: true, subs: 'image', note: 'resume with a forced image subtitle on screen' })
 add('seek-near-end-mkv-at-10', 'seek', 'mkv', (h) => h.baseAv(h.out, L), { request: { start_secs: 10 }, warm: true, note: 'resume 2 s before the end', needAdvance: 0.8 })
 
 const IRREGULAR = (h, dur) => h.ff([...h.vsrc({ dur }), ...h.asrc({ dur }), '-c:v', 'libx264', '-preset', 'veryfast', '-pix_fmt', 'yuv420p', '-g', '250', '-force_key_frames', '0,0.7,3.1,3.6,6.9,9.2', ...h.aac(2), ...h.DET, h.out])
@@ -477,7 +519,15 @@ async function dolbyVision(h, container, profile = 81) {
 {
   const text = readFileSync(fileURLToPath(import.meta.url), 'utf8')
   const starts = [...text.matchAll(/^add\('([^']+)'/gm)]
-  let shared = text
+  // The subtitle block, the fixtures import and the header comment are keyed
+  // per case instead (`region`), so reworking them does not regenerate the
+  // other 170 clips.
+  const r0 = text.indexOf('// @subs-begin')
+  const r1 = text.indexOf('// @subs-end', r0 + 1)
+  const region = r0 >= 0 && r1 > r0 ? text.slice(r0, r1 + '// @subs-end'.length) : ''
+  let shared = (region ? text.replace(region, '') : text)
+    .replace(/^import \{[^}]*\} from '\.\/fixtures\.mjs'$/m, "import { buildPgsSup, clockFilter, SRT_TEXT } from './fixtures.mjs'")
+    .replace(/^\/\/ {3}subs: {5}\{ expect[\s\S]*?^\/\/ {3}fresh:[^\n]*$/m, "//   subs:     'text' | 'image' — the clip carries a subtitle the rig checks")
   for (const m of starts) {
     const from = m.index
     const ends = [text.indexOf('\nadd(', from + 1), text.indexOf('\n\n', from + 1)].filter((i) => i > 0)
@@ -488,7 +538,7 @@ async function dolbyVision(h, container, profile = 81) {
   }
   // Blank lines are not content: adding a case must not move the shared key.
   shared = shared.split('\n').map((l) => l.trimEnd()).filter(Boolean).join('\n')
-  for (const c of cases) c.shared = shared
+  for (const c of cases) c.shared = c.subs && typeof c.subs === 'object' ? `${shared}\n${region.split('\nadd(')[0]}` : shared
 }
 
 export const MATRIX = cases

@@ -57,9 +57,8 @@ cached. The first run also encodes them, roughly a quarter of an hour more
    - the first frame shows the expected source second (0–1, or the resume
      offset window);
    - the displayed shape matches the source's display aspect ratio;
-   - text subtitles arrive as cues; image subtitles are visible in the frame
-     during their cue window; every source audio track is offered when the
-     player asked for alternate renditions;
+   - subtitles (see "Subtitles" below); every source audio track is offered
+     when the player asked for alternate renditions;
    - cases with `reach: N` keep playing until the picture shows source second
      N (used wherever the trouble is mid-file: a PTS jump, corrupt packets, an
      audio track that ends early).
@@ -113,6 +112,45 @@ two states, so both are in the matrix. The boot warmer itself is switched off
 
 Ids are stable. Add cases; do not rename or reuse them.
 
+## Subtitles
+
+Subtitle fixtures say two known sentences at known title times, as a text
+track or as pictures of that text (PGS, VobSub, DVB), under English audio.
+A case declares the tracks a viewer must be offered and whether one must show
+by itself (`subs: { expect, autoShow }` in `lib/matrix.mjs`).
+
+The page finds the delivery route from the grant, so one rig serves both
+contracts:
+
+- `grant.subtitles` (tracks ready now) and `grant.subtitlesUrl` (asked at
+  once, then after 1, 2, 4 … s while it answers `pending`, for at most 60 s):
+  the player lists tracks itself;
+- else the single `grant.subtitle` sidecar;
+- else nothing is offered.
+
+Every offered track's WebVTT is fetched and parsed. The verdict:
+
+- **delivered** — some track holds each expected sentence (case- and
+  punctuation-insensitive, at least 60 % of the words, which is the slack an
+  OCR needs) starting within 1 s and ending within 1.5 s of the expected
+  title time;
+- **shown by itself** — for a forced track, the player's startup choice is
+  that track. The choice is the SPA's own `startupSubtitleIndex` with
+  `DEFAULT_PLAYBACK_PREFS` where the commit lists tracks, and
+  `<track default={forced}>` for the single sidecar;
+- **on screen** — the chosen track (or, when none opens by itself, the one a
+  viewer would pick: the wanted language, plain before forced) is mounted as
+  a `<track>`, its cues moved onto the session's clock the way the SPA does
+  (`shiftCues`, by `grant.startSecs` after a resume), and the active cue is
+  sampled while the session plays: the right sentence must be up while its
+  title time is playing, and no other.
+
+A picture is only inspected when the plan burns the subtitle in. `fresh: true`
+puts the file in the library when its case starts, so nothing — no earlier
+scan, play or overnight job — has prepared it. Image tracks need the server's
+OCR tool: the rig passes `TRANSCODER_TESSERACT_BIN` when `/usr/bin/tesseract`
+exists (`RIG_TESSERACT` to point elsewhere).
+
 ## Running it on another commit
 
 The rig is black-box: it depends on the built binaries, their environment
@@ -127,8 +165,13 @@ rig/run.sh
 
 `run.sh` always runs `cargo build -p transcoder -p media-core` (plus
 `-p gateway` when `crates/gateway` exists) before the matrix: a no-op of about
-a second when the binaries are current, and the only reliable guard against a
-target dir that still holds another checkout's binaries under the same names.
+a second when the binaries are current, and it replaces binaries another
+checkout left under the same names. **It is not a guarantee on a shared
+target dir**: two checkouts created in the same second have identical source
+mtimes, and cargo then reuses the other checkout's compiled crates (seen:
+`origin/main` failing to compile against a branch's `emerald-contracts`, and
+the previous build's binaries still sitting in `debug/`). Give each checkout
+its own `CARGO_TARGET_DIR`, or `touch` the sources of the one being built.
 `RIG_SKIP_BUILD=1` never invokes cargo; `RIG_BIN_DIR` points at prebuilt
 binaries (and skips the build).
 
@@ -191,6 +234,7 @@ that lockfile, inline-literal config, that commit's `probedCaps`.
 | `RIG_PRINCIPAL_MODE` | `off`/`log`/`enforce` for the internal-principal check (default `log`; `off` with the shim) |
 | `RIG_KEYFRAME_WARM=1` | leave the transcoder's boot keyframe warmer on |
 | `RIG_NO_SPA=1` | skip the SPA adapter |
+| `RIG_TESSERACT` | the tesseract binary handed to the transcoder for image subtitles |
 | `RIG_CACHE_DIR`, `RIG_OUT_DIR` | relocate `.cache/` and `out/` |
 
 Flags: `--only`, `--json`, `--html`, `--retries N` (default 3), `--deadline-ms N`
@@ -204,7 +248,8 @@ with logs, scratch and the ffmpeg argv log).
   the CPU (`TRANSCODER_FORCE_CPU=1`). VAAPI/QSV/NVENC pipelines are not
   exercised. ffmpeg 6.1 cannot encode E-AC-3 7.1, TrueHD 7.1, DTS-HD MA or
   Atmos, and has no PGS encoder (the PGS stream is hand-built in
-  `lib/fixtures.mjs`; VobSub and DVB subtitles are transcoded from it).
+  `lib/fixtures.mjs` from text drawn by drawtext; the VobSub track is
+  transcoded from it with `-fix_sub_duration`, the DVB track from the VobSub).
 - **Audio is proven decoded, not heard.** The check is Chromium's decoded
   byte counter; silence would pass.
 - **Colour is not asserted.** A weakly saturated picture is a warning only.
