@@ -19,6 +19,7 @@ const B = {
   REMUX_CAP: 48 << 20, SCRATCH_CAP: 256 << 20, RESIDUAL: 512 << 10,
 }
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
+const TIMING = /^(start-playable|viewer-recovers|playback-stalls|playback-rate|manifest-advances|manifest-segments-exist|self-heal|player-(plays|recovers|stalls|rate|audio-video-present)|health:|request-never-hangs|dvr-(starts|resumes|finalizes)|no-ffmpeg-outlives-session|tuners-bounded)/
 
 async function runPlan(plan, { repo, outDir, keep, browser }) {
   const t0 = Date.now()
@@ -135,6 +136,19 @@ async function runPlan(plan, { repo, outDir, keep, browser }) {
     if (br) { try { await br.close() } catch {} }
     if (stack) { try { await stack.down() } catch {} }
     if (provider) provider.close()
+  }
+  // Generator 2 judges by the wall clock. When the simulator's own 200 ms timer ran late (more than 10 % of its ticks by over
+  // 250 ms, or once by over 2 s) this process was starved of CPU, and so were the feed it serves, the server and ffmpeg:
+  // a timing verdict then says nothing about the server. The run is a harness-error, to be repeated. Load is recorded too.
+  const mach = result.metrics && result.metrics.machine
+  if (mach) mach.starved = mach.timerLagMaxMs > 2000 || (mach.ticks > 20 && mach.lateTicks / mach.ticks > 0.1)
+  if (mach && mach.starved && result.verdict !== 'harness-error') {
+    const timing = [...new Set(violations.filter((v) => TIMING.test(v.invariant)).map((v) => v.invariant))]
+    if (timing.length) {
+      result.verdict = 'harness-error'
+      result.error = `machine overloaded (simulator timer late on ${mach.lateTicks}/${mach.ticks} ticks, worst ${mach.timerLagMaxMs} ms; 1-minute load ${mach.loadMax.toFixed(1)} on ${mach.cores} cores): timing verdicts void: ${timing.join(',')}`
+      T('harness-error overloaded'); notes.push('HARNESS ERROR ' + result.error)
+    }
   }
   if (result.verdict !== 'harness-error' && violations.length) result.verdict = 'violation'
   result.violated = [...new Set(violations.map((v) => v.invariant))]

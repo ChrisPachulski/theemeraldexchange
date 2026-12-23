@@ -19,6 +19,12 @@ async function body({ plan, ctx, stack, provider, T, note, verdict, violations, 
   const metrics = { gen: 2, kind: plan.kind, sub: plan.params.sub, profile: plan.profile, bounds: VB, startups: [], zaps: [], faults: [], viewers: [], provider: {} }
   result.metrics = metrics
   const raised = new Set()
+  // The machine itself is part of the measurement: every bound here is wall-clock. Record how loaded it was.
+  const os = require('os')
+  const machine = { cores: os.cpus().length, loadMax: os.loadavg()[0], timerLagMaxMs: 0, ticks: 0, lateTicks: 0 }
+  metrics.machine = machine
+  let lagAt = Date.now()
+  const lagTimer = setInterval(() => { const n = Date.now(); const lag = n - lagAt - 200; machine.ticks++; if (lag > 250) machine.lateTicks++; machine.timerLagMaxMs = Math.max(machine.timerLagMaxMs, lag); lagAt = n; machine.loadMax = Math.max(machine.loadMax, os.loadavg()[0]) }, 200)
   const soft = (inv, detail) => { raised.add(inv); violations.push({ invariant: inv, detail: String(detail || '').slice(0, 1500) }); note(`VIOLATION ${inv}: ${detail}`) }
   const faults = new Map(plan.faults.map((f) => [f.id, f]))
   const active = new Map() // id -> { f, undo, at, pending }
@@ -233,7 +239,7 @@ async function body({ plan, ctx, stack, provider, T, note, verdict, violations, 
     }
     sample()
   }
-  } finally { if (br) { try { await br.close() } catch {} } for (const a of att.values()) a.h.S.stop = true }
+  } finally { clearInterval(lagTimer); if (br) { try { await br.close() } catch {} } for (const a of att.values()) a.h.S.stop = true }
 
   async function settle(s) {
     for (const id of [...active.keys()]) { await clear(id); T(`clear fault#${id}`) }
