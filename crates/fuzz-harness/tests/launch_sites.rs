@@ -177,12 +177,16 @@ fn hostile_values_stay_inert_operands_at_every_launch_site() {
 
 /// Files allowed to start a process, and how many places in each. ffmpeg and
 /// ffprobe start only through `media_core::launch`; the rest are whisper,
-/// yt-dlp and eex-ytresolve, whose arguments the test above covers.
+/// yt-dlp and eex-ytresolve, whose arguments the test above covers, and the
+/// self-updater, a separate program that runs docker and the operator's own
+/// health command.
 const APPROVED: &[(&str, usize)] = &[
     ("gateway/src/trailer.rs", 2),
     ("media-core/src/launch.rs", 2),
     ("media-core/src/routes/subtitles.rs", 1),
     ("transcoder/src/langid.rs", 1),
+    ("updater/src/driver/mod.rs", 1),
+    ("updater/src/health.rs", 1),
 ];
 
 /// `text` without its `#[cfg(test)] mod name { ... }` blocks, which may start

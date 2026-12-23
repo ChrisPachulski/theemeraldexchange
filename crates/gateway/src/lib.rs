@@ -4,6 +4,7 @@
 //! transcoder, iptv) and the *arr/SAB/TMDB/OMDb upstreams through one client.
 
 pub mod account;
+pub mod activity;
 pub mod app;
 pub mod arr;
 pub mod backup;
@@ -15,17 +16,21 @@ pub mod jsonl;
 pub mod media_token;
 pub mod parental;
 pub mod plex;
+pub mod plex_import;
 pub mod principal;
 pub mod proxy;
 pub mod ratings;
 pub mod recommender;
+pub mod recovery;
 pub mod routes;
+pub mod serve;
 pub mod stores;
 pub mod suggestions;
 pub mod syncplay;
 pub mod telemetry;
 pub mod tmdb;
 pub mod trailer;
+pub mod updates;
 pub mod upstream;
 pub mod usage;
 
@@ -84,13 +89,22 @@ pub struct AppState {
     pub tunnel: Arc<media_core::rate_limit::RateLimiter>,
     /// /api/tmdb/stills' answers and series' TVDB orders.
     pub stills_cache: Arc<tmdb::StillsCache>,
+    /// When something was last played (the self-updater waits for quiet).
+    pub activity: Arc<activity::Activity>,
 }
 
 impl AppState {
     pub fn new(pool: SqlitePool, config: Config) -> AppState {
         AppState {
             auth: AuthState::new(pool, config.auth.clone()),
-            spa_dir: config.auth.serve_spa.then(|| PathBuf::from("./dist")),
+            // EEX_SPA_DIR: where the built web app lives when it is not ./dist
+            // (the single program unpacks its embedded copy into the data dir).
+            spa_dir: config.auth.serve_spa.then(|| {
+                std::env::var("EEX_SPA_DIR")
+                    .ok()
+                    .filter(|v| !v.trim().is_empty())
+                    .map_or_else(|| PathBuf::from("./dist"), PathBuf::from)
+            }),
             upstream: Upstream::new(&config),
             stores: Arc::new(stores::Stores::new(&config)),
             item_locks: Arc::default(),
@@ -106,6 +120,7 @@ impl AppState {
             plex_links: Arc::default(),
             tunnel: Arc::new(telemetry::tunnel_limiter()),
             stills_cache: Arc::default(),
+            activity: Arc::new(activity::Activity::new(&config.auth.server_db_path)),
             config: Arc::new(config),
         }
     }

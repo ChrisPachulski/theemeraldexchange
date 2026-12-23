@@ -295,6 +295,34 @@ pub async fn schedule(
 }
 
 /// Newest scheduled first.
+/// Recordings starting this soon already count: a restart must not cost the
+/// first minutes of a programme.
+const SOON: chrono::TimeDelta = chrono::TimeDelta::minutes(20);
+
+/// Whether a recording is running or starts within [`SOON`], read from the
+/// database file by a process that is not the service. No file: no DVR.
+pub async fn recording_soon(db_path: &str) -> sqlx::Result<bool> {
+    use sqlx::ConnectOptions;
+    if !std::path::Path::new(db_path).exists() {
+        return Ok(false);
+    }
+    let mut conn = sqlx::sqlite::SqliteConnectOptions::new()
+        .filename(db_path)
+        .read_only(true)
+        .busy_timeout(Duration::from_secs(5))
+        .connect()
+        .await?;
+    let rows: Vec<Recording> =
+        sqlx::query_as("SELECT * FROM dvr_recordings WHERE status IN ('scheduled','recording')")
+            .fetch_all(&mut conn)
+            .await?;
+    let _ = sqlx::Connection::close(conn).await;
+    let now = Utc::now();
+    Ok(rows
+        .iter()
+        .any(|r| now_ms(now + SOON) >= ms(&r.start_utc) && now_ms(now) < ms(&r.stop_utc)))
+}
+
 pub async fn list(pool: &SqlitePool) -> sqlx::Result<Vec<Recording>> {
     sqlx::query_as("SELECT * FROM dvr_recordings ORDER BY start_utc DESC")
         .fetch_all(pool)
@@ -537,10 +565,12 @@ fn record_session_id(id: &str) -> String {
 }
 
 fn signal_name(sig: i32) -> String {
+    // POSIX numbers spelled out: libc has no SIGKILL on Windows, where a
+    // child never reports a signal anyway.
     match sig {
-        libc::SIGTERM => "SIGTERM".into(),
-        libc::SIGKILL => "SIGKILL".into(),
-        libc::SIGINT => "SIGINT".into(),
+        15 => "SIGTERM".into(),
+        9 => "SIGKILL".into(),
+        2 => "SIGINT".into(),
         n => n.to_string(),
     }
 }
@@ -1143,7 +1173,7 @@ pub(crate) async fn delete_route(
         && let Some(path) = rec.file_path
     {
         // Best-effort: a stranded file is a leak, not a delete failure.
-        let _ = tokio::fs::remove_file(path).await;
+        let _ = tokio::fs::remove_file(recorded_file(&s.config, &path)).await;
     }
     Ok(json_ok(&json!({ "status": outcome })))
 }
@@ -1211,7 +1241,18 @@ pub(crate) async fn play_route(
         return error(StatusCode::NOT_FOUND, "not_ready").into_response();
     };
     let range = headers.get(header::RANGE).and_then(|h| h.to_str().ok());
-    serve_file(&path, range).await
+    serve_file(&recorded_file(&s.config, &path), range).await
+}
+
+/// Where a recording is now. Its row holds the path of the day it was made;
+/// v0.9.0 stored one relative to another container's folder. The file name is
+/// the recording's id, so the same name in today's folder is the same file.
+fn recorded_file(config: &Config, stored: &str) -> PathBuf {
+    let stored = std::path::Path::new(stored);
+    match stored.file_name() {
+        Some(name) if !stored.exists() => std::path::Path::new(&config.dvr_dir).join(name),
+        _ => stored.to_path_buf(),
+    }
 }
 
 /// The play route's byte-range rule (shared with the trailer route): None
@@ -1243,7 +1284,7 @@ fn parse_range(h: Option<&str>, size: u64) -> Option<Result<(u64, u64), ()>> {
     Some(Ok((start as u64, end as u64)))
 }
 
-async fn serve_file(path: &str, range: Option<&str>) -> Response {
+async fn serve_file(path: &std::path::Path, range: Option<&str>) -> Response {
     let missing = || error(StatusCode::NOT_FOUND, "file_missing").into_response();
     let Ok(mut file) = tokio::fs::File::open(path).await else {
         return missing();

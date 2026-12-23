@@ -49,6 +49,7 @@ pub fn router(state: AppState) -> Router {
         .merge(crate::tmdb::router())
         .merge(crate::suggestions::router(&state))
         .merge(crate::usage::router())
+        .merge(crate::updates::router())
         .merge(crate::account::router())
         .merge(crate::plex::router())
         .merge(crate::telemetry::router())
@@ -110,6 +111,10 @@ pub(crate) fn edge(routes: Router, state: &AppState) -> Router {
         .layer(middleware::from_fn_with_state(
             state.clone(),
             unclaimed_lockdown,
+        ))
+        .layer(middleware::from_fn_with_state(
+            state.clone(),
+            crate::activity::track,
         ))
         .layer(middleware::from_fn(catch_panic))
         .layer(middleware::from_fn(body_limit))

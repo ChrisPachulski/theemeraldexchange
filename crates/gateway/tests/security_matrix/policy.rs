@@ -597,6 +597,13 @@ pub fn rows() -> Vec<Row> {
         row(
             Edge,
             "GET",
+            "/api/admin/updates",
+            Admin,
+            "the running version and what the self-updater last did",
+        ),
+        row(
+            Edge,
+            "GET",
             "/api/admin/devices",
             Admin,
             "every member's devices",

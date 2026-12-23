@@ -339,6 +339,52 @@ async fn a_reset_replaces_the_owners_password_and_nothing_else() {
     assert_eq!(try_login(&app, "sam", PASSWORD).await.status, 401);
 }
 
+/// Everyone who had a passkey in v0.9.0, and nobody else, gets a password on
+/// the sub they already are.
+#[tokio::test]
+async fn passkey_members_of_v0_9_get_passwords_on_the_same_sub() {
+    let i = unclaimed().await;
+    let sub = |n: u8| format!("local:01J0000000000000000000000{n}");
+    for (sub, name, role, revoked) in [
+        (sub(1), "Gone", "admin", Some("2026-01-01")),
+        (sub(2), "Zoe Lee", "admin", None),
+        (sub(3), "M\u{f6}", "user", None),
+        (sub(4), "zoe lee", "user", None),
+        ("plex:7".into(), "Plexer", "user", None),
+    ] {
+        sqlx::query(
+            "INSERT INTO members (sub, display_name, role, auth_mode, joined_at, revoked_at) \
+             VALUES (?, ?, ?, 'local', '2026-02-02', ?)",
+        )
+        .bind(sub)
+        .bind(name)
+        .bind(role)
+        .bind(revoked)
+        .execute(&i.st.pool)
+        .await
+        .unwrap();
+    }
+    let given = passwords_for_passkey_members(&i.st.pool).await.unwrap();
+    let names: Vec<_> = given
+        .iter()
+        .map(|(display, name, _)| (display.as_str(), name.as_str()))
+        .collect();
+    assert_eq!(
+        names,
+        [
+            ("Zoe Lee", "zoe-lee"),
+            ("M\u{f6}", "member"),
+            ("zoe lee", "zoe-lee2")
+        ]
+    );
+    let r = try_login(&i.app(), "zoe-lee", &given[0].2).await;
+    assert_eq!(r.status, 200, "{}", r.body);
+    let session = session_of(&i.st, &r);
+    assert_eq!((session.sub, session.role), (sub(2), Role::Admin));
+    let again = passwords_for_passkey_members(&i.st.pool).await.unwrap();
+    assert!(again.is_empty());
+}
+
 #[tokio::test]
 async fn a_reset_never_creates_an_account() {
     let i = unclaimed().await;
@@ -353,4 +399,45 @@ async fn a_reset_never_creates_an_account() {
     }
     assert_eq!(count(&i, "SELECT COUNT(*) FROM local_accounts").await, 0);
     assert_eq!(count(&i, "SELECT COUNT(*) FROM members").await, 0);
+}
+
+/// Signing in through Tailscale's https address keeps the cookie off plain
+/// http; signing in at http://nas:3001 must not, or it would not stick.
+#[tokio::test]
+async fn the_cookie_is_secure_exactly_when_the_visitor_came_over_https() {
+    use tower::ServiceExt;
+    let (i, _) = claimed_install().await;
+    let cookies = |proto: Option<&'static str>| {
+        let app = i.app();
+        async move {
+            let mut req = axum::http::Request::post("/api/auth/local/login")
+                .header("content-type", "application/json");
+            if let Some(p) = proto {
+                req = req.header("x-forwarded-proto", p);
+            }
+            let body = json!({ "username": "robin", "password": OWNER_PASSWORD }).to_string();
+            let req = req.body(axum::body::Body::from(body)).unwrap();
+            let res = app.oneshot(req).await.unwrap();
+            assert_eq!(res.status(), 200);
+            let all = res.headers().get_all("set-cookie");
+            all.iter()
+                .map(|v| v.to_str().unwrap().to_string())
+                .collect::<Vec<_>>()
+        }
+    };
+    for (proto, secure) in [
+        (None, 0),
+        (Some("http"), 0),
+        (Some("https"), 1),
+        (Some("https, http"), 1),
+    ] {
+        let got = cookies(proto).await;
+        assert_eq!(got.len(), 1, "{proto:?}: {got:?}");
+        assert_eq!(
+            got[0].matches("Secure").count(),
+            secure,
+            "{proto:?}: {got:?}"
+        );
+        assert!(got[0].contains("HttpOnly"), "{got:?}");
+    }
 }

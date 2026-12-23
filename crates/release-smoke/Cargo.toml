@@ -1,0 +1,18 @@
+[package]
+name = "release-smoke"
+version = "0.1.0"
+edition.workspace = true
+license-file.workspace = true
+authors.workspace = true
+rust-version.workspace = true
+description = "Release smoke client: proves a freshly installed self-host bundle is healthy, serves the release it claims, scans a sample title and streams its bytes."
+publish = false
+
+[[bin]]
+name = "eex-release-smoke"
+path = "src/main.rs"
+
+[dependencies]
+serde_json.workspace = true
+emerald-fetch = { path = "../fetch" }
+tokio = { version = "1", features = ["rt", "net", "time"] }

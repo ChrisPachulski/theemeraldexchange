@@ -27,6 +27,7 @@ pub mod launch;
 pub mod local_input;
 pub mod models;
 pub mod playback_budget;
+pub mod plex_import;
 pub mod podcasts;
 pub mod probe;
 pub mod rate_limit;
@@ -35,6 +36,7 @@ pub mod route_table;
 pub mod routes;
 pub mod runtime_evidence;
 pub mod scanner;
+pub mod serve;
 pub mod show_match;
 pub mod ssrf_guard;
 pub mod subtitles;
@@ -130,8 +132,11 @@ pub(crate) async fn get_scan_state(db: &db::Db, key: &str) -> Option<String> {
 pub async fn reset_scan_state(db: &db::Db) {
     if get_scan_state(db, "state").await.as_deref() == Some("running") {
         set_scan_state(db, "state", "idle").await;
+        // Read before the macro: an await inside its arguments would make
+        // this future !Send (the single program spawns the service).
+        let job_id = get_scan_state(db, "job_id").await.unwrap_or_default();
         tracing::info!(
-            job_id = get_scan_state(db, "job_id").await.as_deref().unwrap_or(""),
+            job_id = job_id.as_str(),
             "scan_state: cleared the 'running' an earlier process left"
         );
     }

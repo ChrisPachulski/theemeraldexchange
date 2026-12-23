@@ -146,6 +146,14 @@ subject when applicable. A consumed code cannot be reused.
 |---|---|---|---|
 | DELETE | `/api/account/self` | session (cookie/bearer) | Self-service account deletion for the Apple clients (Guideline 5.1.1(v)). Revokes the caller's members row and every invite they issued in one transaction, then cascade-revokes every device token (including the one authorizing the call), IPTV playlist tokens, favorites and watch history, the API key, passkeys, policy, feedback, watchlist, and (when `USE_MEDIA_CORE=1`) media-core watch state. `204` empty on success or replay; `409 {"error":"last_admin"}` when the caller is the only remaining administrator or is listed in `ADMIN_SUBS`. Erasure steps that fail are logged, never surfaced. |
 
+## /api/admin/updates
+
+[`crates/gateway/src/updates.rs`](../crates/gateway/src/updates.rs)
+
+| Method | Path | Auth | Purpose |
+|---|---|---|---|
+| GET | `/api/admin/updates` | admin | `{ version, updates }`: the running release and what the self-updater last reported. `updates` is `null` without the updater, else `{ automatic: "on"\|"off"\|"unavailable", checked_at, last: { version, result: "applied"\|"sent_back", at, reason }, waiting: { version, since, reason }, problem }` (unix seconds; each part may be `null`). Read-only: the server cannot ask the updater for anything. |
+
 ## /api/admin/invites, /api/admin/members
 
 [`crates/auth/src/admin.rs`](../crates/auth/src/admin.rs)

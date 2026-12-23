@@ -11,6 +11,9 @@ members = [
   "crates/recommender",
   "crates/pin-staleness",
   "crates/fuzz-harness",
+  "crates/updater",
+  "crates/release-smoke",
+  "crates/emerald",
 ]
 # Needs nightly and libFuzzer; run through scripts/fuzz.sh.
 exclude = ["fuzz"]

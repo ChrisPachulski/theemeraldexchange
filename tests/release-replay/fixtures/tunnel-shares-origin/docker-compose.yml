@@ -1,0 +1,17 @@
+# Fixture: the repaired topology — the tunnel shares the backend's network
+# namespace, so its "localhost:3001" origin is the backend. Must be accepted.
+services:
+  backend:
+    image: registry.invalid/app:1.0.0
+    ports:
+      - "127.0.0.1:3001:3001"
+    environment:
+      PORT: "3001"
+  cloudflared:
+    image: cloudflare/cloudflared:2024.12.2
+    network_mode: "service:backend"
+    command: tunnel --no-autoupdate run
+    environment:
+      TUNNEL_TOKEN: "${TUNNEL_TOKEN}"
+    depends_on:
+      - backend

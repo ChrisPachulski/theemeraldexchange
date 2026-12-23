@@ -33,6 +33,9 @@ import './styles/transitions.css'
 const TvTab = lazy(() =>
   import('./components/tabs/TvTab').then((m) => ({ default: m.TvTab })),
 )
+const LocalLibraryTab = lazy(() =>
+  import('./components/tabs/LocalLibraryTab').then((m) => ({ default: m.LocalLibraryTab })),
+)
 const MoviesTab = lazy(() =>
   import('./components/tabs/MoviesTab').then((m) => ({ default: m.MoviesTab })),
 )
@@ -101,6 +104,7 @@ function Shell() {
   const liveOk = limits.data?.iptvEnabled !== false && sections.live
   const sonarrEnabled = limits.data?.sonarrEnabled !== false
   const radarrEnabled = limits.data?.radarrEnabled !== false
+  const mediaEnabled = limits.data?.mediaEnabled !== false
   const downloadsOk = limits.data?.sabEnabled !== false && sections.downloads
   // Library tabs default OFF, so wait for the real /api/limits before
   // bouncing a deep link (the placeholder would always say "off"). YouTube is
@@ -110,17 +114,17 @@ function Shell() {
   useEffect(() => {
     if (route === 'users' && !usersOk) navigate('home')
     if (route === 'live' && !liveOk) navigate('home')
-    if (route === 'tv' && !sonarrEnabled) navigate('home')
-    if (route === 'movies' && !radarrEnabled) navigate('home')
+    if (route === 'tv' && !sonarrEnabled && !mediaEnabled) navigate('home')
+    if (route === 'movies' && !radarrEnabled && !mediaEnabled) navigate('home')
     if (route === 'downloads' && !downloadsOk) navigate('home')
     if (route === 'youtube' && youtubeOff) navigate('home')
     if (route === 'music' && musicOff) navigate('home')
-  }, [route, usersOk, liveOk, sonarrEnabled, radarrEnabled, downloadsOk, youtubeOff, musicOff, navigate])
+  }, [route, usersOk, liveOk, sonarrEnabled, radarrEnabled, mediaEnabled, downloadsOk, youtubeOff, musicOff, navigate])
   const blocked =
     (route === 'users' && !usersOk) ||
     (route === 'live' && !liveOk) ||
-    (route === 'tv' && !sonarrEnabled) ||
-    (route === 'movies' && !radarrEnabled) ||
+    (route === 'tv' && !sonarrEnabled && !mediaEnabled) ||
+    (route === 'movies' && !radarrEnabled && !mediaEnabled) ||
     (route === 'downloads' && !downloadsOk) ||
     (route === 'youtube' && youtubeOff) ||
     (route === 'music' && musicOff)
@@ -138,6 +142,11 @@ function Shell() {
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
   }, [])
+  // Without Radarr / Sonarr those two tabs show what is in the media folder.
+  const local =
+    (effectiveRoute === 'movies' && !radarrEnabled) || (effectiveRoute === 'tv' && !sonarrEnabled)
+      ? effectiveRoute
+      : null
   const ActiveTab = TABS[effectiveRoute]
   const krakenVariant = effectiveRoute === 'home' ? 'kraken' : 'resting'
 
@@ -150,7 +159,7 @@ function Shell() {
       {effectiveRoute === 'home' && <SetupChecklist />}
       <main role="main">
         <Suspense fallback={<LoadingPulse>Loading</LoadingPulse>}>
-          <ActiveTab />
+          {local ? <LocalLibraryTab key={local} kind={local} /> : <ActiveTab />}
         </Suspense>
       </main>
       {effectiveRoute !== 'live' && <ReplayButton />}

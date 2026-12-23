@@ -1139,6 +1139,31 @@
     },
     {
       "access": "admin",
+      "at": "/api/admin/updates",
+      "body": null,
+      "capped": null,
+      "fresh": false,
+      "kinds": [
+        "movie",
+        "episode",
+        "video",
+        "track"
+      ],
+      "method": "GET",
+      "no_media_core": false,
+      "ok": 200,
+      "optional": false,
+      "or_token": null,
+      "path": "/api/admin/updates",
+      "purpose": "the running version and what the self-updater last did",
+      "rid": null,
+      "section": null,
+      "send": "GET",
+      "surface": "edge",
+      "token": null
+    },
+    {
+      "access": "admin",
       "at": "/api/admin/devices",
       "body": null,
       "capped": null,

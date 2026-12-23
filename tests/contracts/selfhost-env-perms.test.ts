@@ -24,7 +24,7 @@ afterEach(() => {
 
 const mode = (path: string): string => (statSync(path).mode & 0o777).toString(8)
 // The empty placeholder is what triggers the grep > .env.tmp && mv rewrite.
-const PLACEHOLDER_ENV = 'SESSION_SECRET=\nMEDIA_PATH=/srv/media\n'
+const PLACEHOLDER_ENV = 'SESSION_SECRET=\nMEDIA_PATH=/\n'
 
 describe('self-host secrets file permissions', () => {
   it('self-host-env.sh leaves .env at 0600 after rewriting a placeholder', () => {
