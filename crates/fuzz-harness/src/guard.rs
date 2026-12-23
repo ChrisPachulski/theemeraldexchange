@@ -1,6 +1,7 @@
 //! What counts as a failure besides a panic: an input that takes too long (a
 //! hang or super-linear parse) and one that makes the parser hold far more
-//! memory than the input justifies.
+//! memory than the input justifies. Time is the CPU time of this process, so a
+//! busy machine is not mistaken for a slow parser.
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -73,7 +74,8 @@ pub struct Limits {
     /// Peak extra heap allowed: `alloc_base` + `alloc_factor` bytes per input byte.
     pub alloc_base: usize,
     pub alloc_factor: usize,
-    /// Past this the watchdog saves the input and aborts the process.
+    /// Past this (or twenty times it on the clock, for a parser that waits
+    /// forever) the watchdog saves the input and aborts the process.
     pub hang: Duration,
 }
 
@@ -128,6 +130,7 @@ struct Current {
 
 static CURRENT: Mutex<Option<Current>> = Mutex::new(None);
 static STARTED_MS: AtomicU64 = AtomicU64::new(0);
+static STARTED_CPU_MS: AtomicU64 = AtomicU64::new(0);
 static HANG_MS: AtomicU64 = AtomicU64::new(0);
 static LAST_PANIC: Mutex<Option<String>> = Mutex::new(None);
 static INIT: Once = Once::new();
@@ -139,6 +142,17 @@ fn epoch() -> &'static Instant {
 
 fn now_ms() -> u64 {
     epoch().elapsed().as_millis() as u64 + 1
+}
+
+/// CPU time this process has used, all threads.
+fn cpu() -> Duration {
+    let mut t = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    // SAFETY: `t` is a valid timespec for the call to fill in.
+    unsafe { libc::clock_gettime(libc::CLOCK_PROCESS_CPUTIME_ID, &mut t) };
+    Duration::new(t.tv_sec as u64, t.tv_nsec as u32)
 }
 
 /// Save the running input and abort: for a hang or a giant allocation, where
@@ -196,7 +210,14 @@ fn init() {
                     std::thread::sleep(Duration::from_millis(250));
                     let started = STARTED_MS.load(Ordering::Relaxed);
                     let hang = HANG_MS.load(Ordering::Relaxed);
-                    if started != 0 && hang != 0 && now_ms().saturating_sub(started) > hang {
+                    if started == 0 || hang == 0 {
+                        continue;
+                    }
+                    let clock = now_ms().saturating_sub(started);
+                    let used = (cpu().as_millis() as u64)
+                        .saturating_sub(STARTED_CPU_MS.load(Ordering::Relaxed));
+                    // Between two inputs the marks can be mixed: both must agree.
+                    if clock > hang && used > hang || clock > hang * 20 {
                         die(&format!("hang: one input ran past {hang} ms"));
                     }
                 }
@@ -246,10 +267,11 @@ pub fn execute(
     let base = LIVE.load(Ordering::Relaxed);
     PEAK.store(base, Ordering::Relaxed);
     HANG_MS.store(limits.hang.as_millis() as u64, Ordering::Relaxed);
+    let start = cpu();
+    STARTED_CPU_MS.store(start.as_millis() as u64, Ordering::Relaxed);
     STARTED_MS.store(now_ms(), Ordering::Relaxed);
-    let start = Instant::now();
     let result = catch_unwind(AssertUnwindSafe(|| run(input)));
-    let took = start.elapsed();
+    let took = cpu().saturating_sub(start);
     STARTED_MS.store(0, Ordering::Relaxed);
     let peak = PEAK.load(Ordering::Relaxed).saturating_sub(base);
 

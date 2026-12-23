@@ -997,6 +997,7 @@ dependencies = [
  "emerald-contracts",
  "gateway",
  "iptv",
+ "libc",
  "media-core",
  "serde_json",
  "transcoder",

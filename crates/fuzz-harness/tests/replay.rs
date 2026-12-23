@@ -90,9 +90,19 @@ fn the_guard_reports_each_kind_of_failure() {
         matches!(run(|_| panic!("boom")), Some(guard::Failure::Panic(m)) if m.contains("boom"))
     );
     assert!(matches!(
-        run(|_| std::thread::sleep(Duration::from_millis(120))),
+        run(|_| {
+            // Bounded by the clock only so a broken guard cannot hang the test.
+            let start = Instant::now();
+            for n in 0u64.. {
+                if std::hint::black_box(n) == 50_000_000 || start.elapsed().as_secs() > 60 {
+                    break;
+                }
+            }
+        }),
         Some(guard::Failure::Slow { .. })
     ));
+    // Waiting for a turn on a busy machine is not the parser's time.
+    assert!(run(|_| std::thread::sleep(Duration::from_millis(120))).is_none());
     // The normal time limit: a busy machine can take 50 ms to fill the memory,
     // and slow is reported first.
     let blowup: fn(&[u8]) = |_| drop(std::hint::black_box(vec![1u8; 32 << 20]));
