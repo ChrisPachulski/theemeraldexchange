@@ -312,7 +312,7 @@ jobs:
     # are also PUSHED to GHCR as :main and :sha-<commit>: scripts/deploy-nas.sh
     # pulls exactly the :sha- image CI tested, so the NAS never compiles (its
     # on-box compiles wedged it three times — see scripts/deploy-image.sh).
-    # The heavy sidecar images build only on main to keep PR feedback fast.
+    # PRs build and check the same five images and push nothing.
     runs-on: ubuntu-latest
     # A cold compile of all five binaries (new compiler image, evicted cache)
     # takes about as long as the old job did; a normal run is minutes.
@@ -406,27 +406,23 @@ jobs:
           OLD_KEY: ${{ steps.relcache.outputs.cache-matched-key }}
         run: gh api -X DELETE "repos/${GITHUB_REPOSITORY}/actions/caches?key=${OLD_KEY}" >/dev/null || true
 
-      # The images only wrap the binaries above (BIN_SOURCE=prebuilt), so they
-      # build side by side. Their layer cache lives in GHCR, not in the Actions
-      # cache. PRs build and boot the backend image only; main builds all five.
+      # The images only wrap the binaries above (BIN_SOURCE=prebuilt), so all
+      # five build side by side, on PRs too (they used to build only on main
+      # and, cold, in sidecar-images.yml). Their layer cache lives in GHCR,
+      # not in the Actions cache. backend + recommender are loaded for the
+      # checks below; the other three stay in the builder until the push.
       # `-f` is required: without it bake also reads docker-compose.yml.
-      - name: Build the images (backend on PRs, all five on main)
+      - name: Build the five images
         env:
           BASE: ${{ steps.rel.outputs.base }}
           SHA_TAG: ${{ steps.rel.outputs.sha }}
           EEX_RELEASE: ${{ steps.rel.outputs.short }}
           CACHE_BASE: ${{ steps.rel.outputs.base }}
         run: |
-          if [ "$PUSH" = true ]; then
-            # backend + recommender are loaded for the checks below; the other
-            # three stay in the builder until the push step.
-            docker buildx bake -f docker-bake.hcl \
-              --set backend.output=type=docker --set recommender.output=type=docker \
-              --set media-core.output=type=cacheonly --set iptv.output=type=cacheonly \
-              --set transcoder.output=type=cacheonly
-          else
-            docker buildx bake -f docker-bake.hcl --load backend
-          fi
+          docker buildx bake -f docker-bake.hcl \
+            --set backend.output=type=docker --set recommender.output=type=docker \
+            --set media-core.output=type=cacheonly --set iptv.output=type=cacheonly \
+            --set transcoder.output=type=cacheonly
 
       - name: Boot the backend image to /api/health
         # The production posture the owner deploy runs: NODE_ENV=production,
@@ -454,7 +450,6 @@ jobs:
           docker rm -f backend
 
       - name: Verify recommender image (embedding + cold-volume boot)
-        if: env.PUSH == 'true'
         run: scripts/ci-recommender-image-check.sh theemeraldexchange-recommender:ci
 
       - name: Push all five images (main only, after the checks)
