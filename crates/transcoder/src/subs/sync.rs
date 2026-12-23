@@ -14,11 +14,13 @@
 //! ## The score
 //!
 //! Subtitle *starts* are authored tightly against the first word; *ends* linger
-//! for reading time. So each cue contributes a template that is `+1` over the
-//! part of the cue that should be speech and negative over the short gap just
-//! before it (when there is a gap). Summed over the activity with a prefix sum,
-//! one lag costs four lookups per cue, so the whole search is
-//! `O(cues x lags x scales)` with no FFT and no extra dependency.
+//! for reading time. So each cue contributes a balanced step at its start:
+//! `+1` over the first second or so that should be speech, and an equal
+//! negative area over the half second before. Silence throughout, or speech
+//! throughout, scores nothing; an onset at the cue start scores. Summed over
+//! the activity with a prefix sum, one lag costs four lookups per cue, so the
+//! whole search is `O(cues x lags x scales)` with no FFT and no extra
+//! dependency (0.12 s for 918 cues against two hours of audio).
 //!
 //! ## The confidence
 //!
@@ -99,6 +101,11 @@ const RUNNER_UP_RATIO: f32 = 1.3;
 /// the development split unity never lost to another scale when it was the
 /// truth (0 of 2,400), and the true non-unity scale won by at least 1.08.
 const SCALE_ADVANTAGE: f32 = 1.03;
+/// Fewer cues than this cannot tell a frame-rate ratio from an offset, so
+/// only unity is tried. With 12-24 cues, 5 % of correctly timed development
+/// tracks scored best at another ratio (and one held-out track was mis-shifted
+/// by 0.38 s that way); with 25 or more, none of 4,125 did.
+const MIN_CUES_FOR_SCALE: usize = 40;
 /// `z` required of the in-place test. It examines one place, not thousands
 /// of lags, so its bar is lower: wrong-programme cues reached at most 4.0.
 const Z_IN_PLACE: f32 = 5.5;
@@ -117,7 +124,7 @@ const COARSE_STEP_MS: i64 = 40;
 const FINE_STEP_MS: i64 = 10;
 const PEAK_GUARD_MS: i64 = 3_000;
 
-/// Template: the negative lead-in before a cue start.
+/// Template: the lead-in before a cue start that should be quiet.
 const PRE_MS: f64 = 500.0;
 /// Template: how much of a cue's tail is assumed to be reading linger.
 const LINGER_MS: f64 = 500.0;
@@ -716,7 +723,12 @@ pub fn measure(activity: &SpeechActivity, cues: &[Cue]) -> Option<Alignment> {
         return None;
     }
     let mut unity_spans = Vec::new();
-    let results: Vec<ScaleResult> = SCALES
+    let scales = if times.len() < MIN_CUES_FOR_SCALE {
+        &SCALES[..1]
+    } else {
+        &SCALES[..]
+    };
+    let results: Vec<ScaleResult> = scales
         .iter()
         .map(|&s| {
             let spans = template(&times, s);
@@ -1055,6 +1067,24 @@ mod tests {
             SyncVerdict::Unchecked {
                 reason: "inconclusive".into()
             }
+        );
+    }
+
+    #[test]
+    fn a_sparse_track_is_never_given_a_frame_rate_correction() {
+        let (activity, cues) = programme(16, 30);
+        let sparse: Vec<Cue> = cues.iter().step_by(cues.len() / 20).cloned().collect();
+        assert!(sparse.len() < MIN_CUES_FOR_SCALE);
+        for off in [0, 2_000] {
+            let m = measure(&activity, &corrupt(&sparse, 1.0, off)).unwrap();
+            assert_eq!(m.scale, 1.0);
+            assert_eq!(m.scale_advantage, 1.0);
+        }
+        // Timed for another frame rate, it is left undecided, not "fixed".
+        let (verdict, _) = check(&activity, &corrupt(&sparse, 24.0 / 25.0, 0));
+        assert!(
+            matches!(verdict, SyncVerdict::Unchecked { .. }),
+            "{verdict:?}"
         );
     }
 
