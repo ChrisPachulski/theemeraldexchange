@@ -3,8 +3,21 @@ name: CI
 on:
   push:
     branches: [main]
+  # A DRAFT pull request runs the fast checks only: format, lint, type-check
+  # and the unit tests. The image build and the browser tests start when it is
+  # marked ready for review (hence the extra event type), or on the next push
+  # once it carries the `full-ci` label, and always run on main. Adding the
+  # label does not start a run by itself on purpose: a run started by a label
+  # event would have to skip everything for every other label, and a skipped
+  # check replaces a failed one of the same name. On 2026-12-22 about fifteen
+  # drafts opened at once queued some 50 full runs ahead of main's own.
+  # All five required checks (test, rust, audit, docker-build, shellcheck)
+  # still report on every pull request: on a draft docker-build reports
+  # "skipped", which GitHub counts as passing, and a draft cannot be merged
+  # until it is marked ready, which starts the full run.
   pull_request:
     branches: [main]
+    types: [opened, synchronize, reopened, ready_for_review]
   # Dependabot's auto-merges push with GITHUB_TOKEN, which starts no workflow,
   # so main can sit without its sha- images; this rebuilds them on demand.
   workflow_dispatch:
@@ -25,6 +38,10 @@ concurrency:
 # provably needs more.
 permissions:
   contents: read
+
+env:
+  # 'true' except on a draft pull request without the full-ci label.
+  FULL: ${{ github.event_name != 'pull_request' || !github.event.pull_request.draft || contains(github.event.pull_request.labels.*.name, 'full-ci') }}
 
 jobs:
   test:
@@ -64,13 +81,15 @@ jobs:
       # downloading the full Firefox/WebKit binaries (~400 MB) on every
       # CI run would burn time and bandwidth for no coverage gain.
       - name: Install Playwright (chromium only)
+        if: env.FULL == 'true'
         run: npx playwright install --with-deps chromium
 
       - name: Playwright E2E
+        if: env.FULL == 'true'
         run: npm run test:e2e
 
       - name: Upload Playwright report
-        if: always()
+        if: always() && env.FULL == 'true'
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: playwright-report
@@ -313,6 +332,8 @@ jobs:
     # pulls exactly the :sha- image CI tested, so the NAS never compiles (its
     # on-box compiles wedged it three times — see scripts/deploy-image.sh).
     # PRs build and check the same five images and push nothing.
+    # Not on a draft pull request (see `on:` above).
+    if: ${{ github.event_name != 'pull_request' || !github.event.pull_request.draft || contains(github.event.pull_request.labels.*.name, 'full-ci') }}
     runs-on: ubuntu-latest
     # A cold compile of all five binaries (new compiler image, evicted cache)
     # takes about as long as the old job did; a normal run is minutes.
