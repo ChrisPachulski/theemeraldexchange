@@ -872,7 +872,7 @@ pub async fn run_pass(
         .await
         .map(|(fp, _)| fp);
         // A decode that failed or timed out was read and worked on too.
-        if region_plan(duration_ms).is_some() {
+        if result.is_ok() {
             gate.spend(
                 began.elapsed().as_millis() as u64,
                 bytes_read(*size_bytes, duration_ms, settings.recap),
