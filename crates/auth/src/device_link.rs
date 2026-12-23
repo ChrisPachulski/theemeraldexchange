@@ -20,6 +20,7 @@ use axum::{Json, Router};
 use serde::Serialize;
 use serde_json::{Value, json};
 
+use crate::csrf;
 use crate::device_tokens::{self, MintInput};
 use crate::outcome::{Outcome, Phase, Provider, Reason, Reporter};
 use crate::ratelimit::Kind;
@@ -244,7 +245,13 @@ async fn start_inner(
     .bind(device_platform)
     .bind(now)
     .bind(now + LINK_CODE_TTL_SECS)
-    .bind(member_network(st, headers))
+    // A page that is not ours may have been opened by the member at home: its
+    // code must not pass for one asked for by a device there.
+    .bind(
+        csrf::device_or_own_site(&st.config, headers)
+            .then(|| member_network(st, headers))
+            .flatten(),
+    )
     .execute(&st.pool)
     .await?;
     outcome.record(Outcome::Authorized, Reason::DeviceLink);

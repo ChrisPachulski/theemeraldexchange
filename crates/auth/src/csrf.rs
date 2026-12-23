@@ -293,6 +293,21 @@ pub(crate) fn same_host(origin: Option<&str>, host: Option<&str>) -> bool {
     origin_host == host
 }
 
+/// Whether a request is from a device's own code (no Origin) or the site's own
+/// page. Any other page that can reach a route is someone else's.
+pub(crate) fn device_or_own_site(config: &Config, headers: &HeaderMap) -> bool {
+    let mut origins = headers.get_all(header::ORIGIN).iter();
+    match (origins.next(), origins.next()) {
+        (None, _) => true,
+        (Some(_), Some(_)) => false,
+        (Some(_), None) => {
+            let origin = header_str(headers, header::ORIGIN);
+            same_host(origin, header_str(headers, header::HOST))
+                || origin.is_some_and(|o| config.allowed_origins.iter().any(|a| a == o))
+        }
+    }
+}
+
 /// None when the Origin is trusted. An empty allowlist passes in dev (the Vite
 /// proxy is same-origin) and fails closed in production, behind config's own
 /// boot check.
