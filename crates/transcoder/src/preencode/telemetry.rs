@@ -41,7 +41,7 @@ impl Latency {
         let sum = self.sum_ms.load(Ordering::Relaxed);
         json!({
             "count": count,
-            "avg_ms": if count > 0 { Some(sum / count) } else { None },
+            "avg_ms": sum.checked_div(count),
             "max_ms": if count > 0 { Some(self.max_ms.load(Ordering::Relaxed)) } else { None },
         })
     }

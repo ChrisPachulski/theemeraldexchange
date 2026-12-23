@@ -1319,6 +1319,15 @@ mod tests {
         write_stub_with_sidecar_delay(dir, 0)
     }
 
+    /// True once the MAIN stub has written its playlist and its segment's
+    /// bytes. Existence alone is not enough: the file exists (empty) between
+    /// the shell's open and its write, and the thumbnail pass — the same stub
+    /// — writes a `seg_00000.ts` of its own before the main playlist is there.
+    fn stub_wrote(seg: &std::path::Path) -> bool {
+        let non_empty = |p: &std::path::Path| std::fs::metadata(p).is_ok_and(|m| m.len() > 0);
+        non_empty(seg) && non_empty(&seg.with_file_name("index.m3u8"))
+    }
+
     /// The route stub, with the sidecar subtitle extraction taking
     /// `sidecar_delay_secs` before it writes `subtitles.vtt` (a large remux
     /// demuxes end to end: 42 s for a 7.4 GB UHD WEB-DL on the NAS).
@@ -2280,7 +2289,7 @@ mod tests {
             .await
             .unwrap();
         for _ in 0..1000 {
-            if seg.exists() {
+            if stub_wrote(&seg) {
                 break;
             }
             tokio::time::sleep(std::time::Duration::from_millis(10)).await;
@@ -2342,7 +2351,7 @@ mod tests {
             .await
             .unwrap();
         for _ in 0..1000 {
-            if seg.exists() {
+            if stub_wrote(&seg) {
                 break;
             }
             tokio::time::sleep(std::time::Duration::from_millis(10)).await;
@@ -2816,7 +2825,7 @@ mod tests {
         // Generous bound: under a full-workspace `cargo test` the stub shell can
         // take >2s to start, which used to surface as a spurious authz 404.
         for _ in 0..1000 {
-            if seg.exists() {
+            if stub_wrote(&seg) {
                 break;
             }
             tokio::time::sleep(std::time::Duration::from_millis(10)).await;

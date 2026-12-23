@@ -929,7 +929,7 @@ async fn a_hit_is_served_with_no_ffmpeg_and_no_permit_even_when_the_cap_is_exhau
     assert_eq!((status, jpg.as_str()), (StatusCode::OK, "JPEG"));
     assert!(
         !entry_dir.join("thumb_00000.jpg").exists(),
-        "the entry is never written to"
+        "a session never writes into the entry"
     );
     // Nothing else was spawned: no encoder, no thumbnail or subtitle pass.
     let spawned: Vec<String> = fx.spawns()[spawned_before..].to_vec();
@@ -992,6 +992,8 @@ async fn idle_reaping_a_preencoded_session_never_touches_the_store() {
         let mut v: Vec<String> = std::fs::read_dir(&entry_dir)
             .unwrap()
             .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            // (the store itself rewrites meta.json when it records the play)
+            .filter(|n| !n.starts_with("meta.json"))
             .collect();
         v.sort();
         v
@@ -1015,6 +1017,8 @@ async fn idle_reaping_a_preencoded_session_never_touches_the_store() {
     let mut after: Vec<String> = std::fs::read_dir(&entry_dir)
         .unwrap()
         .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        // (the store itself rewrites meta.json when it records the play)
+        .filter(|n| !n.starts_with("meta.json"))
         .collect();
     after.sort();
     assert_eq!(before, after, "the entry is intact");

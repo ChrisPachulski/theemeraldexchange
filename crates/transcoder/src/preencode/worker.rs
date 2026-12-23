@@ -444,8 +444,11 @@ impl Worker {
             );
             return;
         };
+        let minute = self.env.local_minute_of_day();
         tracing::info!(
             ?window,
+            // So the operator can check the container's time zone once.
+            local_time = %format!("{:02}:{:02}", minute / 60, minute % 60),
             max_load = self.cfg.max_load,
             max_titles_per_night = self.cfg.max_titles_per_night,
             "pre-encode worker started"
@@ -917,9 +920,10 @@ impl Worker {
         // Keep the last few stderr lines for the failure reason; drain the rest
         // so a full pipe never stalls ffmpeg.
         let tail: Arc<Mutex<VecDeque<String>>> = Arc::new(Mutex::new(VecDeque::new()));
+        let mut drain = None;
         if let Some(stderr) = child.stderr.take() {
             let tail = Arc::clone(&tail);
-            tokio::spawn(async move {
+            drain = Some(tokio::spawn(async move {
                 use tokio::io::{AsyncBufReadExt, BufReader};
                 let mut lines = BufReader::new(stderr).lines();
                 while let Ok(Some(line)) = lines.next_line().await {
@@ -934,7 +938,7 @@ impl Worker {
                     }
                     tail.push_back(line);
                 }
-            });
+            }));
         }
         let pid = child.id();
         let mut cpu_sample = pid
@@ -949,6 +953,11 @@ impl Worker {
                     return match status {
                         Ok(st) if st.success() => RunEnd::Success,
                         Ok(st) => {
+                            // Let the reader finish the pipe so the reason
+                            // carries ffmpeg's last words.
+                            if let Some(drain) = drain.take() {
+                                let _ = tokio::time::timeout(Duration::from_secs(2), drain).await;
+                            }
                             let tail = tail.lock().unwrap_or_else(|e| e.into_inner());
                             let last = tail.iter().cloned().collect::<Vec<_>>().join(" | ");
                             RunEnd::Failed(format!("{what} ffmpeg {st}: {last}"))
