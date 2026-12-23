@@ -184,16 +184,18 @@ function safePlay(video: HTMLVideoElement): void {
 
 /** A VOD remux can have audio at zero and video one AAC frame later. Chrome
  * exposes only the intersection as playable. Start at its first sample so
- * hls.js doesn't have to recover from a stall at zero. Live positioning,
- * explicit seeks and larger gaps stay under the normal player policy. */
+ * hls.js doesn't have to recover from a stall at zero: it would land a tenth
+ * of a second past the gap, which on a tuner channel is all there is yet.
+ * Live positioning, explicit seeks and larger gaps stay under the normal player
+ * policy. */
 export function attachHlsSource(
   hls: HlsInstance,
   events: typeof HlsInstance.Events,
   video: HTMLVideoElement,
   url: string,
-  vodHls: boolean,
+  startsAtZero: boolean,
 ) {
-  if (vodHls) {
+  if (startsAtZero) {
     const alignStart = () => {
       const buffered = video.buffered
       if (!buffered.length) return
@@ -545,6 +547,49 @@ export function createLiveCushion(video: {
     else if (rate < 1 ? ahead >= CUSHION.enough : ahead <= CUSHION.highEnough) rate = 1
     if (rate !== was) video.playbackRate = rate
   }
+}
+
+// ── Going on after a stop ────────────────────────────────────────────
+//
+// Every time Chromium's audio output runs dry it wants twice as much buffered
+// before it goes on, up to seconds, and a channel tuned just now gets its media
+// in real time: the second or third stop would last seconds with half a second
+// in hand. A seek makes it start over with its first, small threshold, so a
+// player that stands with enough ahead is moved on by a hair. A little more is
+// asked for each time, so a stream that comes too slowly does not stutter.
+export const UNSTICK = { every: 50, ahead: 0.3, more: 0.2, most: 0.9, hair: 0.001 }
+
+export function createUnstick(video: {
+  currentTime: number
+  paused: boolean
+  seeking: boolean
+  buffered: { length: number; start: (i: number) => number; end: (i: number) => number }
+}): { onWaiting: () => void; stop: () => void } {
+  let timer: ReturnType<typeof setInterval> | null = null
+  let at = 0
+  let need = UNSTICK.ahead
+  const stop = () => {
+    if (timer !== null) clearInterval(timer)
+    timer = null
+  }
+  const onWaiting = () => {
+    // The nudge itself is a seek, which waits too.
+    if (timer !== null || video.seeking) return
+    at = video.currentTime
+    timer = setInterval(() => {
+      const t = video.currentTime
+      if (t !== at || video.paused) return stop()
+      for (let i = 0; i < video.buffered.length; i += 1) {
+        if (video.buffered.start(i) <= t + 0.1 && video.buffered.end(i) - t >= need) {
+          stop()
+          need = Math.min(need + UNSTICK.more, UNSTICK.most)
+          video.currentTime = t + UNSTICK.hair
+          return
+        }
+      }
+    }, UNSTICK.every)
+  }
+  return { onWaiting, stop }
 }
 
 // ── Progressive stall escalator ──────────────────────────────────────
@@ -1107,7 +1152,9 @@ export default function IptvPlayer({
         textTracks?.addEventListener?.('addtrack', updateHlsTracks)
         textTracks?.addEventListener?.('change', updateHlsTracks)
         const cushion = grant.source === 'tuner' ? createLiveCushion(video) : null
+        const unstick = cushion ? createUnstick(video) : null
         if (cushion) video.addEventListener('timeupdate', cushion)
+        if (unstick) video.addEventListener('waiting', unstick.onWaiting)
 
         hls.on(Hls.Events.MANIFEST_PARSED, updateHlsTracks)
         hls.on(Hls.Events.AUDIO_TRACKS_UPDATED, updateHlsTracks)
@@ -1222,7 +1269,7 @@ export default function IptvPlayer({
         video.addEventListener('playing', stallWatchdog.onProgress)
         video.addEventListener('timeupdate', stallWatchdog.onProgress)
 
-        attachHlsSource(hls, Hls.Events, video, grant.url, vodHls)
+        attachHlsSource(hls, Hls.Events, video, grant.url, vodHls || grant.source === 'tuner')
         cleanupEngine = () => {
           stallWatchdog.cleanup()
           textTracks?.removeEventListener?.('addtrack', updateHlsTracks)
@@ -1230,6 +1277,10 @@ export default function IptvPlayer({
           if (cushion) {
             video.removeEventListener('timeupdate', cushion)
             video.playbackRate = 1
+          }
+          if (unstick) {
+            video.removeEventListener('waiting', unstick.onWaiting)
+            unstick.stop()
           }
           video.removeEventListener('waiting', stallWatchdog.onStall)
           video.removeEventListener('stalled', stallWatchdog.onStall)
