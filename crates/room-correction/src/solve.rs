@@ -7,9 +7,9 @@ use serde::{Deserialize, Serialize};
 use crate::{
     Layout, MIN_SPOTS, Responses, SAMPLE_RATE,
     design::{BINS, Design, ROOM_BINS, Room, Strength, low_edges, played},
-    dsp::db,
+    dsp::{Complex64, Transform, db},
     limits,
-    measure::{Smoother, mean, per_seat, spectra, unevenness},
+    measure::{Smoother, bass_level, mean, per_seat, spectra, unevenness},
 };
 
 /// From free to cautious. Which one a room gets is decided at spots left out of the design.
@@ -35,6 +35,9 @@ const STRENGTHS: [Strength; 3] = [
 ];
 const TRIAL_STEPS: usize = 80;
 const FINAL_STEPS: usize = 300;
+/// The README allows 1 dB; seats nearby need some of it.
+const BASS_LEVEL_ROOM_DB: f64 = 0.6;
+const LEVEL_ROUNDS: usize = 4;
 /// Unevenness must fall at least this much at left-out spots; less could be chance.
 const SMALLEST_GAIN: f64 = 0.1;
 
@@ -198,7 +201,13 @@ struct Bench {
 }
 
 impl Bench {
-    fn design(&self, keep: impl Fn(usize) -> bool, strength: Strength, steps: usize) -> Vec<f64> {
+    fn design(
+        &self,
+        keep: impl Fn(usize) -> bool,
+        strength: Strength,
+        raise_db: f64,
+        steps: usize,
+    ) -> Vec<f64> {
         let kept = || (0..self.rooms.len()).filter(|spot| keep(*spot));
         let rooms: Vec<Room> = kept().map(|spot| self.rooms[spot].clone()).collect();
         let seats: Vec<u32> = kept().map(|spot| self.seats[spot]).collect();
@@ -209,15 +218,59 @@ impl Bench {
             &seats,
             &edges,
             strength,
+            raise_db,
             &self.smoother,
         )
         .run(steps)
     }
 
+    /// The filters for all spots, or `None` if they cannot keep the limits and the bass level.
+    fn finish(&self, strength: Strength, edges: &[f64]) -> Option<FilterMatrix> {
+        let mut raise_db = 0.0;
+        for _ in 0..LEVEL_ROUNDS {
+            let design = self.design(|_| true, strength, raise_db, FINAL_STEPS);
+            let filters = limits::finish(&design, edges)?;
+            let moved = self.bass_moved(&filters);
+            if moved.abs() <= BASS_LEVEL_ROOM_DB {
+                return Some(filters);
+            }
+            raise_db -= moved;
+        }
+        None
+    }
+
+    /// How far the filters move the bass level against the midrange, on the average of all spots.
+    fn bass_moved(&self, filters: &FilterMatrix) -> f64 {
+        let transform = Transform::new(SAMPLE_RATE as usize);
+        let gains: Vec<Vec<Complex64>> = filters
+            .data
+            .chunks(filters.taps)
+            .map(|filter| {
+                let mut spectrum = transform.spectrum(filter);
+                spectrum.truncate(ROOM_BINS);
+                spectrum
+            })
+            .collect();
+        let mut before = vec![0.0; ROOM_BINS];
+        let mut after = vec![0.0; ROOM_BINS];
+        for room in &self.rooms {
+            for bin in 0..ROOM_BINS {
+                for input in 0..filters.inputs {
+                    before[bin] += room[input][bin].norm_sqr();
+                    after[bin] += (0..filters.outputs)
+                        .map(|o| room[o][bin] * gains[input * filters.outputs + o][bin])
+                        .sum::<Complex64>()
+                        .norm_sqr();
+                }
+            }
+        }
+        bass_level(&after) - bass_level(&before)
+    }
+
     fn trial(&self, strength: Strength) -> Trial {
         let powers: Vec<Vec<f64>> = (0..self.rooms.len())
             .map(|out| {
-                let taps = self.design(|spot| spot != out, strength, TRIAL_STEPS);
+                let taps = self.design(|spot| spot != out, strength, 0.0, TRIAL_STEPS);
                 played(&self.rooms[out], Some(&taps))
             })
             .collect();
@@ -240,7 +293,8 @@ impl Bench {
         let ratios: Vec<f64> = seats
             .iter()
             .flat_map(|seat| {
-                let taps = self.design(|spot| self.seats[spot] != *seat, strength, TRIAL_STEPS);
+                let taps =
+                    self.design(|spot| self.seats[spot] != *seat, strength, 0.0, TRIAL_STEPS);
                 (0..self.rooms.len())
                     .filter(|spot| self.seats[*spot] == *seat)
                     .map(|spot| {
@@ -314,14 +368,14 @@ pub fn solve(layout: Layout, measurements: &[Measurement]) -> Result<Solution, S
     let mut trials: Vec<Trial> = STRENGTHS
         .into_iter()
         .map(|strength| bench.trial(strength))
-        .filter(|trial| trial.helps(&bench.before, &bench.seats))
         .collect();
     trials.sort_by(|a, b| a.score(&bench.before).total_cmp(&b.score(&bench.before)));
 
     let edges = low_edges(&bench.rooms, layout.lfe());
+    trials.retain(|trial| trial.helps(&bench.before, &bench.seats));
     let best = trials.into_iter().find_map(|trial| {
-        let design = bench.design(|_| true, trial.strength, FINAL_STEPS);
-        Some((trial, limits::finish(&design, &edges)?))
+        let filters = bench.finish(trial.strength, &edges)?;
+        Some((trial, filters))
     });
     let (filters, after, powers) = match best {
         Some((trial, filters)) => (Some(filters), trial.after, Some(trial.powers)),

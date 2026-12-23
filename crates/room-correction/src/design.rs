@@ -9,7 +9,7 @@ use std::f64::consts::PI;
 use crate::{
     Layout,
     dsp::{Complex64, Transform, db, median, step},
-    measure::{HIGH_HZ, LOW_HZ, Smoother, mean},
+    measure::{BASS_LEVEL_HZ, HIGH_HZ, LOW_HZ, Smoother, mean},
 };
 
 /// Sample rate the bass filters are designed at.
@@ -20,8 +20,8 @@ pub(crate) const CENTRE: usize = 20;
 /// The design works on 1 Hz bins in this range.
 pub(crate) const FIRST_BIN: usize = 1;
 pub(crate) const BINS: usize = 400;
-/// Enough of a room to tell a speaker's middle level.
-pub(crate) const ROOM_BINS: usize = 1_100;
+/// Enough of a room to tell the level of its midrange.
+pub(crate) const ROOM_BINS: usize = 2_100;
 
 /// Above this only the input's own speaker plays, and [`HANDOVER_HZ`] ends the correction.
 const SHARED_HZ: (f64, f64) = (115.0, 145.0);
@@ -30,9 +30,8 @@ const HANDOVER_HZ: (f64, f64) = (302.0, 350.0);
 /// the search buys evenness by turning the bass down towards its deepest dip.
 const LEVEL_ROOM_DB: f64 = 3.0;
 
-/// The average level from 30 Hz to here must stay what it was, against the midrange. The measure
-/// cannot see a level, so a design could otherwise look better by playing less bass.
-const BASS_LEVEL_HZ: f64 = 120.0;
+/// The measure cannot see a level, so a design could look better by playing less bass. It has to
+/// keep the average below [`BASS_LEVEL_HZ`] where it was.
 const BASS_LEVEL_SLACK_DB: f64 = 0.2;
 
 /// Power gain allowed in a speaker, a little inside +6 dB and 0 dB.
@@ -170,6 +169,7 @@ impl<'a> Design<'a> {
         seats: &[u32],
         edges: &[f64],
         strength: Strength,
+        raise_db: f64,
         smoother: &'a Smoother,
     ) -> Self {
         let speakers = layout.channels();
@@ -248,12 +248,13 @@ impl<'a> Design<'a> {
             total: aim(&levels, everything, 1.0),
             average: aim(&levels, everything, 2.0),
             measured: rooms.len(),
-            bass_db: mean(
-                &smoother.smooth(&sum)[..bass_points]
-                    .iter()
-                    .map(|x| db(*x / scale))
-                    .collect::<Vec<_>>(),
-            ),
+            bass_db: raise_db
+                + mean(
+                    &smoother.smooth(&sum)[..bass_points]
+                        .iter()
+                        .map(|x| db(*x / scale))
+                        .collect::<Vec<_>>(),
+                ),
             bass_points,
             limit_weight: 0.2,
         }
@@ -691,6 +692,7 @@ mod tests {
             &[1, 1, 2],
             &[40.0, 60.0],
             strength,
+            0.0,
             &smoother,
         );
         let mut taps = vec![0.0; 4 * TAPS];
