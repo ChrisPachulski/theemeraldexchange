@@ -374,7 +374,7 @@ pub async fn search_moments(
         Method::POST,
         &url,
         headers,
-        Some(body.into()),
+        Some(body),
         ttfb,
     );
     Ok(sent.await.ok())

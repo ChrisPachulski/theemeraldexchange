@@ -61,6 +61,7 @@ pub(super) async fn serve_media_core(
         themes_dir: data.join("themes"),
         room_dir: data.join("room"),
         image_cache_bytes: DEFAULT_IMAGE_CACHE_MB,
+        moments_enabled: false,
         tmdb_image_base: "http://127.0.0.1:9".into(),
     };
     let db = media_core::db::Db::connect_memory().await.unwrap();
