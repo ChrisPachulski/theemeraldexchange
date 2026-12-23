@@ -53,24 +53,39 @@ domain, no build. On any box with Docker and its Compose plugin (and a POSIX she
 
 ```bash
 mkdir emerald && cd emerald
-curl -fsSL https://raw.githubusercontent.com/ChrisPachulski/theemeraldexchange/main/selfhost/install.sh | sh
-docker compose up -d
+curl -fsSL https://raw.githubusercontent.com/ChrisPachulski/theemeraldexchange/main/selfhost/install.sh | sh -s -- /path/to/media
 ```
 
-Check it: once the backend container reports healthy, the gateway answers on port 3001.
+One command, one input (your media folder; leave it off and the installer asks). It generates
+every secret, pulls the images, starts the server and waits until it is healthy; nothing in
+`.env` needs a hand edit.
 
 ```bash
 $ curl -fsS http://localhost:3001/api/health
 {"ok":true}
 ```
 
-The installer generates every secret and asks for your media folder. Then **make yourself the
-owner**: a server with no owner prints a one-time claim code at startup
-(`docker compose logs backend`, also in `/app/data/claim-code`). Open the server in a browser,
-enter the code, choose a name and password, and invite your household from the avatar menu. No
-sign-in provider is needed. Until it is claimed the server answers nothing but health, the
+Then **make yourself the owner**: the installer ends by printing a one-time claim code. Open the
+server in a browser, enter the code, choose a name and password, and invite your household from
+the avatar menu. No sign-in provider is needed. Until it is claimed the server answers nothing but health, the
 claim screen and the claim itself. (Listing a provider sub (`workos:user_…`, `plex:<id>`,
 `apple:<subject>` or `google:<subject>`) in `ADMIN_SUBS` still works and turns the claim off.)
+
+<details>
+<summary>Other ways to run it: one container, or one program with no Docker</summary>
+
+- **One container** instead of five: `EMERALD_BUNDLE=one` before `sh` runs
+  [`selfhost/docker-compose.one.yml`](selfhost/docker-compose.one.yml), the whole server as a
+  single program in a single container (no trailers, Whisper subtitles or VAAPI in that image).
+- **One program, no Docker**: `emerald --media /path/to/media` (the `emerald` crate) runs the
+  gateway, media-core, transcoder, IPTV and recommender in one process, serves the web app it
+  embeds, keeps its data in your per-user data folder and prints the address to open. It needs
+  `ffmpeg` and `ffprobe` installed or beside it. Build it with
+  `npm ci && npm run build && cargo build --release -p emerald`.
+- `scripts/measure-install.sh` times a fresh install of either, from start command to the first
+  bytes of a film.
+</details>
+
 
 Everything else is opt-in, one row each:
 

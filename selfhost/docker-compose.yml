@@ -15,14 +15,22 @@
 # Optional capabilities are compose profiles (set COMPOSE_PROFILES in .env):
 #   remote     — private remote access via Tailscale Serve (TS_AUTHKEY)
 #
-# First run:  ./install.sh   (or: sh scripts/self-host-env.sh && docker compose up -d)
-# Then open the server and enter the one-time claim code it printed at startup
-# (docker compose logs backend, or /app/data/claim-code): you become the owner.
-# Setting ADMIN_SUBS to a provider sub instead still works and skips the claim.
+# First run:  sh install.sh /path/to/media   — generates the secrets, writes
+# .env, pulls and STARTS the stack, and waits until it is healthy. Nothing in
+# .env needs a hand edit; the media folder is the only input.
+# Then open the server and enter the one-time claim code the installer shows:
+# you become the owner. Setting ADMIN_SUBS to a provider sub (workos:/plex:/
+# apple:/google:/local:) instead still works and skips the claim.
+#
+# Images: EMERALD_REGISTRY / EMERALD_TAG in .env (or the environment) point
+# every service at another registry or tag, e.g. images you built yourself.
+#
+# One-container alternative: docker-compose.one.yml runs the same five services
+# as a single program in a single container (EMERALD_BUNDLE=one sh install.sh).
 
 services:
   backend:
-    image: ghcr.io/chrispachulski/theemeraldexchange-backend:latest
+    image: "${EMERALD_REGISTRY:-ghcr.io/chrispachulski}/theemeraldexchange-backend:${EMERALD_TAG:-latest}"
     container_name: emerald-backend
     restart: unless-stopped
     stop_grace_period: 20s
@@ -47,7 +55,7 @@ services:
     ports:
       # LAN-reachable on purpose (no tunnel in front). Change to
       # "127.0.0.1:3001:3001" if you only ever access via the remote profile.
-      - "3001:3001"
+      - "${EMERALD_PORT:-3001}:3001"
     volumes:
       - backend-data:/app/data
       - media-core-db:/media-core-db
@@ -114,7 +122,7 @@ services:
       GRAB_LOG_PATH: "/app/data/grabs.jsonl"
 
   media-core:
-    image: ghcr.io/chrispachulski/theemeraldexchange-media-core:latest
+    image: "${EMERALD_REGISTRY:-ghcr.io/chrispachulski}/theemeraldexchange-media-core:${EMERALD_TAG:-latest}"
     container_name: emerald-media-core
     restart: unless-stopped
     stop_grace_period: 20s
@@ -148,7 +156,7 @@ services:
       RUST_LOG: "media_core=info"
 
   iptv:
-    image: ghcr.io/chrispachulski/theemeraldexchange-iptv:latest
+    image: "${EMERALD_REGISTRY:-ghcr.io/chrispachulski}/theemeraldexchange-iptv:${EMERALD_TAG:-latest}"
     container_name: emerald-iptv
     restart: unless-stopped
     stop_grace_period: 20s
@@ -184,7 +192,7 @@ services:
       RUST_LOG: "iptv=info"
 
   transcoder:
-    image: ghcr.io/chrispachulski/theemeraldexchange-transcoder:latest
+    image: "${EMERALD_REGISTRY:-ghcr.io/chrispachulski}/theemeraldexchange-transcoder:${EMERALD_TAG:-latest}"
     container_name: emerald-transcoder
     restart: unless-stopped
     stop_grace_period: 20s
@@ -217,7 +225,7 @@ services:
       RUST_LOG: "transcoder=info"
 
   recommender:
-    image: ghcr.io/chrispachulski/theemeraldexchange-recommender:latest
+    image: "${EMERALD_REGISTRY:-ghcr.io/chrispachulski}/theemeraldexchange-recommender:${EMERALD_TAG:-latest}"
     container_name: emerald-recommender
     restart: unless-stopped
     stop_grace_period: 20s

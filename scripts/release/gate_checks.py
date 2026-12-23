@@ -64,7 +64,7 @@ class Findings:
 
 def compose_files(tree: Path) -> list[Path]:
     out = []
-    for rel in ("docker-compose.yml", "selfhost/docker-compose.yml"):
+    for rel in ("docker-compose.yml", "selfhost/docker-compose.yml", "selfhost/docker-compose.one.yml"):
         p = tree / rel
         if p.is_file():
             out.append(p)
@@ -308,6 +308,7 @@ def stage_tools(st: Stage) -> tuple[set[str], bool]:
 def publish_matrix(tree: Path) -> dict[str, dict]:
     """{workflow_rel: {"build": {name: dockerfile}, "tag": set(names)}} from the publish workflow(s)."""
     out = {}
+    # "target": {name: Dockerfile stage} for images that are not the last stage.
     for rel in PUBLISH_WORKFLOWS:
         p = tree / rel
         if not p.is_file():
@@ -316,10 +317,11 @@ def publish_matrix(tree: Path) -> dict[str, dict]:
         build = {}
         for m in re.finditer(r"-\s+name:\s*([a-z0-9-]+)\s*\n\s+dockerfile:\s*(\S+)", text):
             build[m.group(1)] = m.group(2).lstrip("./")
+        target = dict(re.findall(r"-\s+name:\s*([a-z0-9-]+)\s*\n\s+dockerfile:\s*\S+\s*\n\s+target:\s*(\S+)", text))
         tag: set[str] = set()
         for m in re.finditer(r"service:\s*\[([^\]]+)\]", text):
             tag |= {x.strip() for x in m.group(1).split(",") if x.strip()}
-        out[rel] = {"build": build, "tag": tag}
+        out[rel] = {"build": build, "tag": tag, "target": target}
     return out
 
 
@@ -339,7 +341,7 @@ def service_dockerfile(tree: Path, compose_path: Path, svc: dict) -> tuple[Path 
         for wf in publish_matrix(tree).values():
             if name in wf["build"]:
                 df = tree / wf["build"][name]
-                return (df if df.is_file() else None), None
+                return (df if df.is_file() else None), wf["target"].get(name)
         for cand in (tree / "crates" / name / "Dockerfile", tree / "Dockerfile" if name == "backend" else None):
             if cand and cand.is_file():
                 return cand, None
@@ -707,6 +709,19 @@ def crates_of_dockerfile(tree: Path, df: Path) -> list[Path]:
     return crates
 
 
+def target_of(tree: Path, compose_path: Path, svc: dict) -> str | None:
+    return service_dockerfile(tree, compose_path, svc)[1]
+
+
+def generated_secrets(tree: Path) -> set[str]:
+    """The names crates/emerald-contracts/src/firstrun.rs generates on a first start."""
+    p = tree / "crates/emerald-contracts/src/firstrun.rs"
+    if not p.is_file():
+        return set()
+    m = re.search(r"SECRET_NAMES[^=]*=\s*\[([^\]]*)\]", p.read_text())
+    return set(re.findall(r'"([A-Z0-9_]+)"', m.group(1))) if m else set()
+
+
 def check_env(tree: Path, f: Findings) -> None:
     for path in compose_files(tree):
         rel = str(path.relative_to(tree))
@@ -738,6 +753,11 @@ def check_env(tree: Path, f: Findings) -> None:
             keys = set(env.keys()) if isinstance(env, dict) else {x.split("=", 1)[0] for x in env}
             if svc.get("env_file"):
                 continue  # the whole .env is handed over
+            if (tree / "crates/emerald") in crates_of_dockerfile(tree, df) and target_of(tree, path, svc) == "emerald":
+                # The single program generates these into its data volume
+                # before any service reads its configuration (firstrun.rs);
+                # crates/emerald/tests/smoke.rs boots it with none of them set.
+                keys |= generated_secrets(tree)
             for crate in crates_of_dockerfile(tree, df):
                 for var, (where, uncond) in sorted(required_at_boot(crate).items()):
                     if var in keys:
@@ -752,15 +772,13 @@ def check_env(tree: Path, f: Findings) -> None:
 # ── check: bundle-images ─────────────────────────────────────────────────────
 
 def bundle_first_party(tree: Path) -> dict[str, str]:
-    """{image name suffix: service} for the self-host bundle."""
-    path = tree / "selfhost/docker-compose.yml"
-    if not path.is_file():
-        return {}
+    """{image name suffix: "compose file:service"} for every self-host bundle."""
     out = {}
-    for name, svc in load_compose(path).get("services", {}).items():
-        m = FIRST_PARTY_RE.search(svc.get("image") or "")
-        if m:
-            out[m.group(1)] = name
+    for path in sorted((tree / "selfhost").glob("docker-compose*.yml")):
+        for name, svc in load_compose(path).get("services", {}).items():
+            m = FIRST_PARTY_RE.search(svc.get("image") or "")
+            if m:
+                out[m.group(1)] = f"selfhost/{path.name}:{name}"
     return out
 
 
@@ -778,11 +796,11 @@ def check_bundle_images(tree: Path, f: Findings) -> None:
     for wf_rel, wf in matrices.items():
         for img, svc in sorted(wanted.items()):
             if img not in wf["build"]:
-                f.fail("bundle-images", f"selfhost/docker-compose.yml:{svc}", f"image theemeraldexchange-{img} is not in the build matrix of {wf_rel} — a release would publish a bundle that cannot be pulled")
+                f.fail("bundle-images", svc, f"image theemeraldexchange-{img} is not in the build matrix of {wf_rel} — a release would publish a bundle that cannot be pulled")
             elif not (tree / wf["build"][img]).is_file():
                 f.fail("bundle-images", wf_rel, f"{img}: Dockerfile {wf['build'][img]} does not exist")
             if wf["tag"] and img not in wf["tag"]:
-                f.fail("bundle-images", f"selfhost/docker-compose.yml:{svc}", f"image theemeraldexchange-{img} is built but never tagged by {wf_rel} (missing from its manifest/merge matrix)")
+                f.fail("bundle-images", svc, f"image theemeraldexchange-{img} is built but never tagged by {wf_rel} (missing from its manifest/merge matrix)")
         for img in sorted(set(wf["build"]) - set(wanted)):
             f.note("bundle-images", wf_rel, f"{img} is published but the bundle does not use it")
 

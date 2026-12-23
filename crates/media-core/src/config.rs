@@ -165,28 +165,20 @@ impl Config {
             .unwrap_or(8002);
         let db_path =
             std::env::var("MEDIA_DB_PATH").unwrap_or_else(|_| "./data/media.db".to_string());
-        let library_roots = std::env::var("MEDIA_LIBRARY_PATHS")
-            .unwrap_or_default()
-            .split(':')
-            .filter(|s| !s.is_empty())
-            .map(|s| LibraryRoot::from_path(PathBuf::from(s)))
+        // A path list in the platform's own form (std::env::split_paths): `:`
+        // separated on unix, `;` on Windows, where `C:\Media` holds a colon.
+        let colon_paths = |key: &str| -> Vec<PathBuf> {
+            std::env::split_paths(&std::env::var_os(key).unwrap_or_default())
+                .filter(|p| !p.as_os_str().is_empty())
+                .collect()
+        };
+        let library_roots = colon_paths("MEDIA_LIBRARY_PATHS")
+            .into_iter()
+            .map(LibraryRoot::from_path)
             .collect();
         // Music roots share MEDIA_LIBRARY_PATHS' colon-separated shape but carry
         // no RootKind (audio needs no movie/episode classification).
-        let music_roots = std::env::var("MUSIC_LIBRARY_PATHS")
-            .unwrap_or_default()
-            .split(':')
-            .filter(|s| !s.is_empty())
-            .map(PathBuf::from)
-            .collect();
-        let colon_paths = |key: &str| -> Vec<PathBuf> {
-            std::env::var(key)
-                .unwrap_or_default()
-                .split(':')
-                .filter(|s| !s.is_empty())
-                .map(PathBuf::from)
-                .collect()
-        };
+        let music_roots = colon_paths("MUSIC_LIBRARY_PATHS");
         let photo_roots = colon_paths("PHOTO_LIBRARY_PATHS");
         let audiobook_roots = colon_paths("AUDIOBOOK_LIBRARY_PATHS");
         let youtube_roots = colon_paths("YOUTUBE_LIBRARY_PATHS");

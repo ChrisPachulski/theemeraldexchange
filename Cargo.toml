@@ -11,6 +11,7 @@ members = [
   "crates/pin-staleness",
   "crates/updater",
   "crates/release-smoke",
+  "crates/emerald",
 ]
 # ytresolve (our native Rust YouTube extractor) now lives in its own repo:
 #   https://github.com/ChrisPachulski/rust-yt-extractor

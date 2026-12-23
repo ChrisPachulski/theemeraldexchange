@@ -424,15 +424,16 @@ pub async fn decode_window(
 /// A decode child's peak resident memory, in kB, past which it is logged.
 /// A window peaks at 29-55 MB (live and measured, 2026-11-29); the one in
 /// flight at the 2026-11-29 OOM kill held 210 MB, and nothing said why.
-const PEAK_RSS_LOG_KB: libc::c_long = 150 * 1024;
+const PEAK_RSS_LOG_KB: i64 = 150 * 1024;
 
 /// What a child run by [`run_reaped`] left.
 struct Reaped {
     status: std::process::ExitStatus,
     stdout: Vec<u8>,
     stderr: Vec<u8>,
-    /// Its peak resident memory in kB (`ru_maxrss`).
-    peak_kb: libc::c_long,
+    /// Its peak resident memory in kB (`ru_maxrss`); 0 where it is not
+    /// measured (non-unix).
+    peak_kb: i64,
 }
 
 /// Run `cmd` to its end, its stdout and stderr read whole, and reap it with
@@ -440,6 +441,7 @@ struct Reaped {
 /// SIGKILLed past `limit`. Blocking: the caller runs it on a blocking thread.
 /// Only this function reaps the child, so the kill can never reach a pid
 /// reused by another process.
+#[cfg(unix)]
 fn run_reaped(mut cmd: Command, limit: Duration) -> Result<Reaped, String> {
     use std::os::unix::process::ExitStatusExt;
     let mut child = cmd
@@ -490,7 +492,45 @@ fn run_reaped(mut cmd: Command, limit: Duration) -> Result<Reaped, String> {
         status: std::process::ExitStatus::from_raw(raw),
         stdout,
         stderr,
-        peak_kb,
+        // c_long is i32 on 32-bit unix targets.
+        #[allow(clippy::useless_conversion)]
+        peak_kb: i64::from(peak_kb),
+    })
+}
+
+/// [`run_reaped`] without `wait4` (Windows): the same run, timeout and kill
+/// through std, and no peak-memory figure (the over-150 MB log never fires).
+#[cfg(not(unix))]
+fn run_reaped(mut cmd: Command, limit: Duration) -> Result<Reaped, String> {
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| format!("ffmpeg spawn failed: {e}"))?;
+    let stdout = drain(child.stdout.take());
+    let stderr = drain(child.stderr.take());
+    let started = std::time::Instant::now();
+    let mut killed = false;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) => {}
+            Err(e) => return Err(format!("ffmpeg wait failed: {e}")),
+        }
+        if !killed && started.elapsed() > limit {
+            let _ = child.kill();
+            killed = true;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    let stdout = stdout.join().unwrap_or_default();
+    let stderr = stderr.join().unwrap_or_default();
+    if killed {
+        return Err(format!("ffmpeg timed out after {}s", limit.as_secs()));
+    }
+    Ok(Reaped {
+        status,
+        stdout,
+        stderr,
+        peak_kb: 0,
     })
 }
 

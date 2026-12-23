@@ -1,7 +1,5 @@
 use std::time::Duration;
 
-use gateway::config::{Config, auth_posture};
-use gateway::{AppState, backup, telemetry, trailer};
 use tracing::Level;
 use tracing_subscriber::Layer;
 use tracing_subscriber::filter::{LevelFilter, filter_fn};
@@ -11,8 +9,43 @@ use tracing_subscriber::util::SubscriberInitExt;
 /// A drain that outlives this is cut short so a deploy never wedges.
 const SHUTDOWN_BACKSTOP: Duration = Duration::from_secs(15);
 
-#[tokio::main]
-async fn main() -> Result<(), Box<dyn std::error::Error>> {
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    // eex-gateway reset-password [NAME]
+    let mut argv = std::env::args().skip(1);
+    if argv.next().as_deref() == Some("reset-password") {
+        let db = std::env::var("SERVER_DB_PATH").unwrap_or_else(|_| "./data/server.db".into());
+        let name = argv.next();
+        let text = tokio::runtime::Runtime::new()?
+            .block_on(gateway::recovery::reset_password(&db, name.as_deref()))?;
+        print!("{text}");
+        return Ok(());
+    }
+    // Zero-config first run: secrets absent from the environment come from
+    // <data dir>/secrets.env (generated once). Before any thread exists.
+    let data_dir = std::env::var("SERVER_DB_PATH").unwrap_or_else(|_| "./data/server.db".into());
+    let data_dir = std::path::Path::new(&data_dir)
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .map_or_else(|| std::path::PathBuf::from("./data"), |p| p.to_path_buf());
+    // Only what this boot would otherwise refuse to start without, so a
+    // deployment (or dev run) that boots today behaves exactly as before:
+    // two always, two more in production, the event secret with the local
+    // recommender on.
+    let mut names = vec!["SESSION_SECRET", "STREAM_TOKEN_SECRET"];
+    if std::env::var("NODE_ENV").as_deref() == Ok("production") {
+        names.extend(["DEVICE_TOKEN_SECRET", "INTERNAL_PRINCIPAL_SECRET"]);
+    }
+    if std::env::var("USE_LOCAL_RECOMMENDER").as_deref() == Ok("1") {
+        names.push("RECOMMENDER_EVENT_SECRET");
+    }
+    emerald_contracts::firstrun::apply_env_for_service(Some(&data_dir), &names)?;
+    tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()?
+        .block_on(run())
+}
+
+async fn run() -> Result<(), Box<dyn std::error::Error>> {
     // The sentry-tracing layer reports to whichever client is bound when an
     // event fires, so it can go in before the DSN is known.
     tracing_subscriber::registry()
@@ -30,68 +63,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .with(sentry_tracing::ErrorLayer::new().with_filter(LevelFilter::ERROR))
         .init();
 
-    let config =
-        Config::from_env().inspect_err(|e| tracing::error!("gateway config error: {e}"))?;
-    let _sentry_guard = telemetry::init(&config);
-    if config.telemetry_dsn.is_none() && config.telemetry_dsn_internal.is_none() {
-        tracing::warn!(
-            "EEX_TELEMETRY_DSN is not set: telemetry is off. Set TELEMETRY_ENABLED=1 in \
-             deployments that run the telemetry stack so a lost DSN fails loudly."
-        );
-    }
-
-    // The trailer mux spawns ffmpeg: a missing or pre-6 build fails the boot
-    // instead of every mux at runtime.
-    match trailer::check_ffmpeg(&config.ext.ffprobe_bin).await {
-        Ok(trailer::FfmpegOk::Version(v)) => {
-            tracing::info!("ffmpeg version={v} path={}", config.ext.ffprobe_bin);
-        }
-        Ok(trailer::FfmpegOk::Unrecognized(v)) => tracing::warn!(
-            "ffmpeg version={v} (unrecognised format, assuming current) path={}",
-            config.ext.ffprobe_bin
-        ),
-        Err((found, reason)) => {
-            tracing::error!("[boot] ffmpeg >=6.0 required; found: {found} ({reason})");
-            std::process::exit(1);
-        }
-    }
-
-    let pool = auth::db::open(&config.auth.server_db_path).await?;
-    let server_id = auth::ensure_server_id(&pool).await?;
-    tracing::info!(server_id, "server_id resolved");
-    tracing::info!(
-        posture = %serde_json::to_string(&auth_posture(&config.auth))?,
-        "authentication posture"
-    );
-    // No owner yet: print the one-time claim code (and write it 0600 beside
-    // server.db). With ADMIN_SUBS or an existing owner this mints nothing.
-    if !auth::claim::boot(&pool, &config.auth).await? {
-        tracing::warn!(
-            "this server is unclaimed: it serves only the claim screen until someone \
-             enters the claim code printed above"
-        );
-    }
-    let sweep = auth::spawn_sweep(pool.clone(), &config.auth.token_sweep_cron);
-    let snapshots = backup::spawn(pool.clone(), std::sync::Arc::new(config.clone()));
-    {
-        // A DSN host the docker network cannot resolve would drop every event
-        // silently; say so loudly at boot, without holding the boot up.
-        let (config, upstream) = (config.clone(), gateway::upstream::Upstream::default());
-        tokio::spawn(async move { telemetry::self_check(&config, &upstream).await });
-    }
-
-    let port = config.port;
-    let listener = tokio::net::TcpListener::bind(("0.0.0.0", port)).await?;
-    tracing::info!("backend listening on http://localhost:{port}");
-    axum::serve(
-        listener,
-        gateway::router(AppState::new(pool.clone(), config)),
-    )
-    .with_graceful_shutdown(shutdown_signal())
-    .await?;
-    sweep.abort();
-    snapshots.abort();
-    pool.close().await;
+    gateway::serve::serve(gateway::serve::Options::default(), shutdown_signal())
+        .await
+        .map_err(|e| e as Box<dyn std::error::Error>)?;
     Ok(())
 }
 

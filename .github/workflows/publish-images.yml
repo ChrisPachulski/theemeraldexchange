@@ -92,6 +92,14 @@ jobs:
             build-args: |
               BUNDLE_SPA=on
               EEX_RELEASE=${{ github.event_name == 'push' && github.ref_name || inputs.version }}
+          # The one-container image: the single program `emerald` (all five
+          # services in one process, web app embedded), Dockerfile target
+          # `emerald`. selfhost/docker-compose.one.yml pulls it.
+          - name: emerald
+            dockerfile: ./Dockerfile
+            target: emerald
+            build-args: |
+              EEX_RELEASE=${{ github.event_name == 'push' && github.ref_name || inputs.version }}
           - name: media-core
             dockerfile: ./crates/media-core/Dockerfile
             build-args: ""
@@ -161,6 +169,8 @@ jobs:
         with:
           context: .
           file: ${{ matrix.service.dockerfile }}
+          # Empty (every service but emerald) builds the Dockerfile's last stage.
+          target: ${{ matrix.service.target }}
           platforms: linux/${{ matrix.platform.arch }}
           build-args: ${{ matrix.service.build-args }}
           labels: ${{ steps.meta.outputs.labels }}

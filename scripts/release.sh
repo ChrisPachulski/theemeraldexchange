@@ -172,6 +172,7 @@ PY
       local df image="$IMAGE_BASE-$n" bargs=()
       df=$(python3 -c 'import json,sys; print(json.load(sys.stdin)[sys.argv[1]])' "$n" <<< "$list")
       [[ "$n" == backend ]] && bargs=(--build-arg BUNDLE_SPA=on --build-arg "EEX_RELEASE=$VERSION")
+      [[ "$n" == emerald ]] && bargs=(--target emerald --build-arg "EEX_RELEASE=$VERSION")
       if [[ "$DRY_RUN" == 1 ]]; then
         log "dry-run: building $n for $PLATFORMS without pushing"
         docker buildx build --platform "$PLATFORMS" -f "$REPO/$df" "${bargs[@]}" --output type=cacheonly "$REPO" \
@@ -291,7 +292,9 @@ stage_verify() {
   local pargs=() p
   IFS=',' read -r -a plist <<< "$PLATFORMS"
   for p in "${plist[@]}"; do pargs+=(--platform "$p"); done
-  python3 "$REL/images.py" verify --compose "$compose" --require-digest "${pargs[@]}" || return 1
+  for compose in "$OUT/$BUNDLE_NAME"/docker-compose*.yml; do
+    python3 "$REL/images.py" verify --compose "$compose" --require-digest "${pargs[@]}" || return 1
+  done
   echo "$SHA" > "$OUT/.verified"
 }
 

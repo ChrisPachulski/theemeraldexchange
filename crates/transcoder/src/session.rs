@@ -852,18 +852,14 @@ impl SessionManager {
         let tmp_root = std::env::var("TRANSCODER_TMP_DIR")
             .map(PathBuf::from)
             .unwrap_or_else(|_| std::env::temp_dir().join("eex-transcode"));
-        // Optional `:`-separated allow-list of directories ffmpeg may read
+        // Optional path-list allow-list of directories ffmpeg may read
         // source media from (§ audit 1-3 defense-in-depth). Unset = no
         // confinement, preserving dev behavior.
-        let media_roots = std::env::var("TRANSCODER_MEDIA_ROOT")
-            .ok()
-            .map(|s| {
-                s.split(':')
-                    .filter(|p| !p.is_empty())
-                    .map(PathBuf::from)
-                    .collect::<Vec<_>>()
-            })
-            .unwrap_or_default();
+        // The platform's path-list form: `:` on unix, `;` on Windows.
+        let media_roots: Vec<PathBuf> =
+            std::env::split_paths(&std::env::var_os("TRANSCODER_MEDIA_ROOT").unwrap_or_default())
+                .filter(|p| !p.as_os_str().is_empty())
+                .collect();
         SessionManager::new(
             Limiter::new(Caps::from_env()),
             ffmpeg_bin,

@@ -10,6 +10,7 @@
 
 pub mod canonical;
 pub mod device_token;
+pub mod firstrun;
 pub mod hkdf;
 pub mod internal_principal;
 pub mod jwe;

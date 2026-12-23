@@ -22,6 +22,13 @@ per-feature release; the current package version is 0.9.0.
   `POST /api/auth/local/login`, and `POST /api/auth/local/signup` redeems an
   invite into one, so invites work with no provider configured. Both are 404
   on an install that has a provider and no local account.
+- One command from nothing to a running server: `install.sh /path/to/media`
+  pulls, starts, waits until healthy and prints the address and the owner's
+  one-time claim code. `EMERALD_BUNDLE=one` runs the whole server in one
+  container (`docker-compose.one.yml`); `emerald --media <folder>` runs it as
+  one program with no Docker. Secrets are generated on the first start.
+- `eex-gateway reset-password [NAME]` and `emerald --reset-password [NAME]`
+  replace a forgotten local password from the server machine.
 - Releases are one command: `scripts/release.sh vX.Y.Z` (and the `v*` tag
   workflow, which runs the same stages) gates the tree, builds every image
   the self-host bundle references for amd64 and arm64, generates the bundle

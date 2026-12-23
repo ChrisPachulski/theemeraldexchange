@@ -23,6 +23,7 @@ mod provider_check;
 pub mod remux;
 pub mod remux_map;
 pub mod scheduler;
+pub mod serve;
 pub mod siblings;
 pub mod streams;
 pub mod sync;

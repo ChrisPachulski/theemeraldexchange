@@ -294,11 +294,16 @@ fn parse_probe(json: &Value) -> Result<AudioProbe, String> {
     })
 }
 
-/// `nice -n 19 <bin>`: the child yields the CPU to every transcode.
+/// `nice -n 19 <bin>`: the child yields the CPU to every transcode. Where
+/// there is no `nice` (Windows) it runs at normal priority.
 fn niced(bin: &str) -> Command {
-    let mut cmd = Command::new("nice");
-    cmd.args(["-n", "19", bin]);
-    cmd
+    if cfg!(unix) {
+        let mut cmd = Command::new("nice");
+        cmd.args(["-n", "19", bin]);
+        cmd
+    } else {
+        Command::new(bin)
+    }
 }
 
 fn secs(ms: u64) -> String {

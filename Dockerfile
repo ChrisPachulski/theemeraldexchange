@@ -63,6 +63,62 @@ RUN mkdir -p /spa/dist
 FROM spa-${BUNDLE_SPA} AS spa-dist
 
 # ---------------------------------------------------------------------------
+# ONE-CONTAINER image (opt-in: `docker build --target emerald .`). Runs the
+# single program `emerald` (crates/emerald): gateway + media-core + transcoder
+# + iptv + recommender in one process, the web app embedded, secrets generated
+# into /data on the first start. The only input is the media folder:
+#
+#   docker run -d -p 3001:3001 -v emerald-data:/data -v /srv/media:/media:ro <image>
+#
+# These two stages sit BEFORE `runtime` so a plain `docker build .` (the
+# gateway image every existing pipeline builds) is byte-for-byte unaffected:
+# BuildKit only evaluates the stages the chosen target needs.
+FROM rust:1.99-slim-bookworm@sha256:f2c004e3d2d8b547e8cf7ffbc29205385f4e71d23e53e4e383065db5e9f822cd AS emerald-builder
+WORKDIR /build
+COPY Cargo.toml Cargo.lock LICENSE ./
+COPY crates ./crates
+# crates/emerald/build.rs embeds this directory into the binary.
+COPY --from=spa-on /spa/dist /build/dist
+ENV EMERALD_DIST_DIR=/build/dist
+ARG CARGO_BUILD_JOBS
+RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
+    --mount=type=cache,target=/usr/local/cargo/git,sharing=locked \
+    --mount=type=cache,target=/build/target,sharing=locked \
+    if [ -z "${CARGO_BUILD_JOBS:-}" ]; then unset CARGO_BUILD_JOBS; fi \
+ && cargo build --release -p emerald --bin emerald \
+ && cp /build/target/release/emerald /usr/local/bin/
+
+FROM debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e AS emerald
+# ca-certificates: TLS to TMDB/OMDb when their optional keys are set. No curl:
+# the HEALTHCHECK is `emerald --healthcheck`. No python3/yt-dlp/eex-ytresolve
+# either: those only resolve trailers, which this image leaves off (the
+# trailer route answers its normal "unavailable"); library playback needs
+# none of them.
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends ca-certificates \
+ && rm -rf /var/lib/apt/lists/*
+# The same pinned static ffmpeg/ffprobe 7.x as the gateway image below.
+COPY --from=mwader/static-ffmpeg:7.1@sha256:a8090df5f5608daef387e1b2e93b98aaacb4d92153ad904e7d715c725724fca4 /ffmpeg /ffprobe /usr/local/bin/
+COPY --from=emerald-builder /usr/local/bin/emerald /usr/local/bin/
+RUN mkdir -p /data /media \
+ && groupadd --system --gid 10001 emerald \
+ && useradd --system --uid 10001 --gid emerald --home-dir /data --no-create-home emerald \
+ && chown -R emerald:emerald /data
+USER emerald
+# /data: databases, the generated secrets.env, caches (a named volume).
+# /media: your library, mounted read-only.
+ENV EMERALD_DATA_DIR=/data
+ENV EMERALD_MEDIA=/media
+ENV PORT=3001
+ARG EEX_RELEASE=dev
+ENV EEX_RELEASE=$EEX_RELEASE
+VOLUME /data
+EXPOSE 3001
+HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \
+  CMD ["emerald", "--healthcheck"]
+CMD ["emerald"]
+
+# ---------------------------------------------------------------------------
 FROM debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e AS runtime
 
 WORKDIR /app

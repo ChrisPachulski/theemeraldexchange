@@ -119,7 +119,14 @@ def main() -> int:
     images = {k: (v["ref"] if isinstance(v, dict) else v) for k, v in raw_images.items()}
     platforms = {k: (v.get("platforms", []) if isinstance(v, dict) else []) for k, v in raw_images.items()}
 
-    pinned, used, problems = pin_compose((template / "docker-compose.yml").read_text(), images, version)
+    # Every compose file install.sh can pick; the first is the updater's default.
+    pinned: dict[str, str] = {}
+    used, problems = [], []
+    for path in sorted(template.glob("docker-compose*.yml"), key=lambda p: (p.name != "docker-compose.yml", p.name)):
+        text, u, p = pin_compose(path.read_text(), images, version)
+        pinned[path.name] = text
+        used += u
+        problems += [f"{path.name}: {x}" for x in p]
     if problems:
         for p in problems:
             print(f"bundle.py: ✗ {p}", file=sys.stderr)
@@ -131,7 +138,8 @@ def main() -> int:
     if bdir.exists():
         shutil.rmtree(bdir)
     bdir.mkdir(parents=True)
-    (bdir / "docker-compose.yml").write_text(pinned)
+    for fname, text in pinned.items():
+        (bdir / fname).write_text(text)
     shutil.copy(template / "tailscale-serve.json", bdir / "tailscale-serve.json")
     shutil.copy(template / ".env.example", bdir / ".env.example")
     # The installer inside a bundle installs THAT version, whatever "latest" is later.
@@ -154,8 +162,9 @@ def main() -> int:
     add(tarball, "bundle")
     # Loose copies: what install.sh downloads, and what the compose driver of
     # the updater swaps in.
-    shutil.copy(bdir / "docker-compose.yml", out / "docker-compose.yml")
-    add(out / "docker-compose.yml", "compose")
+    for fname in pinned:
+        shutil.copy(bdir / fname, out / fname)
+        add(out / fname, "compose" if fname == "docker-compose.yml" else "compose-alt")
     shutil.copy(bdir / "tailscale-serve.json", out / "tailscale-serve.json")
     add(out / "tailscale-serve.json", "config")
     shutil.copy(bdir / ".env.example", out / "env.example")  # release assets cannot start with a dot
@@ -200,7 +209,7 @@ def main() -> int:
         for a in sorted(artifacts, key=lambda a: a["name"]):
             f.write(f"{a['sha256']}  {a['name']}\n")
         f.write(f"{sha256(out / 'release-manifest.json')}  release-manifest.json\n")
-    print(f"[bundle] {name}: {len(used)} first-party images pinned by digest, {len(artifacts)} artifacts")
+    print(f"[bundle] {name}: {len(set(used))} first-party images pinned by digest, {len(artifacts)} artifacts")
     for a in artifacts:
         print(f"[bundle]   {a['sha256'][:16]}…  {a['size']:>10}  {a['name']}")
     return 0
