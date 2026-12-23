@@ -195,12 +195,12 @@ Playing again after a fault cleared (ms, attached viewer, start of the first 10 
 | ts_wrap | 5 | 0 | 1159 |
 | wrong_ct | 11 | 0 | 16325 |
 
-Not reached: 300 seeds. The batch was restarted five times for the harness mistakes listed at the end, and for about
-70 of its 180 minutes another job held the 4 cores with 16-17 busy loops; seeds 100..105, 143, 145..150 and 202..300 were
+Not reached: 300 seeds. The batch was restarted five times for the harness mistakes listed at the end, and for about an
+hour of the session another job held the 4 cores with 16-17 busy loops; seeds 100..105, 143, 145..150 and 202..300 were
 not run with the final code. Seeds 1..200 of generator 2 hold all 720 cells by plan (`--coverage`); generator 1 holds 85.
 
 Determinism: seeds 1..16 were run a second time into a separate output dir: **16 of 16** canonical traces byte-identical
-(8 of them violations). Outside that sample, seed 161 changed verdict in 1 of 6 runs (F10) and seed 30's page error
+(7 of them violations). Outside that sample, seed 161 changed verdict in 1 of 6 runs (F10) and seed 30's page error
 appeared in 1 of 4 (F9). Generator 1 is untouched: seeds 24, 42 and 69 run from the previous tree and from this tree
 against the same binaries gave byte-identical canonical traces (violations F1, F2, F4 as before).
 
