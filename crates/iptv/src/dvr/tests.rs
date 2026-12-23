@@ -45,7 +45,7 @@ async fn recording_soon_sees_a_running_one_and_one_about_to_start() {
     assert!(!recording_soon(path).await.unwrap());
     let now = Utc::now();
     let at = |m: i64| iso(now + chrono::TimeDelta::minutes(m));
-    let mut add = async |channel: f64, from: i64, to: i64| {
+    let add = async |channel: f64, from: i64, to: i64| {
         schedule(&pool, &input(channel, &at(from), &at(to)), now)
             .await
             .unwrap()

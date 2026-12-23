@@ -18,12 +18,15 @@ work=$(mktemp -d); trap 'rm -rf "$work"' EXIT
 gh release download "$tag" --dir "$work/now" --pattern 'release-manifest.json*' --pattern SHA256SUMS
 # Only ever extend what this key signed: never bless a manifest someone put there.
 base64 -d "$work/now/release-manifest.json.sig" > "$work/sig"
-openssl pkeyutl -verify -pubin -inkey "$REPO/selfhost/release-signing.pub" -rawin \
-  -in "$work/now/release-manifest.json" -sigfile "$work/sig" \
-  || { echo "renew: the published manifest of $tag is not signed by the release key" >&2; exit 1; }
+awk -v out="$work/key" '/BEGIN PUBLIC KEY/ {n++} n {print > (out "." n)}' "$REPO/selfhost/release-signing.pub"
+ours=0
+for k in "$work"/key.*; do
+  if openssl pkeyutl -verify -pubin -inkey "$k" -rawin -in "$work/now/release-manifest.json" -sigfile "$work/sig" >/dev/null 2>&1; then ours=1; fi
+done
+[[ "$ours" == 1 ]] || { echo "renew: the published manifest of $tag is not signed by the release key" >&2; exit 1; }
 python3 "$REPO/scripts/release/bundle.py" --renew "$work/now/release-manifest.json" --out "$work/new"
 "$REPO/scripts/release.sh" "$tag" --stages sign --out "$work/new"
-{ grep -v '  release-manifest.json$' "$work/now/SHA256SUMS"; ( cd "$work/new" && sha256sum release-manifest.json ); } > "$work/new/SHA256SUMS"
+{ grep -v '  release-manifest.json$' "$work/now/SHA256SUMS" || true; ( cd "$work/new" && sha256sum release-manifest.json ); } > "$work/new/SHA256SUMS"
 if [[ "$dry" == 1 ]]; then echo "renew: dry run, nothing uploaded"; exit 0; fi
 # One file after the other: an install that looks in between sees a
 # signature that does not fit, changes nothing and asks again within the hour.

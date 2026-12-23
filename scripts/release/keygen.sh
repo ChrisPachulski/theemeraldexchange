@@ -7,9 +7,10 @@
 # RELEASE_SIGNING_KEY and then delete or lock away the file. It never belongs
 # in the repository.
 #
-# Rotating: installs trust the committed public key(s). To rotate, ship one
-# release that still verifies under the old key and carries the new public
-# key, then sign with the new one.
+# Rotating: the updater trusts the key(s) in its own image. To rotate, commit
+# both public keys in selfhost/release-signing.pub, one PEM block after the
+# other, and ship one release signed with the old key; from the next one on,
+# sign with the new key and drop the old block.
 #
 # Usage: scripts/release/keygen.sh [PRIVATE_KEY_OUT]
 set -euo pipefail
