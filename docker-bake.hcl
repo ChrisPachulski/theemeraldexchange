@@ -1,0 +1,85 @@
+// docker-bake.hcl — CI builds the five service images from prebuilt binaries.
+//
+// scripts/ci-build-binaries.sh compiles the binaries once into prebuilt/;
+// each target here only assembles the runtime image around its binary
+// (BIN_SOURCE=prebuilt), so the five builds run side by side and take seconds
+// once the runtime layers are cached. The NAS fallback and the tagged release
+// workflow do not use this file: they build each Dockerfile with its default
+// BIN_SOURCE=builder.
+//
+//   docker buildx bake checked            backend + recommender, loaded locally
+//                                         for the boot checks (PRs: backend only)
+//   docker buildx bake --push             all five, to BASE-<service>:main and :SHA_TAG
+//
+// Layer cache lives in the registry (CACHE_BASE-<service>:buildcache), not in
+// the 10 GB Actions cache, which is left to cargo. CACHE_WRITE=true only on
+// main pushes; PRs read it.
+
+variable "BASE" { default = "theemeraldexchange" }
+variable "SHA_TAG" { default = "sha-dev" }
+variable "EEX_RELEASE" { default = "dev" }
+variable "CACHE_BASE" { default = "" }
+variable "CACHE_WRITE" { default = "false" }
+
+function "tags" {
+  params = [svc]
+  result = ["${BASE}-${svc}:main", "${BASE}-${svc}:${SHA_TAG}"]
+}
+function "cache_from" {
+  params = [svc]
+  result = CACHE_BASE != "" ? ["type=registry,ref=${CACHE_BASE}-${svc}:buildcache"] : []
+}
+function "cache_to" {
+  params = [svc]
+  result = CACHE_BASE != "" && CACHE_WRITE == "true" ? ["type=registry,ref=${CACHE_BASE}-${svc}:buildcache,mode=max"] : []
+}
+
+target "_common" {
+  context = "."
+  args    = { BIN_SOURCE = "prebuilt" }
+}
+
+target "backend" {
+  inherits   = ["_common"]
+  dockerfile = "Dockerfile"
+  args       = { EEX_RELEASE = EEX_RELEASE }
+  tags       = concat(["theemeraldexchange-backend:ci"], tags("backend"))
+  cache-from = cache_from("backend")
+  cache-to   = cache_to("backend")
+}
+
+target "media-core" {
+  inherits   = ["_common"]
+  dockerfile = "crates/media-core/Dockerfile"
+  tags       = tags("media-core")
+  cache-from = cache_from("media-core")
+  cache-to   = cache_to("media-core")
+}
+
+target "iptv" {
+  inherits   = ["_common"]
+  dockerfile = "crates/iptv/Dockerfile"
+  tags       = tags("iptv")
+  cache-from = cache_from("iptv")
+  cache-to   = cache_to("iptv")
+}
+
+target "transcoder" {
+  inherits   = ["_common"]
+  dockerfile = "crates/transcoder/Dockerfile"
+  tags       = tags("transcoder")
+  cache-from = cache_from("transcoder")
+  cache-to   = cache_to("transcoder")
+}
+
+target "recommender" {
+  inherits   = ["_common"]
+  dockerfile = "crates/recommender/Dockerfile"
+  tags       = concat(["theemeraldexchange-recommender:ci"], tags("recommender"))
+  cache-from = cache_from("recommender")
+  cache-to   = cache_to("recommender")
+}
+
+group "default" {
+  targets = ["backend", "media-core", "iptv", "transcoder", "recommender"]
+}

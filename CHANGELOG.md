@@ -67,6 +67,19 @@ per-feature release; the current package version is 0.9.0.
 
 ### Changed
 
+- CI compiles the five service binaries side by side from a cache that rolls
+  forward with main (`scripts/ci-build-binaries.sh`,
+  `scripts/ci-cargo-mtimes.sh`), and the images copy them in
+  (`BIN_SOURCE=prebuilt`, `docker-bake.hcl`) instead of each compiling cold.
+  The binaries are byte-identical to the per-image builds. The iptv builder
+  image moves from rust 1.98 to 1.99 to match the other four. The `rust` job
+  uses the same rolling cache and no longer builds the workspace a second
+  time before testing it.
+- The deploy gate counts only checks started by the push of the commit (or a
+  manual `ci.yml` run): scheduled checks that attach to main's head hours
+  later no longer turn a green commit red.
+- `scripts/flake-hunt.sh` reruns the whole Rust test suite under CPU load and
+  tallies every test that ever fails.
 - Search matches by words, so punctuation never decides a hit: live channel
   and VOD/series names, the guide filter and programme search (iptv), the
   Discover search (gateway) and the web library filters find "Scooby-Doo!"
