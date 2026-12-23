@@ -88,7 +88,7 @@ impl Background {
 }
 
 /// Bytes the process has asked for, from any file system.
-fn bytes_read(pid: libc::pid_t) -> Option<u64> {
+pub(crate) fn bytes_read(pid: libc::pid_t) -> Option<u64> {
     std::fs::read_to_string(format!("/proc/{pid}/io"))
         .ok()?
         .lines()

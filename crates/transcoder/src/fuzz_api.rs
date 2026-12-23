@@ -14,6 +14,24 @@ fn text(data: &[u8]) -> std::borrow::Cow<'_, str> {
     String::from_utf8_lossy(data)
 }
 
+/// Every encoder family with every codec a re-encode may be set to.
+fn reencodes() -> Vec<(Vec<plan::VideoCodec>, HwEncoder)> {
+    let mut out = Vec::new();
+    for encoder in [
+        HwEncoder::Cpu,
+        HwEncoder::VideoToolbox,
+        HwEncoder::Nvenc,
+        HwEncoder::Vaapi,
+        HwEncoder::Qsv,
+    ] {
+        out.push((Vec::new(), encoder));
+        for codec in [plan::VideoCodec::Hevc, plan::VideoCodec::Av1] {
+            out.push((vec![codec], encoder));
+        }
+    }
+    out
+}
+
 /// Every argv the transcoder builds, with `v` as each value from outside: the
 /// source path, the media kind, the codec name.
 pub fn launch_sites(v: &str) -> Vec<Site> {
@@ -48,18 +66,20 @@ pub fn launch_sites(v: &str) -> Vec<Site> {
                         max_height: Some(1080),
                         native_hls: native,
                         hls_fmp4_hevc: native,
+                        hls_fmp4_av1: native,
                         alt_audio: !native,
                         ..Default::default()
                     };
                     let row = row(codec, hdr);
-                    let plan = plan::plan_transcode_forced(&row, &caps);
-                    for encoder in [
-                        HwEncoder::Cpu,
-                        HwEncoder::VideoToolbox,
-                        HwEncoder::Nvenc,
-                        HwEncoder::Vaapi,
-                        HwEncoder::Qsv,
-                    ] {
+                    for (codecs, encoder) in reencodes() {
+                        // Another codec needs a client that takes it, and is
+                        // the same whatever the source's codec.
+                        let takes_it = native && codec == "h264";
+                        if !(codecs.is_empty() || takes_it) {
+                            continue;
+                        }
+                        let policy = plan::ReencodePolicy { codecs };
+                        let plan = plan::plan_transcode_forced_with(&row, &caps, &policy);
                         for (hw_decode, media_kind, resumed) in [
                             (false, v, false),
                             (true, "live", false),
@@ -216,6 +236,15 @@ pub fn launch_sites(v: &str) -> Vec<Site> {
             "transcoder speech window",
             generate::decode_args(&input, 1, 0, 30_000),
         ));
+    }
+    // The boot probe of each re-encode codec: a session's encoder options.
+    for (codecs, encoder) in reencodes() {
+        for codec in codecs {
+            out.push(ffmpeg(
+                "transcoder session",
+                encoders::reencode_smoke_args(encoder, codec),
+            ));
+        }
     }
     out.push(ffmpeg(
         "transcoder thumbnail jpeg",
