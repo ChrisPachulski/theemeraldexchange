@@ -133,7 +133,63 @@ On development material, never the sealed test films. Counts are small.
   invents them over unclear sound (5 times in those 64 utterances). Requiring
   the surrounding words to agree with an unprimed transcript removed all five.
 
-@RESULTS@
+### What was measured: scenes
+
+Thirty Prelinger Archives films (public domain, 1940s to 1960s, 6 hours),
+labelled shot by shot from still frames by the AI agent that built the
+detector; no person checked the labels. Weights and thresholds come from 22
+films, by cross-validation in which films that share footage stay together.
+Eight films were held out by film.
+
+| | strong moments caught | moderate or stronger | wrong cuts per film |
+|---|---|---|---|
+| Violence, cross-validated, 22 films, any level | 16 of 16 | 104 of 107 | 2.2 |
+| the same, level 3 only | 15 of 16 | | 0.14 |
+| Violence, held out, 8 films, any level | none in these films | 21 of 28 | 0.75 |
+| the same, level 3 only | none | | 0.13 |
+| Sex, cross-validated, 22 films, any level | 1 of 1 | 2 of 2 | 0.2 |
+| Sex, held out, 8 films, any level | none | none | 1.4 |
+
+Read this with care:
+
+- **All 16 strong moments are corpses and wounds in war footage**, from films
+  of the 1940s. Fist fights, stabbings, modern special effects, animation:
+  hardly any in the development films, so their recall is unknown.
+- **Sex and nudity rest on two burlesque films.** No recall is claimed. The
+  confidence of a `sex` mark is capped at 0.6 for that reason. The wrong ones
+  were kissing, close dancing, swimwear and anatomy drawings.
+- The held-out films were looked at twice: first at a stricter threshold
+  (21 of 28, 0.5 wrong for violence; 0.5 for sex), then at the shipped one,
+  which was moved on cross-validation alone to spend more of the allowance of
+  wrong suggestions.
+- The held-out misses are mostly car crashes shown as darkness, blur and
+  noise. A film about target shooting is marked for nearly half its length.
+- In war films most of the running time is marked, because most of it is war.
+- Without the sound features the same moments were found with more unlabelled
+  film marked (22 % against 17 %). A regression on the raw CLIP embeddings was
+  no better than the few named values (better on one film group of five).
+
+### What was measured: flashing
+
+Version 1 marked up to 71 % of an ordinary old film as flashing. The cause was
+moving texture: smoke, crowds, water and grain, whose cells each cross the
+10 % step several times a second at unrelated moments; not shot cuts. Version 2
+asks that the flashing area switches in step, or in exact opposition for
+reversing patterns. On seven films (77 minutes) level 3 marks went from 88 to
+4 and level 2 marks from 110 to 8. Of the 4, two are uneven exposure in an old
+print, which may really exceed the limit, and two are false (a turning wheel, a
+row of shells). 120 failing flashes injected into real footage were all still
+found at level 3; one, barely over the area limit, was marked 0.6 s late.
+
+### What was measured: shot boundaries
+
+47 joins made between real shots: version 2 found 24 of 24 cuts and 23 of 23
+dissolves (0.5 and 1 s) with nothing extra; version 1 found 23 cuts and no
+dissolve.
+
+### Speed
+
+@SPEED@
 
 ## What each part of version 1 does
 
