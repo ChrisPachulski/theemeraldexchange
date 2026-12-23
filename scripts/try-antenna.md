@@ -36,6 +36,9 @@ Other options: `--port 9000`, and `--native` to run without Docker (Rust, Node
 22 or newer, python3, and ffmpeg 6 or newer with the drawtext filter). Native
 data is in `~/.cache/emerald-try-antenna`.
 
+The Docker way has not been run from start to finish yet. If its build or start
+fails, `--native` is the other way in.
+
 ## What it cannot show
 
 - **Real reception.** Nothing is received: no weak signal, no weather, no
