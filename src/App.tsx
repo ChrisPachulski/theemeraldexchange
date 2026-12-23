@@ -16,6 +16,7 @@ import { useLimits } from './lib/hooks/useLimits'
 import { useRatingGate, useSectionAccess } from './lib/hooks/usePolicy'
 import { apiBaseConfigured } from './lib/api/base'
 import { isTvMode } from './tv/mode'
+import { packagedSignedOut } from './tv/packaged'
 // View Transitions cross-fade + persistent-shell view-transition-names.
 // Imported here (always-mounted root) so the ::view-transition rules and
 // the nav/dock view-transition-names are available no matter which tab is
@@ -180,6 +181,15 @@ function AuthGate({ initialInviteCode }: { initialInviteCode: string }) {
   // A packaged TV app that has not been told where its server is cannot
   // read a session at all: ask for the address first.
   if (isTvMode() && !apiBaseConfigured()) {
+    return (
+      <Suspense fallback={null}>
+        <TvPairing />
+      </Suspense>
+    )
+  }
+  // An unpaired packaged TV goes straight to pairing: nothing else the
+  // server says is readable from its origin until it holds a token.
+  if (packagedSignedOut()) {
     return (
       <Suspense fallback={null}>
         <TvPairing />

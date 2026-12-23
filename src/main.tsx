@@ -10,6 +10,7 @@ import { consumeLinkFragment } from './lib/linkFragment'
 import { setReduceMotion, storedReduceMotion } from './lib/reduceMotion'
 import { installBearerFetch } from './tv/deviceAuth'
 import { initTvMode } from './tv/mode'
+import { packagedSignedOut } from './tv/packaged'
 import App from './App'
 import './index.css'
 import './tv/tv.css'
@@ -30,7 +31,9 @@ if (initTvMode()) {
 
 // Injected/build-time telemetry still initialises synchronously inside this
 // call; a server-config fetch continues in the background without delaying UI.
-void initTelemetryFromServer()
+// (An unpaired packaged TV cannot read the server config yet; it reloads
+// once paired, and this runs then.)
+if (!packagedSignedOut()) void initTelemetryFromServer()
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>

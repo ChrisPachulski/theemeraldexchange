@@ -43,6 +43,11 @@
       "source": "deviceLink.claimDeviceLink"
     },
     {
+      "method": "URL",
+      "path": "/api/auth/device/link/poll",
+      "source": "src/tv/packaged.ts"
+    },
+    {
       "method": "POST",
       "path": "/api/auth/logout",
       "source": "src/lib/auth/AuthProvider.tsx"

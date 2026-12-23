@@ -43,6 +43,12 @@ function isApiUrl(url: string): boolean {
 }
 
 let wrapped = false
+let unwrapped: typeof window.fetch | null = null
+
+/** fetch without the device token attached (the refused-or-unreachable probe). */
+export function plainFetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
+  return (unwrapped ?? window.fetch.bind(window))(input, init)
+}
 
 const TV_BUILD = import.meta.env.VITE_TV_BUILD === '1'
 
@@ -58,6 +64,7 @@ export function installBearerFetch() {
   if (wrapped) return
   wrapped = true
   const original = window.fetch.bind(window)
+  unwrapped = original
   window.fetch = (input: RequestInfo | URL, init?: RequestInit) => {
     const token = deviceToken()
     const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
