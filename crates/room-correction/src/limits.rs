@@ -10,14 +10,14 @@ use crate::{
     solve::FilterMatrix,
 };
 
-pub(crate) const TAPS: usize = 16_384;
+pub(crate) const TAPS: usize = design::TAPS * RATIO + 2 * MARGIN;
 const RATIO: usize = SAMPLE_RATE as usize / design::RATE;
 /// The most the overall level is lowered to make room for boosts. Rarer peaks are left to the
 /// limiter that must follow the filters.
 const MOST_QUIETER_DB: f64 = 4.0;
 /// Room for the crossover to ring on both sides.
 const MARGIN: usize = 2_400;
-const LATENCY: usize = design::CENTRE * RATIO + MARGIN;
+pub(crate) const LATENCY: usize = design::CENTRE * RATIO + MARGIN;
 const TAPER: usize = 480;
 const FFT: usize = 1 << 16;
 const BIN_HZ: f64 = SAMPLE_RATE as f64 / FFT as f64;

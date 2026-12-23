@@ -20,7 +20,8 @@ const BLOCK_SLACK: usize = 3;
 const FOUND_DB: f64 = 13.0;
 
 const RESPONSE_SAMPLES: usize = RATE * 9 / 10;
-const LEAD_SAMPLES: usize = RATE / 50;
+/// Silence kept before the first arrival of any speaker.
+pub(crate) const LEAD_SAMPLES: usize = RATE / 50;
 const SEGMENT_BEFORE: usize = RATE / 4;
 const SEGMENT_AFTER: usize = RATE * 7 / 10;
 const SEGMENT_FFT: usize = 1 << 18;

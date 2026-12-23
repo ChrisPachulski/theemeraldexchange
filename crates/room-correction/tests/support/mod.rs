@@ -156,6 +156,14 @@ impl Room {
         }
     }
 
+    /// Gives every speaker the same second-order roll-off, 10 dB down at `hz` in the open.
+    pub fn with_roll_off(mut self, hz: f64) -> Self {
+        for speaker in &mut self.speakers {
+            speaker.low_hz = hz / 0.552;
+        }
+        self
+    }
+
     /// Positions around one seat, `spread` metres apart from it.
     pub fn spots(&self, seat: usize, count: usize, spread: f64, seed: u64) -> Vec<Point> {
         let mut rng = Rng::new(seed ^ (self.seed << 20) ^ ((seat as u64) << 40) | 1);

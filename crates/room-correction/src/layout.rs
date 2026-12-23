@@ -33,6 +33,15 @@ impl Layout {
         self.channel_names().iter().position(|name| *name == "LFE")
     }
 
+    /// Left and right channels that belong together.
+    pub(crate) fn pairs(self) -> &'static [(usize, usize)] {
+        match self {
+            Layout::Stereo => &[(0, 1)],
+            Layout::Surround51 => &[(0, 1), (4, 5)],
+            Layout::Surround71 => &[(0, 1), (4, 5), (6, 7)],
+        }
+    }
+
     pub fn as_str(self) -> &'static str {
         match self {
             Layout::Stereo => "2.0",
