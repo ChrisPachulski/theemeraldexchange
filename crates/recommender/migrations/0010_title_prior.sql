@@ -1,4 +1,4 @@
--- 0011_title_prior.sql
+-- 0010_title_prior.sql
 -- The public-ratings prior (crates/recommender/src/prior.rs): item-level
 -- aggregates learned from a MovieLens-format dataset the owner supplied and
 -- built locally with `eex-recommender build-prior`, imported with

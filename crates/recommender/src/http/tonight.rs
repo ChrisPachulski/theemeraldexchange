@@ -1,6 +1,6 @@
 //! POST /tonight: rank the owned, unwatched titles the gateway sends for the
 //! members in the room (`recipes::tonight`). POST /tonight/watched: the
-//! gateway's backfill of watch history as `watched` feedback.
+//! gateway's backfill of watch history, kept for this row alone.
 
 use std::time::Instant;
 
@@ -96,10 +96,10 @@ struct WatchedBatch {
     items: Vec<WatchedItem>,
 }
 
-/// Record titles a member finished some time ago. Unlike a live
-/// `/events/feedback` watched event this never clears a dislike or a veto
-/// (the member may have judged the title after watching it): such a title is
-/// skipped, and a title already marked watched keeps its first timestamp.
+/// Record titles a member finished some time ago, in `watch_history`, which
+/// `/score` never reads: old plays must not change the suggestion strip. A
+/// title the member disliked, vetoed or already marked watched is skipped, and
+/// one already recorded keeps its first timestamp.
 async fn watched(
     State(st): State<AppState>,
     headers: HeaderMap,
@@ -139,13 +139,13 @@ async fn watched(
         let mut inserted = 0u64;
         for (kind, tmdb_id, ts) in rows {
             inserted += sqlx::query(
-                "INSERT INTO user_feedback(sub, kind, tmdb_id, signal, ts)
-                 SELECT ?1, ?2, ?3, 'watched', ?4
+                "INSERT INTO watch_history(sub, kind, tmdb_id, ts)
+                 SELECT ?1, ?2, ?3, ?4
                  WHERE NOT EXISTS (
                    SELECT 1 FROM user_feedback
                    WHERE sub = ?1 AND kind = ?2 AND tmdb_id = ?3
-                     AND signal IN ('dislike', 'reject'))
-                 ON CONFLICT(sub, kind, tmdb_id, signal) DO NOTHING",
+                     AND signal IN ('dislike', 'reject', 'watched'))
+                 ON CONFLICT(sub, kind, tmdb_id) DO NOTHING",
             )
             .bind(&sub)
             .bind(kind)

@@ -19,8 +19,9 @@
 //!   The file holds subs (it joins the watch history) and stays on this box.
 //! - A background reconcile sends what members finished (Emerald plays and
 //!   the Plex plays `scripts/import-plex-watch.sh` copies into media.db) to
-//!   the recommender as `watched` feedback, 500 rows a pass, so history
-//!   arrives without anyone running anything. Nothing here leaves the box.
+//!   the recommender, 500 rows a pass, so history arrives without anyone
+//!   running anything. It keeps them for this row alone: the suggestion strip
+//!   does not read them. Nothing here leaves the box.
 
 use std::collections::{HashMap, HashSet};
 use std::path::Path;

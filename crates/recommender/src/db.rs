@@ -34,6 +34,7 @@ pub const MIGRATIONS: &[(i64, &str, &str)] = &[
     migration!(9, "0009_impression_id"),
     migration!(10, "0010_title_prior"),
     migration!(11, "0011_tuner"),
+    migration!(12, "0012_watch_history"),
 ];
 
 /// MiniLM-L6 output width.

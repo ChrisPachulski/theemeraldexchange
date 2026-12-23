@@ -8,7 +8,7 @@
 //! 1. Finished by everyone present, or vetoed (dislike/reject) by anyone
 //!    present: left out. Finished by some: a second tier, used only to fill.
 //! 2. Each member's taste is the ranker's 18 features over that member's own
-//!    positives (like/clicked/added/watched) and negatives (dislike/reject),
+//!    positives (like/clicked/added/watched, old plays included) and negatives (dislike/reject),
 //!    scored by a per-member model, standardized over the candidates and
 //!    squashed to -1..1. A member without signals is neutral (0). A low
 //!    score is forgiven for a title that member is currently watching.
@@ -354,7 +354,16 @@ impl TasteCache {
     }
 }
 
-const TASTE_SIGNALS_SQL: &str = "('like','dislike','reject','clicked','added','watched')";
+/// Every row a member's taste is made of: their feedback, and the titles the
+/// gateway says they finished before (`watch_history`, which only this row
+/// reads). ?1 is the subs as a JSON array.
+const TASTE_ROWS_SQL: &str = "(
+    SELECT sub, kind, tmdb_id, signal, ts FROM user_feedback
+     WHERE sub IN (SELECT value FROM json_each(?1))
+       AND signal IN ('like','dislike','reject','clicked','added','watched')
+    UNION ALL
+    SELECT sub, kind, tmdb_id, 'watched', ts FROM watch_history
+     WHERE sub IN (SELECT value FROM json_each(?1)))";
 
 fn subs_json(subs: &[String]) -> String {
     serde_json::to_string(subs).expect("strings serialize")
@@ -367,9 +376,7 @@ async fn generations(
     let rows: Vec<(String, String, i64, Option<String>, f64)> =
         sqlx::query_as(sqlx::AssertSqlSafe(format!(
             "SELECT sub, kind, COUNT(*), MAX(ts), TOTAL(tmdb_id * length(signal))
-             FROM user_feedback
-             WHERE sub IN (SELECT value FROM json_each(?)) AND signal IN {TASTE_SIGNALS_SQL}
-             GROUP BY sub, kind"
+             FROM {TASTE_ROWS_SQL} GROUP BY sub, kind"
         )))
         .bind(subs_json(subs))
         .fetch_all(pool)
@@ -385,8 +392,7 @@ pub(crate) type SignalSets = HashMap<(String, String), (HashSet<i64>, HashSet<i6
 
 async fn signals(pool: &SqlitePool, subs: &[String]) -> Result<SignalSets> {
     let rows: Vec<(String, String, i64, String)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
-        "SELECT sub, kind, tmdb_id, signal FROM user_feedback
-         WHERE sub IN (SELECT value FROM json_each(?)) AND signal IN {TASTE_SIGNALS_SQL}"
+        "SELECT sub, kind, tmdb_id, signal FROM {TASTE_ROWS_SQL}"
     )))
     .bind(subs_json(subs))
     .fetch_all(pool)

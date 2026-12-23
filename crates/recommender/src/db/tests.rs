@@ -17,12 +17,13 @@ const PROD_LEDGER: [&str; 8] = [
 type SchemaRow = (String, String, String, Option<String>);
 
 /// The Python-era schema (migrations 1 to 8), which the goldens pin. Tables
-/// added since (0010's title_prior*, 0011's) have their own tests beside their code.
+/// added since (0010's title_prior*, 0011's, 0012's) have their own tests beside their code.
 async fn schema(pool: &SqlitePool) -> Vec<SchemaRow> {
     sqlx::query_as(
         "SELECT type, name, tbl_name, sql FROM sqlite_master
          WHERE tbl_name NOT LIKE 'title_prior%'
-           AND tbl_name NOT IN ('household_lists', 'tuner_report') ORDER BY type, name",
+           AND tbl_name NOT IN ('household_lists', 'tuner_report', 'watch_history')
+         ORDER BY type, name",
     )
     .fetch_all(pool)
     .await
@@ -367,6 +368,53 @@ async fn migration_0008_allows_watched_and_preserves_rows() {
     assert_eq!(likes, 1);
     insert(7, "watched").await.unwrap();
     assert!(insert(8, "nope").await.is_err());
+}
+
+/// Production's step: a database at 0008 with rows in it takes the rest.
+#[tokio::test]
+async fn a_populated_database_at_0008_takes_the_later_migrations() {
+    register_sqlite_vec();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("exchange.db");
+    let pool = SqlitePool::connect_with(
+        SqliteConnectOptions::new()
+            .filename(&path)
+            .create_if_missing(true),
+    )
+    .await
+    .unwrap();
+    migrate(&pool, &MIGRATIONS[..PROD_LEDGER.len()], false)
+        .await
+        .unwrap();
+    sqlx::raw_sql(
+        "INSERT INTO rec_log(id, sub, kind, tmdb_id, rank, score, provenance, model_version, ts)
+           VALUES (7, 'plex:1', 'movie', 1, 0, 0.5, 'personalized', 'v1', '2026-01-01');
+         INSERT INTO rec_outcomes(rec_id, outcome, ts) VALUES (7, 'added', '2026-01-01');
+         INSERT INTO user_feedback VALUES ('plex:1', 'movie', 1, 'watched', '2026-01-01');
+         INSERT INTO model_config(version, recipe, params_json, active, created_at)
+           VALUES ('v1', 'ranker', '{}', 1, '2026-01-01');",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    pool.close().await;
+
+    let pool = open(&path).await.unwrap();
+    let applied: Vec<i64> =
+        sqlx::query_scalar("SELECT version FROM schema_migrations ORDER BY version")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+    assert_eq!(applied, (1..=12).collect::<Vec<i64>>());
+    let kept: (i64, i64, i64, String, i64) = sqlx::query_as(
+        "SELECT l.id, o.via_impression, (SELECT COUNT(*) FROM user_feedback), m.recipe, m.challenger
+           FROM rec_log l JOIN rec_outcomes o ON o.rec_id = l.id
+           JOIN model_config m ON m.active = 1",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(kept, (7, 0, 1, "ranker".into(), 0));
 }
 
 #[tokio::test]

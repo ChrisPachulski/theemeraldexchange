@@ -162,8 +162,19 @@ async fn signals(d: &Db, sub: &str) -> Vec<(String, i64, String, String)> {
     .unwrap()
 }
 
+/// (kind, tmdb id, ts) of the member's recorded old plays.
+async fn history(d: &Db, sub: &str) -> Vec<(String, i64, String)> {
+    sqlx::query_as(
+        "SELECT kind, tmdb_id, ts FROM watch_history WHERE sub = ? ORDER BY kind, tmdb_id",
+    )
+    .bind(sub)
+    .fetch_all(&d.pool)
+    .await
+    .unwrap()
+}
+
 #[tokio::test]
-async fn the_backfill_adds_watched_without_touching_judgments() {
+async fn the_backfill_records_plays_without_touching_judgments() {
     let d = db(40, 10).await;
     let a = app(&d, "enforce");
     feedback(&d.pool, ALEX, "movie", 5, "dislike").await;
@@ -184,29 +195,18 @@ async fn the_backfill_adds_watched_without_touching_judgments() {
     )
     .await;
     assert_eq!(status, 403);
-    assert_eq!(signals(&d, ALEX).await.len(), 2);
+    assert!(history(&d, ALEX).await.is_empty());
+    let judged = signals(&d, ALEX).await;
 
     let alex = bearer(ALEX);
     let (status, body) = post(&a, "/tonight/watched", Some(EVENT), Some(&alex), &batch).await;
     assert_eq!((status, &body["inserted"]), (200, &json!(2)), "{body}");
-    let got = signals(&d, ALEX).await;
-    let brief: Vec<(&str, i64, &str)> = got
-        .iter()
-        .map(|(k, id, s, _)| (k.as_str(), *id, s.as_str()))
-        .collect();
-    assert_eq!(
-        brief,
-        vec![
-            ("movie", 4, "watched"),
-            // Disliked after watching: the dislike stands, no watched row.
-            ("movie", 5, "dislike"),
-            ("movie", 6, "watched"),
-            ("tv", 2, "watched"),
-        ]
-    );
-    assert_eq!(got[0].3, "2025-03-01T21:30:00.000000+00:00");
-    // Already watched: the first timestamp is kept.
-    assert_eq!(got[2].3, "2026-06-01T00:00:00.000000+00:00");
+    assert_eq!(signals(&d, ALEX).await, judged, "no judgment changed");
+    let got = history(&d, ALEX).await;
+    // Not 5, disliked after watching, nor 6, marked watched already.
+    let brief: Vec<(&str, i64)> = got.iter().map(|(k, id, _)| (k.as_str(), *id)).collect();
+    assert_eq!(brief, vec![("movie", 4), ("tv", 2)]);
+    assert_eq!(got[0].2, "2025-03-01T21:30:00.000000+00:00");
 
     // Idempotent.
     let (status, body) = post(&a, "/tonight/watched", Some(EVENT), Some(&alex), &batch).await;
@@ -247,6 +247,51 @@ async fn backfilled_history_changes_the_next_row() {
     assert_eq!(after["diag"]["taste_cache"], "cold");
     assert_ne!(before["items"], after["items"]);
     assert_eq!(after["items"][0]["tmdb_id"].as_i64().unwrap() % 8, 0);
+}
+
+/// Old plays reach the Tonight row and nothing else: the strip a household has
+/// today is the same strip after its Plex history arrives.
+#[tokio::test]
+async fn backfilled_history_leaves_the_suggestion_strip_alone() {
+    let d = db(200, 0).await;
+    sqlx::query(
+        "INSERT INTO model_config(version, recipe, params_json, active, created_at)
+         VALUES ('v', 'ranker', '{}', 1, '2026-01-01')",
+    )
+    .execute(&d.pool)
+    .await
+    .unwrap();
+    let a = app(&d, "off");
+    // A library of one cluster; the old plays are of another.
+    let library: Vec<Value> = (8..=96)
+        .step_by(8)
+        .map(|id| json!({ "tmdb_id": id, "title": format!("movie {id}") }))
+        .collect();
+    let req = json!({ "sub": ALEX, "kind": "movie", "n": 20, "library": library,
+                      "feedback": [], "household_rejections": [] });
+    let (status, before) = post(&a, "/score", Some(EVENT), None, &req).await;
+    assert_eq!(
+        (status, &before["recipe"]),
+        (200, &json!("ranker")),
+        "{before}"
+    );
+    assert!(!before["items"].as_array().unwrap().is_empty(), "{before}");
+    let plays: Vec<Value> = (3..=195)
+        .step_by(8)
+        .map(|id| json!({ "kind": "movie", "tmdb_id": id }))
+        .collect();
+    let body = json!({ "sub": ALEX, "items": plays });
+    let (status, got) = post(&a, "/tonight/watched", Some(EVENT), None, &body).await;
+    assert_eq!((status, &got["inserted"]), (200, &json!(25)));
+    let (_, after) = post(&a, "/score", Some(EVENT), None, &req).await;
+    let strip = |r: &Value| -> Vec<(Value, Value)> {
+        let items = r["items"].as_array().unwrap().iter();
+        items
+            .map(|i| (i["tmdb_id"].clone(), i["score"].clone()))
+            .collect()
+    };
+    assert_eq!(strip(&before), strip(&after));
+    assert_eq!(before["diag"]["user"], after["diag"]["user"]);
 }
 
 /// The body the gateway really sends (its own test asserts it builds exactly

@@ -10,6 +10,12 @@ per-feature release; the current package version is 0.9.0.
 
 ### Added
 
+- Home's Tonight row: titles already in the library that the people watching
+  have not finished, best pick first, each with its reason; a click plays it.
+  Only admins can add other members to "Who's watching?" unless
+  `TONIGHT_SHARED_PICKER=1`. Members' finished titles, imported Plex plays
+  included, are kept for this row alone (migration 0012, `watch_history`) and
+  do not change the suggestion strip.
 - `POST /api/media/playback/{kind}/{id}` takes `original_file: true` from a
   client that opens the original file itself. It is granted the file as it is,
   whatever the container, sound or Dolby Vision, within its `max_bitrate`.
