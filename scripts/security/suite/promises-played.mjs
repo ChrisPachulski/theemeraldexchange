@@ -466,6 +466,21 @@ export async function play(t) {
     const framed = await ask('GET', '/api/health')
     if (!/frame-ancestors/.test(framed.headers['content-security-policy'] ?? '') && !framed.headers['x-frame-options']) fail('GET /api/health', 'other sites may put the pages in a frame', 'anonymous')
   })
+  await story('another site cannot sign a visitor in', async (fail) => {
+    // The gate answers before the sign-in does, so only a refusal by the gate
+    // counts: the same request with and without something that lifts it.
+    const doors = ['/api/auth/plex/check', '/api/auth/apple', '/api/auth/google', '/api/auth/workos/native', '/api/auth/logout']
+    const send = (p, query = '', headers = {}) => ask('POST', p + query, { origin: 'https://evil.example', body: {}, headers })
+    const gated = []
+    for (const p of doors) if ((await send(p)).status === 403) gated.push(p)
+    need(gated.length, 'no sign-in route here refuses another site')
+    for (const p of gated) {
+      for (const [query, headers, what] of [['?t=x', {}, 'a made-up stream token in the address'], ['', { authorization: 'Bearer' }, 'an empty Authorization header']]) {
+        const r = await send(p, query, headers)
+        if (r.status && r.status !== 403) fail(`POST ${p}`, `a request from another site gets past the origin check with ${what}`, 'anonymous')
+      }
+    }
+  })
   await story("a caller's own headers say nothing about who they are", async (fail) => {
     const m = await join()
     const forged = { 'x-eex-role': 'admin', 'x-user-role': 'admin', 'x-eex-sub': owner.sub, 'x-forwarded-user': owner.sub, 'x-internal-principal': 'admin', 'x-original-url': '/api/health', 'x-rewrite-url': '/api/health', 'x-http-method-override': 'GET', 'x-forwarded-prefix': '/api/health' }
