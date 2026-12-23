@@ -52,7 +52,7 @@ pub(crate) fn media_tag(subs: &SidecarSubtitle) -> String {
 /// the full title. AVPlayer fetches the file once and windows cues itself.
 /// `None` mirrors `vod_manifest::synthesize` on an unusable duration.
 pub(crate) fn subs_playlist(total_duration_secs: f64) -> Option<String> {
-    if !total_duration_secs.is_finite() || total_duration_secs <= 0.0 {
+    if !crate::vod_manifest::usable_duration(total_duration_secs) {
         return None;
     }
     let target = total_duration_secs.ceil() as u64;
