@@ -5,14 +5,17 @@
 //! really emits, so it must not keep its own copy of the encode settings. This
 //! reads one JSON object on stdin, shaped like the grant body plus the facts
 //! the service resolves at boot (encoder family, the full-hardware probe), and
-//! runs the same planning and argv code as a grant: [`plan_transcode`] /
-//! [`plan_transcode_forced`], the session manager's full-hardware gate, then
+//! runs the same planning and argv code as a grant: [`plan_transcode_with`] /
+//! [`plan_transcode_forced_with`], the session manager's full-hardware gate, then
 //! [`ffmpeg_args_for`].
 //!
 //! Two things a grant does are NOT repeated here, because both run ffprobe on
 //! the source and this command never touches the file: the Dolby Vision
 //! back-fill (pass `hdr_format` already labelled) and the late-audio start
 //! probe (audio does not change the video encode the bench measures).
+//!
+//! `reencode_codecs` stands in for `TRANSCODER_REENCODE_CODECS`, with the boot
+//! probe taken as passed: it is how the bench asks for the HEVC argv.
 //!
 //! Fields this build does not know (say `"out_codec": "hevc"` sent to a binary
 //! from before that existed) are not an error; they come back in
@@ -29,7 +32,7 @@ use serde_json::{Value, json};
 
 use crate::args::{ArgSpec, HwEncoder, ffmpeg_args_for};
 use crate::concurrency::{Caps, Limiter};
-use crate::plan::{TranscodePlan, plan_transcode, plan_transcode_forced};
+use crate::plan::{ReencodePolicy, TranscodePlan, plan_transcode_forced_with, plan_transcode_with};
 use crate::routes::GrantFile;
 use crate::session::SessionManager;
 
@@ -61,6 +64,10 @@ pub struct PrintArgsRequest {
     /// Overrides the source average the grant derives from size and duration.
     #[serde(default)]
     pub source_avg_kbps: Option<u32>,
+    /// Codecs a re-encode may target, as in `TRANSCODER_REENCODE_CODECS`
+    /// (`"hevc"`). Absent: H.264. The caps must also allow it.
+    #[serde(default)]
+    pub reencode_codecs: String,
     /// Anything else, reported back as `ignored_fields`.
     #[serde(flatten)]
     pub extra: BTreeMap<String, Value>,
@@ -102,6 +109,7 @@ pub fn print_args(req: PrintArgsRequest) -> Value {
         session_dir,
         start_number,
         source_avg_kbps,
+        reencode_codecs,
         extra,
     } = req;
     let encoder = match encoder.as_deref() {
@@ -122,10 +130,13 @@ pub fn print_args(req: PrintArgsRequest) -> Value {
         .max_bitrate
         .filter(|bps| *bps > 0)
         .and_then(|bps| u32::try_from(bps / 1000).ok());
+    let policy = ReencodePolicy {
+        codecs: ReencodePolicy::parse_requested(&reencode_codecs),
+    };
     let plan = if force_transcode {
-        plan_transcode_forced(&row, &caps)
+        plan_transcode_forced_with(&row, &caps, &policy)
     } else {
-        plan_transcode(&row, &caps)
+        plan_transcode_with(&row, &caps, &policy)
     };
 
     // The manager is only asked which pipeline it would pick; it never spawns.
@@ -256,7 +267,7 @@ mod tests {
         let req: PrintArgsRequest = serde_json::from_value(hdr_request("cpu")).unwrap();
         let caps = req.caps.clone();
         let row = req.file.into_row();
-        let plan = plan_transcode(&row, &caps);
+        let plan = crate::plan::plan_transcode(&row, &caps);
         let expected = ffmpeg_args_for(&ArgSpec {
             plan: &plan,
             input: "/media/a.mkv",
@@ -342,5 +353,22 @@ mod tests {
     fn a_request_without_a_file_is_an_error() {
         assert!(print_args_json("{}").is_err());
         assert!(print_args_json("not json").is_err());
+    }
+
+    #[test]
+    fn hevc_is_printed_only_when_asked_for_and_the_client_takes_it() {
+        let mut req = hdr_request("vaapi");
+        req["caps"]["hls_fmp4_hevc"] = json!(true);
+        assert_eq!(value_after(&argv(&run(req.clone())), "-c:v"), "h264_vaapi");
+
+        req["reencode_codecs"] = json!("hevc");
+        let out = run(req.clone());
+        let args = argv(&out);
+        assert_eq!(value_after(&args, "-c:v"), "hevc_vaapi");
+        assert_eq!(value_after(&args, "-hls_segment_type"), "fmp4");
+        assert_eq!(out["ignored_fields"], json!([]));
+
+        req["caps"]["hls_fmp4_hevc"] = json!(false);
+        assert_eq!(value_after(&argv(&run(req)), "-c:v"), "h264_vaapi");
     }
 }

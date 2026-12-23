@@ -252,7 +252,10 @@ interrupted() {
 }
 
 run_opts=(--out-dir /bench/out --tmp-dir /bench/tmp --seed "$SEED"
-  --yield-on-process "Plex Transcoder"
+  --yield-on-process "Plex Transcoder" --scenes 4
+  # 6 threads on the NAS; the bench's own scoring is about 3 of this. Viewers
+  # are noticed directly (above), not through load.
+  --max-load 5
   --label "NAS, encoder $ENCODER, bench rev $BENCH_REV")
 
 say "image $IMAGE, encoder $ENCODER, window $((window / 60)) min, results -> $RESULTS"
@@ -282,7 +285,8 @@ elif [ ! -s "$WORK/db/media.db" ] && [ "$DRY_RUN" = 0 ]; then
   record titles 1
 else
   bench pick-titles --db /db/media.db --seed "$SEED" \
-    --titles-out /bench/titles.tsv --sealed-out /bench/sealed.tsv
+    --titles-out /bench/titles.tsv --sealed-out /bench/sealed.tsv \
+    --max-titles 6 --max-sealed 3
   record titles $?
 fi
 

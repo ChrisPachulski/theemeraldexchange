@@ -65,13 +65,13 @@ def dir_bytes(root):
 
 
 def plan_tone_maps(plan):
-    """True when the transcoder's plan converts HDR/Dolby Vision to SDR."""
+    """Whether the plan turns HDR into SDR, whatever codec it encodes to."""
     video = (plan or {}).get("video")
     if not isinstance(video, dict):
         return False
-    if "EncodeDolbyVision" in video:
-        return True
-    return bool((video.get("EncodeH264") or {}).get("tone_map"))
+    return "EncodeDolbyVision" in video or any(
+        isinstance(op, dict) and bool(op.get("tone_map")) for op in video.values()
+    )
 
 
 class Bench:
@@ -201,8 +201,16 @@ class Bench:
             ops = self.reference_patch.get(cfg["encoder"])
             if ops is None:
                 raise StepError(f"arms file has no reference patch for {cfg['encoder']}")
+            # One reference for every codec: the H.264 argv made near-lossless.
+            ref_base = base_argv
+            if arm["request"].get("reencode_codecs"):
+                plain = {k: v for k, v in arm["request"].items() if k != "reencode_codecs"}
+                ref_base = media.print_args(
+                    cfg["print_args_cmd"],
+                    self._request(dict(arm, request=plain), facts, start, enc_dir),
+                )["argv"]
             ref_argv = argvpatch.inject_duration(
-                argvpatch.apply_patch(base_argv, ops, variables), cfg["scene_secs"]
+                argvpatch.apply_patch(ref_base, ops, variables), cfg["scene_secs"]
             )
             key = ("tone-mapped", hashlib.sha256(json.dumps(ref_argv).encode()).hexdigest())
 
@@ -376,6 +384,14 @@ class Bench:
             f"encode {result['encode_speed']}x, {secs:.0f}s"
         )
 
+    def _wanted(self, arm):
+        """False for a fallback arm whose first choice works (or was not tried)."""
+        families = arm.get("only_if_failed")
+        if not families or self.cfg["dry_run"]:
+            return True
+        states = {r["status"] for r in self.journal.all() if r.get("family") in families}
+        return "failed" in states and "ok" not in states
+
     def run(self, titles):
         """Returns why it stopped: `done` or the Stop reason."""
         root = self.cfg["tmp_dir"]
@@ -389,7 +405,8 @@ class Bench:
             # Tier by tier across ALL titles (baselines first), so a window
             # that ends early still leaves every title with its tier-0 numbers.
             for tier in sorted({a.get("priority", 0) for a in self.arms}):
-                tier_arms = [a for a in self.arms if a.get("priority", 0) == tier]
+                tier_arms = [a for a in self.arms if a.get("priority", 0) == tier
+                             and self._wanted(a)]
                 for title_path, klass in titles:
                     self.run_title(title_path, klass, tier_arms)
             return "done"

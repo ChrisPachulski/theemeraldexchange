@@ -130,6 +130,9 @@ titles files themselves list paths, so keep them next to it.
   `"out_codec": "hevc"` sent to a binary from before that exists) makes the
   arm `skipped`, never silently run as something else. Environment variables
   the transcoder reads are inherited by print-args as usual.
+- `points` is a list of value sets, one arm each, where `matrix` would make
+  every combination. `only_if_failed` lists families this arm is a fallback
+  for.
 - `patch` operations: `set`, `remove`, `insert`, `scale`, `sub` (see
   `encbench/argvpatch.py`).
 - `priority` orders the run: all titles get their priority-0 arms (the
@@ -142,18 +145,22 @@ titles files themselves list paths, so keep them next to it.
 
 Shipped arms:
 
-| arms | encoder | what |
+| arms, in the order they run | encoder | what |
 |---|---|---|
 | `baseline-1080`, `baseline-720` | all | today's argv, untouched |
-| `h264-1080-*`, `h264-720-*` | all | same encoder, five other bitrates per size (six points with the baseline) |
-| `h264-gq*` | vaapi | QVBR `global_quality` 18/20/26/29 (23 is the baseline) |
-| `hevc-*` | cpu: libx265, vaapi: hevc_vaapi | HEVC in fMP4 segments, by argv patch |
+| `h264-1080-*`, `hevc-1080-*` | all | the question: HEVC against H.264, the argv the transcoder prints for each codec with only the rate moved. On `vaapi` the QVBR quality target moves with the rate, because a fixed target stops spending bits on easy scenes and flattens the curve |
+| `hevc-vbr-*`, then `hevc-full-*` | vaapi | fallbacks (`only_if_failed`): run only if the driver took none of the encodes before them |
+| `*-ends` | all | the far ends of both 1080p curves |
+| `h264-720-*`, `hevc-720-*` | all | the same at 720p |
+| `h264-gq*` | vaapi | QVBR `global_quality` 18/20/26/29 at today's bitrate (23 is the baseline) |
 | `av1-*` | cpu: libsvtav1 | AV1 in fMP4 segments, by argv patch |
 | `av1-vaapi-*` | vaapi | off: needs ffmpeg 6.1+ and an iGPU with AV1 encode |
 
-The `hevc_vaapi` arms have not been run on hardware. If the driver rejects a
-flag, each is journaled as `failed` with ffmpeg's message and the run goes on;
-fix the patch and run again.
+The HEVC arms ask `print-args` for the transcoder's own HEVC argv
+(`"reencode_codecs": "hevc"`, with a client that takes it). No `hevc_vaapi`
+arm has been run on hardware yet. One the driver rejects is journaled as
+`failed` with ffmpeg's message and the run goes on. HDR scenes are scored
+against one tone-mapped reference, made with the H.264 argv, for every codec.
 
 ## The scorer and the image
 
@@ -200,7 +207,7 @@ results file and the rest go on.
 | `titles` | picks titles from media-core's `media.db` (below), unless `--titles` | seconds |
 | `predictor` | `grade-preencode.sh` from the image: grades the pre-encode predictor on the watch history, totals only | at most 20 % |
 | `baseline` | today's settings on every tuning title | first 25 % |
-| `sweep` | the other arms, tier by tier across all titles: H.264 rates, then HEVC, then AV1 | to 70 % |
+| `sweep` | the other arms, tier by tier across all titles. The first tier is the question itself: four HEVC bitrates against three of H.264 at 1080p; then the ends of both curves, the quality settings, 720p and AV1 | to 70 % |
 | `sealed` | the sealed titles, baselines first; per-class numbers only | the rest |
 
 At the end there is one file, by default
@@ -231,7 +238,10 @@ HDR label, everything else by codec and size (`sdr hevc 2160p`). The database
 has no genre or content field, so film grain, animation, sport and dark are
 not inferred; pass your own `--titles` / `--sealed` files with the class
 column filled in to get those classes. Defaults: two tuning and one sealed
-title per class, at most ten and five.
+title per class, at most ten and five. `evening.sh` takes at most six and
+three, with four scenes each, so that the baselines and the whole first tier
+(about 220 encodes) and the sealed set (about 100) fit a three and a half
+hour evening at 30 s an encode, an estimate until the NAS has been timed.
 
 ### What it yields to, and what it cannot see
 

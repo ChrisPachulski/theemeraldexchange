@@ -82,6 +82,35 @@ class BenchTest(unittest.TestCase):
             self.bench().run([(title, "dark")])
         self.assertEqual(len(calls), 7, "a third run has nothing left to do")
 
+    def test_a_fallback_runs_only_when_its_first_choice_never_worked(self):
+        arms = argvpatch.expand_arms({"arms": [
+            {"id": "hevc-{k}", "family": "hevc", "points": [{"k": 1}, {"k": 2}], "priority": 1},
+            {"id": "plan-b", "family": "b", "priority": 2, "only_if_failed": ["hevc"]},
+            {"id": "plan-c", "family": "c", "priority": 3, "only_if_failed": ["hevc", "b"]},
+        ]}, "cpu")
+
+        def ran(broken):
+            seen = []
+
+            def run_arm(self_, arm, facts, path, start):
+                seen.append(arm["id"])
+                if arm["id"] in broken:
+                    raise runner.StepError("encode")
+                return dict(OK)
+
+            bench = self.bench()
+            bench.arms = arms
+            bench.journal = Journal(os.path.join(self.dir.name, f"{len(broken)}.jsonl"))
+            with mock.patch.object(runner.Bench, "run_arm", run_arm):
+                bench.run([(FACTS["file"]["path"], "dark")])
+            return set(seen)
+
+        self.assertEqual(ran([]), {"hevc-1", "hevc-2"})
+        self.assertEqual(ran(["hevc-1"]), {"hevc-1", "hevc-2"}, "one point works: no fallback")
+        self.assertEqual(ran(["hevc-1", "hevc-2"]), {"hevc-1", "hevc-2", "plan-b"})
+        self.assertEqual(ran(["hevc-1", "hevc-2", "plan-b"]),
+                         {"hevc-1", "hevc-2", "plan-b", "plan-c"})
+
     def test_results_carry_a_salted_key_never_the_title(self):
         title = FACTS["file"]["path"]
         with mock.patch.object(runner.Bench, "run_arm", lambda *a: dict(OK)):
@@ -225,6 +254,10 @@ class BenchTest(unittest.TestCase):
         self.assertEqual(bench.preempted, 4)
 
     def test_tone_map_detection_reads_the_plan(self):
+        self.assertTrue(runner.plan_tone_maps(
+            {"video": {"Encode": {"codec": "hevc", "tone_map": True}}}))
+        self.assertFalse(runner.plan_tone_maps(
+            {"video": {"Encode": {"codec": "hevc", "tone_map": False}}}))
         self.assertTrue(runner.plan_tone_maps(
             {"video": {"EncodeH264": {"tone_map": True, "scale_to_height": 1080}}}))
         self.assertFalse(runner.plan_tone_maps({"video": {"EncodeH264": {"tone_map": False}}}))

@@ -63,6 +63,9 @@ def expand_arms(doc, encoder):
 
     Each entry of `doc["arms"]` may carry a `matrix` of lists; it expands to
     one arm per combination with the matrix values available as `{name}`.
+    `points` is a list of such value sets instead, one arm each.
+    `only_if_failed` names families: the arm is a fallback, run only when they
+    were tried and none of their encodes worked.
     Arms with `"enabled": false`, or whose `encoders` list leaves out this
     family, are dropped. Exactly one arm per group may be `baseline`.
     """
@@ -75,8 +78,9 @@ def expand_arms(doc, encoder):
             continue
         matrix = spec.get("matrix", {})
         names = sorted(matrix)
-        for combo in itertools.product(*(matrix[n] for n in names)):
-            variables = dict(doc.get("vars", {}), **dict(zip(names, combo)))
+        combos = [dict(zip(names, c)) for c in itertools.product(*(matrix[n] for n in names))]
+        for combo in spec.get("points", combos):
+            variables = dict(doc.get("vars", {}), **combo)
             arm = {
                 "id": str(render(spec["id"], variables)),
                 "family": str(render(spec.get("family", "misc"), variables)),
@@ -90,6 +94,7 @@ def expand_arms(doc, encoder):
                 raise PatchError(f"duplicate arm id {arm['id']}")
             seen.add(arm["id"])
             arm["fp"] = _fingerprint(arm)
+            arm["only_if_failed"] = list(spec.get("only_if_failed", []))
             arms.append(arm)
     for group in {a["group"] for a in arms}:
         if sum(a["baseline"] for a in arms if a["group"] == group) > 1:
