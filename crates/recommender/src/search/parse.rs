@@ -105,6 +105,9 @@ pub struct Parsed {
     /// A long description rather than a request: nothing in it was read as
     /// a hard filter, and the titles it mentions are only hints.
     pub descriptive: bool,
+    /// The description is of one half-remembered title ("can't remember the
+    /// name"), not a call for recommendations: fame is no evidence then.
+    pub recall: bool,
     /// Tone / theme / plot words, for the embedder.
     pub soft: String,
     /// `soft` without the mood words: what is worth matching literally.
@@ -363,6 +366,7 @@ pub struct Context<'a> {
 /// half-remembered plot), not a command: its "90s" and "horror" are colour,
 /// and reading them as hard limits would filter out the very title sought.
 const DESCRIPTIVE_WORDS: usize = 24;
+const DESCRIPTIVE_EMBED_WORDS: usize = 40;
 
 /// Parse `query` against `cat`.
 pub fn parse(query: &str, cat: &dyn Catalog, ctx: &Context) -> Parsed {
@@ -437,6 +441,12 @@ fn named_title(
         general.has_hard_filter() || !general.lean.is_empty() || !general.keywords.is_empty();
     let filters_only = general.soft.is_empty() && general.has_hard_filter();
     let accept = |t: &TitleRef, span: &[String], dated: bool, wrapped: bool| -> bool {
+        // "a submarine flick" asks for a theme; "Submarine" would not be
+        // typed with an article.
+        let article = span.len() == 2 && matches!(span[0].as_str(), "a" | "an" | "any" | "some");
+        if article {
+            return t.votes >= 2000 && !understood;
+        }
         if span.len() >= 2 {
             return !filters_only || t.votes >= 150;
         }
@@ -530,19 +540,52 @@ fn describe(query: &str, cat: &dyn Catalog, parsed: Parsed) -> Parsed {
         add_lean(&mut out.lean, g, -0.5);
     }
     let words = text::words(query);
-    out.soft = query.split_whitespace().collect::<Vec<_>>().join(" ");
+    #[rustfmt::skip]
+    const RECALL: &[&str] = &[
+        "remember", "forgot", "forget", "recall", "tomt", "trailer", "vhs", "childhood",
+        "blockbuster", "cable", "watched it", "saw it", "seen it", "i saw", "i watched", "ago",
+        "name of", "the name", "what movie", "what film", "what was", "trying to find", "there was",
+        "there is this", "theres this", "one scene", "a scene", "ends with", "at the end",
+    ];
+    let flat = format!(" {} ", words.join(" "));
+    out.recall = RECALL.iter().any(|cue| flat.contains(&format!(" {cue} ")));
+    // The encoder reads the opening: a post's title and first sentences say
+    // what it is about, and a short text keeps the answer fast.
+    out.soft = query
+        .split_whitespace()
+        .take(DESCRIPTIVE_EMBED_WORDS)
+        .collect::<Vec<_>>()
+        .join(" ");
+    // Forum talk about films in general says nothing about this one.
+    #[rustfmt::skip]
+    const TALK: &[&str] = &[
+        "movie", "movies", "film", "films", "watched", "watching", "saw", "seen", "remember",
+        "think", "know", "scene", "scenes", "looking", "recommend", "recommendations",
+        "suggestions", "suggest", "good", "great", "best", "really", "pretty", "like", "liked",
+        "love", "loved", "name", "called", "title", "years", "year", "ago", "old", "new", "kid",
+        "maybe", "sure", "believe", "trying", "find", "something", "anything", "thing", "lot",
+        "many", "much", "also", "even", "would", "could", "main", "character", "characters",
+        "guy", "girl", "man", "woman", "people", "plot", "story", "ending", "end", "starts",
+        "start", "part", "around", "came", "made", "seem", "seems", "wanted", "want", "going",
+        "gets", "get", "got", "one", "two", "first", "last", "back", "way", "kind", "show",
+        "shows", "tv", "series", "video", "youtube", "netflix", "reddit", "edit", "hello",
+        "please", "thanks", "appreciated", "suggestion", "preferably", "types", "type", "genre",
+        "genres", "similar", "style", "interesting", "amp", "lt", "gt", "quot", "nbsp",
+    ];
     out.words = words
         .iter()
-        .filter(|w| !FILLER.contains(&w.as_str()))
+        .filter(|w| !FILLER.contains(&w.as_str()) && !TALK.contains(&w.as_str()))
         .cloned()
         .collect::<Vec<_>>()
         .join(" ");
     // Capitalised runs and quoted strings that are catalog titles.
-    let quoted = query
+    let quoted: Vec<String> = query
         .split(['"', '“', '”'])
         .skip(1)
         .step_by(2)
-        .map(str::to_string);
+        .map(str::to_string)
+        .collect();
+    let n_quoted = quoted.len();
     let mut runs: Vec<String> = Vec::new();
     let mut run: Vec<&str> = Vec::new();
     let mut sentence_start = true;
@@ -581,10 +624,11 @@ fn describe(query: &str, cat: &dyn Catalog, parsed: Parsed) -> Parsed {
     if !run.is_empty() {
         runs.push(run.join(" "));
     }
-    for mention in quoted.chain(runs) {
-        if out.like.len() >= 6 {
+    for (at, mention) in quoted.into_iter().chain(runs).enumerate() {
+        if out.like.len() >= 3 {
             break;
         }
+        let is_quoted = at < n_quoted;
         let mut words = text::words(&mention);
         let year = words.last().and_then(|w| is_year(w));
         if year.is_some() && words.len() > 1 {
@@ -598,9 +642,15 @@ fn describe(query: &str, cat: &dyn Catalog, parsed: Parsed) -> Parsed {
                 let hit = year
                     .and_then(|y| cat.title_dated(&key, y))
                     .or_else(|| cat.title(&key));
+                // One capitalised word is usually just a word ("It", "Up",
+                // "Living"); a lone title has to come in quotes.
+                let content = span
+                    .iter()
+                    .filter(|w| !matches!(w.as_str(), "the" | "a" | "an" | "of" | "and"))
+                    .count();
                 if let Some(t) = hit
-                    && t.votes >= if len >= 2 { 150 } else { 3000 }
-                    && !(len == 1 && cat.word_df(&span[0]) >= 200)
+                    && t.votes >= 150
+                    && (content >= 2 || (is_quoted && key.len() >= 3))
                 {
                     if !out.like.iter().any(|l| l.doc == t.doc) {
                         out.like.push(t);
@@ -621,7 +671,7 @@ const FILLER: &[&str] = &[
     "recommendations", "recommended", "suggest", "suggestion", "suggestions", "please", "pls",
     "plz", "can", "could", "you", "would", "should", "id", "wed", "tonight", "today", "now",
     "this", "evening", "weekend", "that", "thats", "which", "is", "are", "be", "with", "and", "or",
-    "but", "of", "in", "on", "from", "about", "one", "ones", "thing", "things", "stuff", "stuf", "kind",
+    "but", "of", "in", "on", "from", "about", "one", "ones", "thing", "things", "stuff", "stuf", "kind", "move", "moves", "like", "era", "lol", "am", "guys", "hey", "thanks", "thank", "anyone", "everyone", "ideas", "idea", "else", "welcome", "add", "bored", "gimme", "thinking", "help", "been", "being", "im", "ive", "weve", "youve", "dont", "cant", "lol", "pls", "sth", "into", "time", "times", "favorite", "favourite",
     "kinda", "sort", "sorta", "type", "maybe", "just", "really", "very", "pretty", "quite", "bit",
     "little", "im", "were", "mood", "feel", "feeling", "hey", "hi", "hello", "ok", "okay", "what",
     "whats", "whatever", "got", "have", "has", "pick", "picks", "ideas", "idea", "options",
@@ -704,8 +754,10 @@ impl<'a> Parser<'a> {
             if t.len() >= 5
                 && t.chars().all(|c| c.is_ascii_lowercase())
                 && !CORE.contains(&t.as_str())
-                && cat.word_df(t) == 0
                 && let Some(fixed) = CORE.iter().find(|w| text::edit_distance(t, w, 1).is_some())
+                // Unknown to the catalog, or known only because the stemmer
+                // folds the typo onto the very word it is a typo of.
+                && (cat.word_df(t) == 0 || text::stem(t) == text::stem(fixed))
             {
                 *t = fixed.to_string();
             }
@@ -916,7 +968,7 @@ impl<'a> Parser<'a> {
     /// right after the title picks among namesakes ("Haunted Mansion (2023)")
     /// and is consumed with it.
     fn title_span(&self, start: usize, stops: &[&str]) -> Option<(usize, TitleRef)> {
-        let limit = (start + 8).min(self.toks.len());
+        let limit = (start + 12).min(self.toks.len());
         let year_at = |k: usize| {
             self.free(k)
                 .then(|| is_year(self.tok(k)))
@@ -1025,6 +1077,14 @@ impl<'a> Parser<'a> {
         const BETWEEN: &[&str] = &["yet", "ever", "already", "all", "both", "actually", "even"];
         const SEE: &[&str] = &["seen", "watched", "watch", "see", "caught", "viewed", "saw"];
 
+        // Whole phrases first: "new to me (not watched)" must not lose its
+        // "me" to the negation that follows it.
+        while let Some((i, n)) = self.find_any(UNWATCHED) {
+            self.take(i, n);
+            self.take_subject(i, SUBJECT);
+            self.watchers_after(i + n);
+            self.out.watched = Some(false);
+        }
         // "haven't seen", "has never watched", "didn't see"; also the typos
         // people make of the contraction ("hanst", "havnt").
         for i in 0..self.toks.len() {
@@ -1083,16 +1143,10 @@ impl<'a> Parser<'a> {
             self.take(start, 1);
             self.out.watched = Some(false);
         }
-        for (table, value) in [(UNWATCHED, false), (WATCHED, true)] {
-            while let Some((i, n)) = self.find_any(table) {
-                // "new to us" can also follow "something".
-                self.take(i, n);
-                self.take_subject(i, SUBJECT);
-                if !value {
-                    self.watchers_after(i + n);
-                }
-                self.out.watched.get_or_insert(value);
-            }
+        while let Some((i, n)) = self.find_any(WATCHED) {
+            self.take(i, n);
+            self.take_subject(i, SUBJECT);
+            self.out.watched.get_or_insert(true);
         }
         for (table, value) in [(NOT_OWNED, false), (OWNED, true)] {
             while let Some((i, n)) = self.find_any(table) {

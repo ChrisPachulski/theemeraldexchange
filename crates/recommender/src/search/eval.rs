@@ -43,6 +43,7 @@ pub async fn run(db: &Path, model_dir: &Path) -> Result<()> {
     let pool = crate::db::open_read_only(db).await?;
     let service = Arc::new(Service::new(pool.clone(), model_dir.to_path_buf()));
     service.warm().await?;
+    let trace = std::env::var_os("SEARCH_EVAL_TRACE").is_some();
     let stdin = std::io::stdin();
     let mut stdout = std::io::stdout();
     for line in stdin.lock().lines() {
@@ -53,11 +54,17 @@ pub async fn run(db: &Path, model_dir: &Path) -> Result<()> {
         // A bad line still gets its answer line, so the grader stays in step.
         let parsed: Value = serde_json::from_str(&line).unwrap_or(Value::Null);
         let results: Vec<Value> = match service.search(request(&parsed)).await {
-            Ok(res) => res
-                .results
-                .iter()
-                .map(|h| json!({ "tmdb_id": h.tmdb_id, "kind": h.kind.as_str() }))
-                .collect(),
+            Ok(res) => {
+                // SEARCH_EVAL_TRACE=1: what the parser understood, on stderr.
+                if trace {
+                    eprintln!("{} {:?} {}", parsed["id"], res.timing, res.parsed);
+                }
+                res
+            }
+            .results
+            .iter()
+            .map(|h| json!({ "tmdb_id": h.tmdb_id, "kind": h.kind.as_str() }))
+            .collect(),
             Err(e) => {
                 tracing::error!("search-eval: {e}");
                 Vec::new()

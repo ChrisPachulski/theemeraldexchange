@@ -47,7 +47,9 @@ const SURNAME_DOMINANCE: f32 = 2.5;
 /// Typo tolerance for names only reaches people someone would ask for.
 const FUZZY_PERSON_STANDING: f32 = 30.0;
 
-const PAGE: i64 = 50_000;
+/// Rows per read: a page of titles carries overviews and 1.5 KB vectors, so
+/// small pages keep the load's peak memory near the finished index's size.
+const PAGE: i64 = 4_000;
 
 #[derive(Clone, Copy, Debug)]
 pub struct Doc {
@@ -79,8 +81,9 @@ struct People {
     /// `docs[off[i]..off[i + 1]]`: doc | role bits, sorted.
     off: Vec<u32>,
     docs: Vec<u32>,
-    /// (hash of squashed full name, person), sorted.
-    by_name: Vec<(u64, u32)>,
+    /// (low half of the hash of the squashed full name, person), sorted.
+    /// A collision only adds a candidate whose name is then compared.
+    by_name: Vec<(u32, u32)>,
     by_surname: Vec<(u64, u32)>,
     fuzzy: Vec<(u64, u32)>,
 }
@@ -185,7 +188,7 @@ impl Index {
         let sql = format!(
             "SELECT t.rowid AS rid, t.tmdb_id, t.kind, t.title, t.original_title, t.year,
                     t.overview, t.vote_average, t.vote_count, t.runtime, t.original_language, t.adult,
-                    {cert_sql} AS cert, f.embedding
+                    {cert_sql} AS cert, f.embedding, f.feature_json
              FROM titles t
              LEFT JOIN title_features f ON f.kind = t.kind AND f.tmdb_id = t.tmdb_id
                                        AND f.dim = {EMBED_DIM}
@@ -271,10 +274,12 @@ impl Index {
 
                 match r.try_get::<Option<&[u8]>, _>("embedding")? {
                     Some(blob) if blob.len() == EMBED_DIM * 4 => {
-                        let v: Vec<f32> = blob
+                        let stored: Vec<f32> = blob
                             .chunks_exact(4)
                             .map(|c| f32::from_ne_bytes([c[0], c[1], c[2], c[3]]))
                             .collect();
+                        let features: Option<&str> = r.try_get("feature_json")?;
+                        let v = text_vector(&stored, features.unwrap_or_default());
                         let (q, scale) = quantize(&v);
                         ix.vecs.extend_from_slice(&q);
                         ix.vec_scale.push(scale);
@@ -400,13 +405,13 @@ impl Index {
             format!(
                 "SELECT rowid AS rid, tmdb_id, kind, person_id, name, order_idx, NULL AS job
                  FROM title_cast WHERE rowid > ? ORDER BY rowid LIMIT {}",
-                PAGE * 4
+                PAGE * 10
             ),
             format!(
                 "SELECT rowid AS rid, tmdb_id, kind, person_id, name, NULL AS order_idx, job
                  FROM title_crew WHERE rowid > ? AND job IN ({CREW_JOBS})
                  ORDER BY rowid LIMIT {}",
-                PAGE * 4
+                PAGE * 10
             ),
         ];
         for sql in queries {
@@ -481,7 +486,7 @@ impl Index {
             if key.is_empty() {
                 continue;
             }
-            p.by_name.push((text::hash(&key), i));
+            p.by_name.push((text::hash(&key) as u32, i));
             let standing = p.standing[i as usize];
             if standing >= FUZZY_PERSON_STANDING && key.len() >= 7 {
                 p.fuzzy
@@ -741,8 +746,9 @@ impl Catalog for Index {
         } else {
             PERSON_STANDING
         };
-        self.best_person(lookup(&self.people.by_name, text::hash(key)), floor)
-            .map(|p| self.person_ref(p))
+        let named = lookup(&self.people.by_name, text::hash(key) as u32)
+            .filter(|&p| text::squash(self.person_name(p)) == key);
+        self.best_person(named, floor).map(|p| self.person_ref(p))
     }
 
     fn person_fuzzy(&self, key: &str) -> Option<PersonRef> {
@@ -766,6 +772,52 @@ impl Catalog for Index {
     fn word_df(&self, token: &str) -> u32 {
         self.term_id(&text::stem(token)).map_or(0, |t| self.df(t))
     }
+}
+
+/// The pure "title — overview" embedding behind a stored feature vector.
+///
+/// featurize stores `normalize(text + 0.30 genre + 0.15 keyword)`, which
+/// clusters titles by genre set: right for taste neighbours, wrong for a
+/// typed request, whose vector has no perturbation (measured: clean vectors
+/// answer about three times as many plain-text requests). The perturbations
+/// are a pure function of the ids `feature_json` records, and the text
+/// vector had unit length, so it can be recovered exactly, with no second
+/// vector column and no re-encoding: with `s` the stored vector and `p` the
+/// perturbation, `text = n s - p` where `|n s - p| = 1`.
+fn text_vector(stored: &[f32], feature_json: &str) -> Vec<f32> {
+    #[derive(serde::Deserialize)]
+    struct Features {
+        #[serde(default)]
+        genres: Vec<i64>,
+        #[serde(default)]
+        keywords: Vec<i64>,
+    }
+    let Ok(f) = serde_json::from_str::<Features>(feature_json) else {
+        return stored.to_vec();
+    };
+    if f.genres.is_empty() && f.keywords.is_empty() {
+        return stored.to_vec();
+    }
+    let g = crate::featurize::genre_perturbation(&f.genres);
+    let k = crate::featurize::keyword_perturbation(&f.keywords);
+    let p: Vec<f32> = g
+        .iter()
+        .zip(&k)
+        .map(|(g, k)| crate::featurize::GENRE_WEIGHT * g + crate::featurize::KEYWORD_WEIGHT * k)
+        .collect();
+    let sp: f32 = stored.iter().zip(&p).map(|(s, p)| s * p).sum();
+    let pp: f32 = p.iter().map(|p| p * p).sum();
+    let disc = sp * sp - pp + 1.0;
+    if disc < 0.0 {
+        return stored.to_vec();
+    }
+    let n = sp + disc.sqrt();
+    let mut text: Vec<f32> = stored.iter().zip(&p).map(|(s, p)| n * s - p).collect();
+    let norm = crate::embed::l2_norm(&text);
+    if norm > 0.0 {
+        text.iter_mut().for_each(|x| *x /= norm);
+    }
+    text
 }
 
 /// Scale a vector so its largest component is 127, and return the factor
@@ -825,6 +877,38 @@ mod tests {
             assert!((exact - approx).abs() < 0.01, "{exact} vs {approx}");
         }
         assert_eq!(quantize(&[0.0; 4]).1, 0.0);
+    }
+
+    #[test]
+    fn text_vector_undoes_the_featurize_perturbation() {
+        let mut s = 7u32;
+        let mut text: Vec<f32> = (0..EMBED_DIM)
+            .map(|_| {
+                s = s.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                (s >> 8) as f32 / (1u32 << 24) as f32 - 0.5
+            })
+            .collect();
+        let n = crate::embed::l2_norm(&text);
+        text.iter_mut().for_each(|x| *x /= n);
+        let (genres, keywords) = (vec![18i64, 35, 10749], vec![10_000_004i64, 10_000_250, 818]);
+        let g = crate::featurize::genre_perturbation(&genres);
+        let k = crate::featurize::keyword_perturbation(&keywords);
+        let mut stored: Vec<f32> = (0..EMBED_DIM)
+            .map(|i| text[i] + 0.30 * g[i] + 0.15 * k[i])
+            .collect();
+        let n = crate::embed::l2_norm(&stored);
+        stored.iter_mut().for_each(|x| *x /= n);
+        let json = r#"{"genres": [18, 35, 10749], "keywords": [818, 10000004, 10000250], "text_norm": 1.0}"#;
+        let back = text_vector(&stored, json);
+        let worst = back
+            .iter()
+            .zip(&text)
+            .map(|(a, b)| (a - b).abs())
+            .fold(0f32, f32::max);
+        assert!(worst < 1e-4, "{worst}");
+        // No recorded features: the stored vector is the text vector.
+        assert_eq!(text_vector(&stored, "{}"), stored);
+        assert_eq!(text_vector(&stored, "not json"), stored);
     }
 
     #[test]

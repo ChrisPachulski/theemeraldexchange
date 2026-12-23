@@ -13,8 +13,8 @@ use crate::embed::{Embedder, MODEL, MODEL_REVISION, l2_norm};
 use crate::rng::Generator;
 use crate::{Error, Result};
 
-const GENRE_WEIGHT: f32 = 0.30;
-const KEYWORD_WEIGHT: f32 = 0.15;
+pub(crate) const GENRE_WEIGHT: f32 = 0.30;
+pub(crate) const KEYWORD_WEIGHT: f32 = 0.15;
 const COMMIT_CHUNK_SIZE: usize = 256;
 
 /// `{model}@{revision}` as ingest_state.embed_model holds it.

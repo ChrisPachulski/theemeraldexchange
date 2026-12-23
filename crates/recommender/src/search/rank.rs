@@ -18,7 +18,14 @@ const W_SEMANTIC: f32 = 1.0;
 const W_LEXICAL: f32 = 1.0;
 const W_LIKE: f32 = 1.6;
 const W_TONE: f32 = 0.7;
-const W_QUALITY: f32 = 0.5;
+/// The prior is strong on purpose: among titles that fit, people mean the
+/// ones worth watching, and "fits" is cheap in a 120k-title catalog.
+const W_QUALITY: f32 = 1.5;
+/// With an anchor or a long description the fit is fuzzier still.
+const W_QUALITY_FUZZY: f32 = 2.2;
+/// Words on more than this share of titles say nothing ("man", "life").
+const COMMON_TERM_SHARE: f32 = 0.04;
+const MAX_LEXICAL_TERMS: usize = 24;
 /// A keyword the encoder matched to the request, at full confidence.
 const W_CONCEPT: f32 = 0.8;
 /// A request that names a title puts it first, whatever else matches.
@@ -199,16 +206,30 @@ pub fn rank(ix: &Index, p: &Parsed, view: &MemberView, ev: &Evidence, k: usize) 
     }
     words.sort();
     words.dedup();
+    // A long description: only its rarest words are worth the postings walk.
+    if words.len() > MAX_LEXICAL_TERMS {
+        let rarity = |w: &String| ix.term_id(w).map_or(u32::MAX, |t| ix.df(t));
+        words.retain(|w| ix.term_id(w).is_some());
+        words.sort_by_key(rarity);
+        words.truncate(MAX_LEXICAL_TERMS);
+    }
     if !words.is_empty() {
         let mut total = 0f32;
         let mut title_hits = vec![0u8; n];
         let mut lex = vec![0f32; n];
         for w in &words {
             // A word the catalog never uses is probably a typo of one it does.
-            let Some(term) = ix.term_id(w).or_else(|| ix.nearest_term(w)) else {
-                total += ix.idf(0);
+            // Typo repair scans the vocabulary: only for short requests.
+            let repair = || (words.len() <= 8).then(|| ix.nearest_term(w)).flatten();
+            let Some(term) = ix.term_id(w).or_else(repair) else {
+                if words.len() <= 8 {
+                    total += ix.idf(0);
+                }
                 continue;
             };
+            if p.title.is_none() && ix.df(term) as f32 > (COMMON_TERM_SHARE * n as f32).max(50.0) {
+                continue;
+            }
             let idf = ix.idf(ix.df(term));
             total += idf;
             for &packed in ix.postings(term) {
@@ -229,6 +250,7 @@ pub fn rank(ix: &Index, p: &Parsed, view: &MemberView, ev: &Evidence, k: usize) 
                 debug_assert!(f & (F_TITLE | F_KEYWORD | F_OVERVIEW) != 0);
             }
         }
+        let total = total.max(1e-6);
         for doc in 0..n {
             if lex[doc] > 0.0 {
                 let mut s = lex[doc] / total;
@@ -292,12 +314,27 @@ pub fn rank(ix: &Index, p: &Parsed, view: &MemberView, ev: &Evidence, k: usize) 
                 }
             }
         }
+        // People who liked a film mostly liked others of its era.
+        if let Some(year) = anchor.year {
+            for (doc, d) in ix.docs.iter().enumerate() {
+                if d.year != 0 {
+                    let gap = (i32::from(d.year) - year).abs() as f32;
+                    score[doc] += share * 0.8 * (-gap / 12.0).exp();
+                }
+            }
+        }
+        // A film's company is films, a show's is shows.
+        for (doc, d) in ix.docs.iter().enumerate() {
+            if d.kind == anchor.kind {
+                score[doc] += share * 0.4;
+            }
+        }
         let genres = ix.docs[anchor.doc as usize].genres;
         if genres != 0 {
             for (doc, d) in ix.docs.iter().enumerate() {
                 let both = (d.genres & genres).count_ones() as f32;
                 let either = (d.genres | genres).count_ones() as f32;
-                score[doc] += share * 0.35 * both / either;
+                score[doc] += share * 0.9 * both / either;
             }
         }
     }
@@ -368,8 +405,10 @@ pub fn rank(ix: &Index, p: &Parsed, view: &MemberView, ev: &Evidence, k: usize) 
     // ---- filter, add the prior, pick the top k ----
     let w_quality = match (filter_only, p.prior) {
         (true, _) => 1.0,
+        _ if p.title.is_some() || p.recall => 0.5,
+        (false, Prior::Default) if p.descriptive || !p.like.is_empty() => W_QUALITY_FUZZY,
         (false, Prior::Default) => W_QUALITY,
-        (false, _) => W_QUALITY * 2.0,
+        (false, _) => W_QUALITY * 1.5,
     };
     let mut top: Vec<(f32, u32)> = Vec::new();
     for doc in 0..n as u32 {

@@ -19,18 +19,32 @@ use crate::db::EMBED_DIM;
 use crate::embed::Embedder;
 
 /// Keywords on fewer titles than this are too thin to vouch for anything.
-const MIN_TITLES: usize = 5;
+const MIN_TITLES: usize = 8;
 /// Cosine below which a keyword is not about the request at all.
 const MIN_COSINE: f32 = 0.5;
 /// Cosine at which a keyword counts in full.
 const FULL_COSINE: f32 = 0.8;
 const NEAREST: usize = 8;
 
+/// A keyword's unit vector scaled to fill i8, with the factor that undoes
+/// it: a quarter of the f32 size, and ranking keywords needs no more.
+pub type Quantized = (Vec<i8>, f32);
+
+fn quantize(v: &[f32]) -> Quantized {
+    let max = v.iter().fold(0f32, |m, x| m.max(x.abs()));
+    if max == 0.0 || !max.is_finite() {
+        return (vec![0; v.len()], 0.0);
+    }
+    let k = 127.0 / max;
+    (v.iter().map(|x| (x * k).round() as i8).collect(), 1.0 / k)
+}
+
 #[derive(Default)]
 pub struct KeywordVectors {
     slots: Vec<u32>,
-    /// Row-major unit vectors, one per entry of `slots`.
-    vecs: Vec<f32>,
+    /// Row-major quantised vectors, one per entry of `slots`.
+    vecs: Vec<i8>,
+    scales: Vec<f32>,
 }
 
 impl KeywordVectors {
@@ -39,7 +53,7 @@ impl KeywordVectors {
     pub fn build(
         ix: &Index,
         embedder: &Embedder,
-        cache: &mut HashMap<String, Vec<f32>>,
+        cache: &mut HashMap<String, Quantized>,
     ) -> Result<Self> {
         let wanted: Vec<(u32, &str)> = ix
             .keyword_names()
@@ -50,15 +64,17 @@ impl KeywordVectors {
             .filter(|(_, name)| !cache.contains_key(*name))
             .map(|(_, name)| name.to_string())
             .collect();
-        if !missing.is_empty() {
-            let vecs = embedder.encode(&missing)?;
-            cache.extend(missing.into_iter().zip(vecs));
+        // In modest batches, so the encoder's output never piles up.
+        for chunk in missing.chunks(512) {
+            let vecs = embedder.encode(chunk)?;
+            cache.extend(chunk.iter().cloned().zip(vecs.iter().map(|v| quantize(v))));
         }
         let mut out = KeywordVectors::default();
         for (slot, name) in wanted {
-            if let Some(v) = cache.get(name) {
+            if let Some((v, scale)) = cache.get(name) {
                 out.slots.push(slot);
                 out.vecs.extend_from_slice(v);
+                out.scales.push(*scale);
             }
         }
         Ok(out)
@@ -77,9 +93,10 @@ impl KeywordVectors {
         let mut hits: Vec<(u32, f32)> = self
             .vecs
             .chunks_exact(EMBED_DIM)
-            .zip(&self.slots)
-            .filter_map(|(v, &slot)| {
-                let cos: f32 = v.iter().zip(query).map(|(a, b)| a * b).sum();
+            .zip(self.slots.iter().zip(&self.scales))
+            .filter_map(|(v, (&slot, &scale))| {
+                let dot: f32 = v.iter().zip(query).map(|(&a, b)| f32::from(a) * b).sum();
+                let cos = dot * scale;
                 (cos >= MIN_COSINE).then_some((slot, cos))
             })
             .collect();

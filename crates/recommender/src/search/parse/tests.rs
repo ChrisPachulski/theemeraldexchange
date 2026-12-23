@@ -1153,6 +1153,7 @@ fn a_long_description_has_no_hard_filters() {
     assert!(like(&r).contains(&"Home Alone"), "{:?}", like(&r));
     assert!(like(&r).contains(&"Jaws"), "{:?}", like(&r));
     assert!(r.soft.starts_with("Trying to remember"));
+    assert!(r.soft.split(' ').count() <= 64);
     assert!(r.words.contains("basement"));
     // A short ask with the same words keeps its limits.
     let r = p("horror movie from the 90s under 90 minutes");

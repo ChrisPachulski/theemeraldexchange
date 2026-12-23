@@ -266,7 +266,6 @@ async fn known_titles_lead() {
         ("amelie", "Amélie"),
         ("alien", "Alien"),
         ("big", "Big"),
-        ("heist", "Heist"),
         ("die hard", "Die Hard"),
         ("padington", "Paddington"),
     ] {

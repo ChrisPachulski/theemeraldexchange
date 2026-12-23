@@ -49,6 +49,9 @@ pub struct Request {
 pub struct Response {
     pub results: Vec<Hit>,
     pub parsed: Value,
+    /// Milliseconds spent parsing (with the household lookups), encoding
+    /// and ranking.
+    pub timing: [f64; 3],
 }
 
 impl Response {
@@ -69,7 +72,16 @@ impl Response {
                 })
             })
             .collect();
-        json!({ "results": results, "parsed": self.parsed })
+        let ms = |v: f64| (v * 10.0).round() / 10.0;
+        json!({
+            "results": results,
+            "parsed": self.parsed,
+            "diag": {
+                "parse_ms": ms(self.timing[0]),
+                "encode_ms": ms(self.timing[1]),
+                "rank_ms": ms(self.timing[2]),
+            },
+        })
     }
 }
 
@@ -89,7 +101,7 @@ pub struct Service {
     /// Keyword vectors for the current index, and every keyword name ever
     /// embedded (so a refresh only encodes the new ones).
     concepts: RwLock<Arc<KeywordVectors>>,
-    keyword_cache: Mutex<HashMap<String, Vec<f32>>>,
+    keyword_cache: Mutex<HashMap<String, concepts::Quantized>>,
 }
 
 impl Service {
@@ -127,9 +139,10 @@ impl Service {
         let t0 = std::time::Instant::now();
         let ix = Arc::new(Index::load(&self.pool).await?);
         tracing::info!(
-            "search index loaded: {} titles in {:.1}s",
+            "search index loaded: {} titles in {:.1}s (rss {} MB)",
             ix.len(),
-            t0.elapsed().as_secs_f64()
+            t0.elapsed().as_secs_f64(),
+            rss_mb()
         );
         *self.index.write().expect("index lock") = Some(ix.clone());
         // Searches already run on the new index; keyword vectors follow.
@@ -144,9 +157,10 @@ impl Service {
         .await
         .map_err(|e| Error::Embed(e.to_string()))??;
         tracing::info!(
-            "search keyword vectors ready: {} in {:.1}s total",
+            "search keyword vectors ready: {} in {:.1}s total (rss {} MB)",
             concepts.len(),
-            t0.elapsed().as_secs_f64()
+            t0.elapsed().as_secs_f64(),
+            rss_mb()
         );
         *self.concepts.write().expect("concepts lock") = Arc::new(concepts);
         Ok(ix)
@@ -182,11 +196,14 @@ impl Service {
 
     /// Load the index and the model now rather than on the first request.
     pub async fn warm(self: &Arc<Self>) -> Result<()> {
-        self.index().await?;
+        // The model first: loading it briefly holds the weights twice, and
+        // the index build then reuses that memory instead of adding to it.
         let me = self.clone();
         tokio::task::spawn_blocking(move || me.embed("warm up"))
             .await
             .map_err(|e| Error::Embed(e.to_string()))?;
+        tracing::info!("search encoder loaded (rss {} MB)", rss_mb());
+        self.index().await?;
         Ok(())
     }
 
@@ -211,6 +228,7 @@ impl Service {
     }
 
     pub async fn search(self: &Arc<Self>, req: Request) -> Result<Response> {
+        let t0 = std::time::Instant::now();
         let ix = self.index().await?;
         let household = self
             .household
@@ -265,7 +283,9 @@ impl Service {
             req.k.min(MAX_K)
         };
         let me = self.clone();
-        let (results, parsed) = tokio::task::spawn_blocking(move || {
+        let parse_ms = t0.elapsed().as_secs_f64() * 1000.0;
+        let (results, parsed, encode_ms, rank_ms) = tokio::task::spawn_blocking(move || {
+            let t1 = std::time::Instant::now();
             let vec = (!parsed.soft.is_empty())
                 .then(|| me.embed(&parsed.soft))
                 .flatten();
@@ -283,8 +303,11 @@ impl Service {
                 query_vec: vec.as_deref().map(Vec::as_slice),
                 concepts,
             };
+            let encode_ms = t1.elapsed().as_secs_f64() * 1000.0;
+            let t2 = std::time::Instant::now();
             let hits = rank::rank(&ix, &parsed, &view, &evidence, k);
-            (hits, parsed)
+            let rank_ms = t2.elapsed().as_secs_f64() * 1000.0;
+            (hits, parsed, encode_ms, rank_ms)
         })
         .await
         .map_err(|e| Error::Invalid(format!("search task failed: {e}")))?;
@@ -296,8 +319,24 @@ impl Service {
         if !notes.is_empty() {
             parsed["notes"] = json!(notes);
         }
-        Ok(Response { results, parsed })
+        Ok(Response {
+            results,
+            parsed,
+            timing: [parse_ms, encode_ms, rank_ms],
+        })
     }
+}
+
+/// Resident memory of this process, for the load log; 0 where /proc is not.
+fn rss_mb() -> u64 {
+    std::fs::read_to_string("/proc/self/status")
+        .ok()
+        .and_then(|s| {
+            s.lines()
+                .find_map(|l| l.strip_prefix("VmRSS:"))
+                .and_then(|v| v.trim().trim_end_matches("kB").trim().parse::<u64>().ok())
+        })
+        .map_or(0, |kb| kb / 1024)
 }
 
 #[cfg(test)]
