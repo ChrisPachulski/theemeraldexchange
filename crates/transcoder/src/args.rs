@@ -196,6 +196,30 @@ pub(crate) const ALT_AUDIO_TS_OFFSET_SECS: u32 = 30;
 /// a millisecond timebase, far smaller than a frame.
 pub(crate) const COPY_SEEK_BACKOFF_SECS: f64 = 0.002;
 
+fn keyframe_seek(keyframe_secs: Option<f64>) -> Option<f64> {
+    keyframe_secs
+        .map(|k| k - COPY_SEEK_BACKOFF_SECS)
+        .filter(|s| s.is_finite() && *s > 0.0)
+}
+
+/// The `-ss` value of a session's main child, `None` at the start of the
+/// title. A separate audio pass has to seek to the same value: the player
+/// lines the two up by timestamp, and each counts from its own `-ss`.
+pub(crate) fn input_seek(
+    start_secs: u64,
+    start_millis: u32,
+    keyframe_secs: Option<f64>,
+) -> Option<String> {
+    if let Some(seek) = keyframe_seek(keyframe_secs) {
+        return Some(format!("{seek:.3}"));
+    }
+    match (start_secs, start_millis) {
+        (0, 0) => None,
+        (secs, 0) => Some(secs.to_string()),
+        (secs, millis) => Some(format!("{secs}.{millis:03}")),
+    }
+}
+
 /// Bitstream filter for a copied video whose packets can arrive untimed.
 ///
 /// libavformat drops the timestamp of a Matroska block that lies before zero,
@@ -548,19 +572,9 @@ pub fn ffmpeg_args_for(spec: &ArgSpec<'_>) -> Vec<String> {
 
     // Seek BEFORE input for fast keyframe seek (§4.2). Omit at 0. A copy-remux
     // resume seeks just short of its keyframe (see COPY_SEEK_BACKOFF_SECS).
-    let keyframe_seek = keyframe_secs
-        .map(|k| k - COPY_SEEK_BACKOFF_SECS)
-        .filter(|s| s.is_finite() && *s > 0.0);
-    if let Some(seek) = keyframe_seek {
+    if let Some(seek) = input_seek(start_secs, start_millis, keyframe_secs) {
         push(&mut a, "-ss");
-        a.push(format!("{seek:.3}"));
-    } else if start_secs > 0 || start_millis > 0 {
-        push(&mut a, "-ss");
-        a.push(if start_millis == 0 {
-            start_secs.to_string()
-        } else {
-            format!("{start_secs}.{start_millis:03}")
-        });
+        a.push(seek);
     }
 
     // Real-time input pacing (`-re`) is for LIVE sources ONLY. A live remux
@@ -961,7 +975,7 @@ pub fn ffmpeg_args_for(spec: &ArgSpec<'_>) -> Vec<String> {
 
     // Copy-remux resume: copy nothing that precedes the seek point, so the
     // video starts on the keyframe just after it (see COPY_SEEK_BACKOFF_SECS).
-    if keyframe_seek.is_some() {
+    if keyframe_seek(keyframe_secs).is_some() {
         push(&mut a, "-copypriorss");
         push(&mut a, "0");
     }

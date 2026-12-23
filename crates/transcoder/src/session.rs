@@ -660,8 +660,8 @@ pub(crate) async fn probe_odd_picture_size(ffmpeg_bin: &str, path: &str) -> bool
         "stream=width,height",
         "-of",
         "csv=p=0",
-        path,
     ]);
+    cmd.args(media_core::local_input::LOCAL_INPUT).arg(path);
     cmd.stdout(std::process::Stdio::piped());
     cmd.stderr(std::process::Stdio::null());
     match crate::keyframes::output_within(&mut cmd, Duration::from_secs(5)).await {
@@ -809,7 +809,8 @@ async fn copy_start_secs(ffmpeg_bin: &str, path: &str, start_secs: u64) -> Optio
         "-ss",
     ])
     .arg(start_secs.to_string())
-    .args(["-protocol_whitelist", "file", "-i", path])
+    .args(media_core::local_input::LOCAL_INPUT)
+    .args(["-i", path])
     .args(["-map", "0:v:0", "-c", "copy", "-frames:v", "1"])
     .args(["-f", "framecrc", "-"])
     .stdin(std::process::Stdio::null())
@@ -1737,7 +1738,7 @@ impl SessionManager {
                 &opts.input_path,
                 &dir.to_string_lossy(),
                 alt_audio,
-                eff_start,
+                crate::args::input_seek(eff_start, 0, keyframe_secs),
                 crate::args::ALT_AUDIO_TS_OFFSET_SECS,
             );
             self.spawn_one_shot(&session_id, &dir, args, "web audio rendition");
@@ -3422,6 +3423,7 @@ mod tests {
              case \"$last\" in *subtitles.vtt.partial)\n\
                printf 'WEBVTT\\n' > \"$last\"; exit 0;; esac\n\
              printf '#EXTM3U\\n#EXT-X-VERSION:3\\n' > \"$last\"\n\
+             case \"$last\" in */audio_*.m3u8) {{ printf '%s\\n' \"$@\"; echo {ARGV_END}; }} > \"$d/audio_args.txt\";; esac\n\
              if [ $main = yes ]; then printf 'seg' > \"$d/seg_00000.ts\"; fi\n\
              if [ \"{mode}\" = crash ]; then exit 1; fi\n\
              sleep 30\n"
@@ -5460,6 +5462,34 @@ mod tests {
         assert_eq!(arg_after(&args, "-ss"), Some("7.998"), "{args:?}");
         assert_eq!(arg_after(&args, "-copypriorss"), Some("0"), "{args:?}");
         assert_eq!(arg_after(&args, "-start_number"), Some("4"), "{args:?}");
+        mgr.stop(&id).await;
+    }
+
+    // The other languages play from a pass of their own, lined up with the
+    // video by timestamp. It seeked to the whole second after the keyframe the
+    // video starts on, which played them up to a second early.
+    #[tokio::test]
+    async fn a_resumed_sessions_other_languages_start_where_its_video_does() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mgr = manager_with_stub(&tmp, write_stub(tmp.path(), "run"));
+        let input = tmp.path().join("film.mkv");
+        std::fs::write(&input, b"x").unwrap();
+        crate::keyframes::seed_for_test(&mgr.cache_root, &input, vec![0.0, 4.171, 8.342]).await;
+        let mut opts = StartOpts {
+            start_secs: 5,
+            duration_secs: Some(12),
+            ..opts(input.to_str().unwrap())
+        };
+        if let TranscodePlan::Transcode { alt_audio, .. } = &mut opts.plan {
+            alt_audio.push((1, crate::plan::AudioOp::Copy));
+        }
+        let id = mgr.start(opts).await.unwrap();
+        let dir = mgr.manifest_path(&id).await.unwrap();
+        let dir = dir.parent().unwrap();
+        let main = wait_for_args(&dir.join("args.txt"), |_| true).await;
+        let audio = wait_for_args(&dir.join("audio_args.txt"), |_| true).await;
+        assert_eq!(arg_after(&main, "-ss"), Some("4.169"), "{main:?}");
+        assert_eq!(arg_after(&audio, "-ss"), Some("4.169"), "{audio:?}");
         mgr.stop(&id).await;
     }
 

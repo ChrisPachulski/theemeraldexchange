@@ -63,11 +63,16 @@ mod tests {
                 3,
             ),
             ("dovi", include_str!("../../transcoder/src/dovi.rs"), 1),
-            ("routes", include_str!("../../transcoder/src/routes.rs"), 2),
+            ("routes", include_str!("../../transcoder/src/routes.rs"), 4),
+            (
+                "session",
+                include_str!("../../transcoder/src/session.rs"),
+                2,
+            ),
             (
                 "keyframes",
                 include_str!("../../transcoder/src/keyframes.rs"),
-                1,
+                2,
             ),
             ("langid", include_str!("../../transcoder/src/langid.rs"), 2),
             ("trailer", include_str!("../../gateway/src/trailer.rs"), 2),

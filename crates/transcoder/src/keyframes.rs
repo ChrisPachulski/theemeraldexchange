@@ -79,7 +79,9 @@ impl CacheEntry {
 fn on_title_timeline(mut keyframes: Vec<f64>, start_time: Option<f64>) -> Vec<f64> {
     if let Some(start) = start_time.filter(|s| s.is_finite() && *s != 0.0) {
         for k in &mut keyframes {
-            *k -= start;
+            // ffprobe prints microseconds; the subtraction must not leave a
+            // keyframe a rounding error short of the cut it falls on.
+            *k = ((*k - start) * 1e6).round() / 1e6;
         }
     }
     keyframes
@@ -207,10 +209,14 @@ pub(crate) async fn write_atomic(cache_root: &Path, dest: &Path, bytes: &[u8]) {
 /// exact seek copies from the intended keyframe on the same file. The guard
 /// is kept for both, since the whole-second seek is what such a file gets on
 /// main and costs it nothing it had.
+///
+/// Nor for an entry without a recorded start time: its times are the
+/// container's own, ffmpeg adds the start to `-ss` once more, and the seek
+/// would land past the keyframe and copy from the next one.
 pub(crate) async fn exact_seek_trusted(cache_root: &Path, path: &Path) -> bool {
     cached(cache_root, path)
         .await
-        .is_some_and(|e| e.keyframes.first().is_some_and(|k| *k >= 0.0))
+        .is_some_and(|e| !e.lacks_start_time() && e.keyframes.first().is_some_and(|k| *k >= 0.0))
 }
 
 /// Run a probe to completion within `limit`; `None` on timeout or spawn
@@ -292,7 +298,7 @@ async fn probe_start_time(ffmpeg_bin: &str, path: &Path) -> Option<f64> {
         "-of",
         "csv=p=0",
     ]);
-    cmd.arg(path);
+    cmd.args(media_core::local_input::LOCAL_INPUT).arg(path);
     cmd.stdout(std::process::Stdio::piped());
     cmd.stderr(std::process::Stdio::null());
     let output = output_within(&mut cmd, START_TIME_PROBE_TIMEOUT).await?;
@@ -563,7 +569,9 @@ mod tests {
         json.as_object_mut().unwrap().remove("start_time");
         std::fs::write(&file, serde_json::to_vec(&json).unwrap()).unwrap();
 
-        // Until it is completed the entry reads as it always did.
+        // Until it is completed the entry reads as it always did, and a resume
+        // keeps the whole-second seek.
+        assert!(!exact_seek_trusted(&cache, &video).await);
         assert_eq!(load(&cache, &video).await.unwrap(), [1.5, 3.5, 5.5]);
         assert!(!tried(&cache, &video).await, "the warmer must visit it");
 
@@ -574,6 +582,7 @@ mod tests {
             [100, 2100, 4100]
         );
         assert!(tried(&cache, &video).await);
+        assert!(exact_seek_trusted(&cache, &video).await);
         ensure(&cache, &ffmpeg, &video).await;
         assert_eq!(runs(&count), 1, "the start time is asked for once");
     }

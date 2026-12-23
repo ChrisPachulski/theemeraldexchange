@@ -410,7 +410,7 @@ pub(crate) fn audio_rendition_args(
     audio_index: usize,
     op: &crate::plan::AudioOp,
 ) -> Vec<String> {
-    audio_renditions_args(input, session_dir, &[(audio_index, op.clone())], 0, 0)
+    audio_renditions_args(input, session_dir, &[(audio_index, op.clone())], None, 0)
 }
 
 /// ffmpeg argument vector for one pass writing SEVERAL alternate-audio
@@ -418,15 +418,15 @@ pub(crate) fn audio_rendition_args(
 /// [`audio_rendition_args`] describes). One demux for every track keeps the
 /// library-disk read to a single pass however many languages the title has.
 ///
-/// `start_secs` (> 0) seeks the input like the main pipeline's `-ss`, so a
+/// `seek` is the main pipeline's own `-ss` ([`crate::args::input_seek`]), so a
 /// resumed session's renditions start where its video does; `ts_offset_secs`
 /// (> 0) is [`crate::args::ALT_AUDIO_TS_OFFSET_SECS`], shared with the main
-/// pipeline so both sides keep one timestamp origin. Both 0 = the native pass.
+/// pipeline so both sides keep one timestamp origin. Neither = the native pass.
 pub(crate) fn audio_renditions_args(
     input: &str,
     session_dir: &str,
     tracks: &[(usize, crate::plan::AudioOp)],
-    start_secs: u64,
+    seek: Option<String>,
     ts_offset_secs: u32,
 ) -> Vec<String> {
     let mut a: Vec<String> = vec![
@@ -435,9 +435,9 @@ pub(crate) fn audio_renditions_args(
         "warning".into(),
         "-nostdin".into(),
     ];
-    if start_secs > 0 {
+    if let Some(seek) = seek {
         a.push("-ss".into());
-        a.push(start_secs.to_string());
+        a.push(seek);
     }
     a.extend(["-fflags".into(), "+genpts".into()]);
     a.extend(media_core::local_input::LOCAL_INPUT.map(String::from));
@@ -920,7 +920,7 @@ mod tests {
             (0, crate::plan::AudioOp::Copy),
             (2, crate::plan::AudioOp::EncodeAac { bitrate_kbps: 256 }),
         ];
-        let j = audio_renditions_args("/m.mkv", "/s", &tracks, 120, 30)
+        let j = audio_renditions_args("/m.mkv", "/s", &tracks, Some("120".into()), 30)
             .join(" ")
             .replace(&media_core::local_input::LOCAL_INPUT.join(" "), "LOCAL");
         // One input, seeked like the main pipeline.

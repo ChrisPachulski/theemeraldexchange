@@ -518,8 +518,8 @@ async fn probe_stream_ends(ffmpeg_bin: &str, path: &str) -> StreamEnds {
         "stream=index,codec_type,duration:stream_tags=DURATION",
         "-print_format",
         "json",
-        path,
     ]);
+    cmd.args(media_core::local_input::LOCAL_INPUT).arg(path);
     cmd.stdout(std::process::Stdio::piped());
     cmd.stderr(std::process::Stdio::null());
     match crate::keyframes::output_within(&mut cmd, Duration::from_secs(10)).await {
@@ -602,8 +602,8 @@ async fn audio_packet_after(ffmpeg_bin: &str, path: &str, short: &ShortAudio) ->
         "packet=pts_time",
         "-of",
         "csv=p=0",
-        path,
     ]);
+    cmd.args(media_core::local_input::LOCAL_INPUT).arg(path);
     cmd.stdout(std::process::Stdio::piped());
     cmd.stderr(std::process::Stdio::null());
     match crate::keyframes::output_within(&mut cmd, Duration::from_secs(10)).await {
