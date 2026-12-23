@@ -643,10 +643,13 @@ fn apply(w: &mut Work, p: &mut dyn PaymentProvider, op: &Op) -> Result<Done, Bil
             coupon,
         } => {
             let m = w.ensure_member(user)?;
-            let plan = w.ensure_plan(plan)?;
             let returning = !w.engine.member(m)?.subscriptions.is_empty();
+            // The plan row is what the member saw; its trial may have changed
+            // since the engine first met the plan.
+            let trial = if returning { 0 } else { plan.trial_days };
+            let plan = w.ensure_plan(plan)?;
             let opts = SubscribeOptions {
-                trial_days: trial_days.or(returning.then_some(0)),
+                trial_days: Some(trial_days.unwrap_or(trial)),
                 coupon: coupon.map(CouponId),
             };
             w.engine.subscribe(p, m, plan, opts, at, key)?;

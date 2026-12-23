@@ -86,6 +86,8 @@ pub fn test_config(dir: &std::path::Path) -> Config {
         argon2_m_kib: 8,
         argon2_t: 1,
         x264_preset: "ultrafast".into(),
+        payments: studio::billing::payments::PaymentsChoice::Test,
+        billing_clock_control: true,
         ..Config::default()
     }
 }
@@ -211,6 +213,18 @@ impl Harness {
             cookie: format!("__Host-studio_session={token}"),
             csrf,
         }
+    }
+
+    /// Restart: everything in memory is gone, the files are opened again.
+    pub async fn restart(self) -> Harness {
+        let Harness { state, app, dir } = self;
+        let cfg = state.cfg.clone();
+        drop(app);
+        state.db.close().await;
+        drop(state);
+        let state = AppState::open(cfg).await.expect("state");
+        let app = studio::routes::app(state.clone());
+        Harness { state, app, dir }
     }
 
     pub fn operator(&self) -> Vec<(String, String)> {
