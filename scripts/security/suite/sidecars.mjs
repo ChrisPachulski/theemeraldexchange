@@ -380,17 +380,17 @@ async function drive(site, trigger, { host, party, first = true, body = FEED, ta
 }
 const report = (r) => {
   if (!r.sent) return unsure(r.site, 'the suite could not make it send a request')
-  if (r.took.length) fail('outbound', 'site', r.site, `${r.took.join('; ')}. ${r.party} chooses where`)
+  // A line per way of going wrong, since each is repaired on its own.
+  const ways = new Map()
+  for (const t of r.took) { const k = /DNS/.test(t) ? 'name' : /redirect/.test(t) ? 'redirect' : 'given'; ways.set(k, [...(ways.get(k) ?? []), t]) }
+  for (const took of ways.values()) fail('outbound', 'site', r.site, `${took.join('; ')}. ${r.party} chooses where`)
   const t = r.table
   if (!t) return
-  // One guard usually serves several sites; the same gaps are one finding.
   const all = [...new Set([...t.literal, ...t.resolved])]
   const odd = all.filter((a) => !t.literal.includes(a) || !t.resolved.includes(a))
   if (all.length) {
     const what = `the address guard lets through ${all.length} refused addresses: ${all.join(' ')}${odd.length ? ` (${odd.join(' ')} only ${odd.every((a) => t.resolved.includes(a)) ? 'when a name resolves there' : 'as a URL'})` : ''}`
-    const same = findings.find((f) => f.kind === 'address' && f.what === what)
-    if (same) same.where += `, ${r.site}`
-    else fail('outbound', 'address', r.site, what)
+    fail('outbound', 'address', r.site, what)
   }
 }
 const siteOf = (crate, re) => {
