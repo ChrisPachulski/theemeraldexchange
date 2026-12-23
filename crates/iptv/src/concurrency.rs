@@ -13,6 +13,8 @@ use tokio::time::Instant;
 
 /// Covers the remux's eighty-second window and buffered fetch gaps.
 pub const REMUX_IDLE_MS: u64 = 90_000;
+/// Viewers of one member who may watch a channel over its one connection.
+const SHARED_VIEWERS: usize = 4;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -28,6 +30,15 @@ impl Kind {
     fn is_live(self) -> bool {
         matches!(self, Kind::Live | Kind::Remux)
     }
+}
+
+/// The provider connections or files `sessions` use: a member's viewers of one
+/// remuxed channel share one.
+fn sources<'a>(sessions: impl Iterator<Item = &'a Session>) -> usize {
+    let mut shared = std::collections::HashSet::new();
+    sessions
+        .filter(|s| s.kind != Kind::Remux || shared.insert((&s.sub, &s.resource_id)))
+        .count()
 }
 
 /// The session view the sessions widget and the 429 payload carry.
@@ -137,30 +148,40 @@ impl Tracker {
             s.last_seen = now;
             return Ok(());
         }
-        let replaced: Vec<String> = sessions
+        let same =
+            |s: &Session| s.sub == a.sub && s.kind == a.kind && s.resource_id == a.resource_id;
+        let shares = |s: &Session| a.kind == Kind::Remux && same(s);
+        let mut replaced: Vec<String> = sessions
             .values()
             .filter(|s| {
-                s.sub == a.sub
-                    && ((s.kind == a.kind && s.resource_id == a.resource_id)
-                        || (a.replace_live && a.kind.is_live() && s.kind.is_live()))
+                !shares(s)
+                    && (same(s)
+                        || (s.sub == a.sub
+                            && a.replace_live
+                            && a.kind.is_live()
+                            && s.kind.is_live()))
             })
             .map(|s| s.session_id.clone())
             .collect();
+        // One viewer too many: the one not heard from for longest makes room.
+        let mut viewers: Vec<&Session> = sessions.values().filter(|s| shares(s)).collect();
+        viewers.sort_by_key(|s| std::cmp::Reverse((s.last_seen, s.started_at)));
+        let extra = viewers.iter().skip(SHARED_VIEWERS - 1);
+        replaced.extend(extra.map(|s| s.session_id.clone()));
+        // Joining a running channel takes nothing more.
         let remaining = || {
             sessions
                 .values()
-                .filter(|s| !replaced.contains(&s.session_id))
+                .filter(|s| !replaced.contains(&s.session_id) && !shares(s))
         };
         if let Some(cap) = a.kind_cap {
-            let count = remaining()
-                .filter(|s| {
-                    if a.kind.is_live() {
-                        s.kind.is_live()
-                    } else {
-                        s.kind == a.kind
-                    }
-                })
-                .count();
+            let count = sources(remaining().filter(|s| {
+                if a.kind.is_live() {
+                    s.kind.is_live()
+                } else {
+                    s.kind == a.kind
+                }
+            }));
             if count >= cap {
                 return Err(Limit {
                     limit: cap,
@@ -169,7 +190,7 @@ impl Tracker {
                 });
             }
         }
-        let count = remaining().count();
+        let count = sources(remaining());
         if count >= self.cap {
             return Err(Limit {
                 limit: self.cap,
@@ -204,13 +225,29 @@ impl Tracker {
     }
 
     /// The session for (sub, kind, resourceId), the tuple try_acquire dedupes
-    /// on. Byte routes know these, not the opaque grant session id.
+    /// on. Byte routes know these, not the opaque grant session id. Of several
+    /// viewers sharing a channel, the last one heard from.
     pub fn find(&self, sub: &str, kind: Kind, resource_id: &str) -> Option<Session> {
         self.lock()
             .0
             .values()
-            .find(|s| s.sub == sub && s.kind == kind && s.resource_id == resource_id)
+            .filter(|s| s.sub == sub && s.kind == kind && s.resource_id == resource_id)
+            .max_by_key(|s| s.last_seen)
             .cloned()
+    }
+
+    /// End every viewer of a shared channel when none has been heard from for
+    /// `quiet_ms`. True when nobody is left.
+    pub fn release_quiet(&self, sub: &str, kind: Kind, resource_id: &str, quiet_ms: u64) -> bool {
+        let (mut sessions, now) = self.lock();
+        let ours = |s: &Session| s.sub == sub && s.kind == kind && s.resource_id == resource_id;
+        let watched = sessions
+            .values()
+            .any(|s| ours(s) && now.saturating_sub(s.last_seen) < quiet_ms);
+        if !watched {
+            sessions.retain(|_, s| !ours(s));
+        }
+        !watched
     }
 
     /// Refresh the matching session; true when one was found. Does not sweep
@@ -220,7 +257,8 @@ impl Tracker {
         let mut sessions = self.sessions.lock().unwrap();
         match sessions
             .values_mut()
-            .find(|s| s.sub == sub && s.kind == kind && s.resource_id == resource_id)
+            .filter(|s| s.sub == sub && s.kind == kind && s.resource_id == resource_id)
+            .max_by_key(|s| s.last_seen)
         {
             Some(s) => {
                 s.last_seen = now;
@@ -399,12 +437,46 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn a_remux_regrant_supersedes_instead_of_tripping_the_kind_cap() {
-        let t = Tracker::new(4, 30_000);
+    async fn a_members_viewers_of_one_channel_share_its_slot_up_to_four() {
+        let t = Tracker::new(2, 30_000);
         let remux = |id: &str| with(base("u1", id), Kind::Remux, "10", Some(1));
-        assert!(t.try_acquire(remux("s1")).is_ok());
-        assert!(t.try_acquire(remux("s2")).is_ok());
-        assert_eq!(t.size(), 1);
+        for id in ["s1", "s2", "s3", "s4"] {
+            assert!(t.try_acquire(remux(id)).is_ok(), "{id}");
+            wait(1).await;
+        }
+        assert_eq!(ids(&t), ["s1", "s2", "s3", "s4"]);
+        t.heartbeat("s1");
+        assert!(t.try_acquire(remux("s5")).is_ok());
+        assert_eq!(ids(&t), ["s1", "s3", "s4", "s5"], "s2 was quiet longest");
+
+        // Together they are one connection to everybody else.
+        let other = |id: &str, rid: &str, cap| with(base("u2", id), Kind::Remux, rid, Some(cap));
+        let err = t.try_acquire(other("o", "11", 1)).unwrap_err();
+        assert_eq!((err.limit, err.current), (1, 1));
+        assert!(t.try_acquire(other("o", "11", 2)).is_ok());
+        assert!(t.try_acquire(base("u3", "full")).is_err());
+
+        // The member's next channel takes the place of all of them.
+        let mut next = with(base("u1", "next"), Kind::Remux, "12", Some(2));
+        next.replace_live = true;
+        assert!(t.try_acquire(next).is_ok());
+        assert_eq!(ids(&t), ["next", "o"]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_shared_channel_nobody_is_heard_from_is_released() {
+        let t = Tracker::new(4, 90_000);
+        for id in ["s1", "s2"] {
+            let a = with(base("u1", id), Kind::Remux, "10", None);
+            t.try_acquire(a).unwrap();
+        }
+        wait(20_000).await;
+        t.heartbeat("s2");
+        assert!(!t.release_quiet("u1", Kind::Remux, "10", 20_000));
+        assert_eq!(ids(&t), ["s1", "s2"]);
+        wait(20_000).await;
+        assert!(t.release_quiet("u1", Kind::Remux, "10", 20_000));
+        assert_eq!(t.size(), 0);
     }
 
     #[tokio::test(start_paused = true)]

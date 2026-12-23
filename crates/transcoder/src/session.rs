@@ -46,6 +46,12 @@ const WARM_IDLE_POLL: Duration = Duration::from_secs(10);
 const WARM_EXTS: &[&str] = &["mkv", "mp4", "m4v", "mov", "ts", "webm", "avi"];
 /// Grace period between SIGTERM and SIGKILL.
 const KILL_GRACE: Duration = Duration::from_secs(5);
+/// How often a running ffmpeg's new segments are checked to hold media (see
+/// [`OutputWatch`]).
+const OUTPUT_CHECK_INTERVAL: Duration = Duration::from_secs(1);
+/// How long a session whose client has nothing left to play waits for room on
+/// the scratch disk: past the idle reap of a session somebody just left.
+const SCRATCH_WAIT: Duration = Duration::from_secs(45);
 /// Supervisor restart cap before a session is declared failed.
 const MAX_RESTARTS: u32 = 3;
 /// A child that ran at least this long before dying is considered to have been
@@ -806,7 +812,7 @@ const STDERR_DRAIN_TIMEOUT: Duration = Duration::from_millis(500);
 const COPY_START_PROBE_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// ffmpeg's arguments to list the one packet a stream copy starts with.
-pub(crate) fn copy_start_args(path: &str, start_secs: u64) -> Vec<String> {
+pub(crate) fn copy_start_args(path: &str, start_secs: u64, start_millis: u32) -> Vec<String> {
     let mut a: Vec<String> = [
         "-v",
         "error",
@@ -814,7 +820,7 @@ pub(crate) fn copy_start_args(path: &str, start_secs: u64) -> Vec<String> {
         "-copyts",
         "-start_at_zero",
         "-ss",
-        &start_secs.to_string(),
+        &crate::args::input_seek(start_secs, start_millis, None).unwrap_or_else(|| "0".into()),
     ]
     .map(String::from)
     .into();
@@ -829,8 +835,13 @@ pub(crate) fn copy_start_args(path: &str, start_secs: u64) -> Vec<String> {
 /// asked to start at `start_secs`: the keyframe before it. ffmpeg itself is
 /// asked, with the seek the session uses, so the two cannot disagree. Reads
 /// one packet; `None` on any failure or after [`COPY_START_PROBE_TIMEOUT`].
-async fn copy_start_secs(ffmpeg_bin: &str, path: &str, start_secs: u64) -> Option<f64> {
-    let args = copy_start_args(path, start_secs);
+async fn copy_start_secs(
+    ffmpeg_bin: &str,
+    path: &str,
+    start_secs: u64,
+    start_millis: u32,
+) -> Option<f64> {
+    let args = copy_start_args(path, start_secs, start_millis);
     let mut cmd = launch::command(Tool::Ffmpeg, ffmpeg_bin, &args).ok()?;
     cmd.stdin(std::process::Stdio::null())
         .stderr(std::process::Stdio::null());
@@ -894,11 +905,17 @@ struct DamageCut {
 /// Nothing ahead of the damage is skipped: the resume point is the end of
 /// what stays, so the tolerant child at worst writes again what was cut.
 fn plan_damage_cut(playlist: &str, current_first: u64, max_served: Option<u64>) -> DamageCut {
-    let lines: Vec<&str> = playlist.lines().collect();
-    // (line of the URI, segment index, EXTINF seconds), in playlist order.
-    let mut entries: Vec<(usize, u64, f64)> = Vec::new();
+    let entries = listed_segments(playlist);
+    let keep = entries.len().saturating_sub(2);
+    cut_playlist(playlist, &entries, keep, current_first, max_served)
+}
+
+/// The segments a playlist lists, in its order: (line of the URI, segment
+/// index, EXTINF seconds).
+fn listed_segments(playlist: &str) -> Vec<(usize, u64, f64)> {
+    let mut entries = Vec::new();
     let mut extinf = 0.0;
-    for (n, line) in lines.iter().enumerate() {
+    for (n, line) in playlist.lines().enumerate() {
         if let Some(rest) = line.strip_prefix("#EXTINF:") {
             extinf = rest
                 .split(',')
@@ -910,17 +927,25 @@ fn plan_damage_cut(playlist: &str, current_first: u64, max_served: Option<u64>) 
             extinf = 0.0;
         }
     }
+    entries
+}
+
+/// `playlist` cut after its first `keep` entries, or later: an earlier
+/// child's segments and those a client fetched always stay.
+fn cut_playlist(
+    playlist: &str,
+    entries: &[(usize, u64, f64)],
+    keep: usize,
+    current_first: u64,
+    max_served: Option<u64>,
+) -> DamageCut {
+    let lines: Vec<&str> = playlist.lines().collect();
     let earlier = entries.iter().filter(|e| e.1 < current_first).count();
     let served = entries
         .iter()
         .filter(|e| max_served.is_some_and(|m| e.1 <= m))
         .count();
-    let keep = entries
-        .len()
-        .saturating_sub(2)
-        .max(earlier)
-        .max(served)
-        .min(entries.len());
+    let keep = keep.max(earlier).max(served).min(entries.len());
     let kept_secs = entries[..keep]
         .iter()
         .filter(|e| e.1 >= current_first)
@@ -935,6 +960,110 @@ fn plan_damage_cut(playlist: &str, current_first: u64, max_served: Option<u64>) 
         playlist,
         kept_secs,
     }
+}
+
+/// What the supervisor has seen the current ffmpeg write.
+///
+/// ffmpeg's HLS muxer drops a failed write: on a full disk it goes on listing
+/// segments that are empty files, prints nothing and exits 0 (seen on 9.0.2).
+/// Players got 200s without a picture and nothing was logged, so the segments
+/// are looked at here.
+#[derive(Default)]
+struct OutputWatch {
+    /// First segment number not yet seen to hold media.
+    next: u64,
+    /// The newest playlist whose segments all held media. A full disk can
+    /// empty the playlist itself, and with it the list of the good segments.
+    playlist: String,
+}
+
+impl OutputWatch {
+    /// Whether ffmpeg claims media in `dir` that is not there. `exited`: it is
+    /// gone, so no file is about to be filled.
+    async fn write_failed(&mut self, dir: &std::path::Path, exited: bool) -> bool {
+        let Ok(text) = tokio::fs::read_to_string(dir.join("index.m3u8")).await else {
+            return false;
+        };
+        let entries = listed_segments(&text);
+        for (line, index, secs) in &entries {
+            if *index < self.next {
+                continue;
+            }
+            // A zero-length entry is a refused start, not a failed write
+            // (see begin_untimed_retry).
+            let name = text.lines().nth(*line).unwrap_or_default().trim();
+            if *secs > 0.0 && is_empty_file(&dir.join(name)).await {
+                return true;
+            }
+            self.next = index + 1;
+        }
+        if !entries.is_empty() {
+            self.playlist = text;
+            return false;
+        }
+        // The playlist came out empty too. One empty segment may be about to
+        // be filled, unless ffmpeg is gone; two are not.
+        text.is_empty() && empty_segments(dir).await > usize::from(!exited)
+    }
+}
+
+async fn is_empty_file(path: &std::path::Path) -> bool {
+    tokio::fs::metadata(path)
+        .await
+        .is_ok_and(|m| m.is_file() && m.len() == 0)
+}
+
+async fn empty_segments(dir: &std::path::Path) -> usize {
+    let mut n = 0;
+    if let Ok(mut rd) = tokio::fs::read_dir(dir).await {
+        while let Ok(Some(entry)) = rd.next_entry().await {
+            let name = entry.file_name();
+            let segment = name.to_str().is_some_and(|n| segment_index(n).is_some());
+            n += usize::from(segment && is_empty_file(&entry.path()).await);
+        }
+    }
+    n
+}
+
+/// How the supervisor deals with a scratch disk that has run full.
+#[derive(Clone)]
+struct Scratch {
+    /// Whether the disk under a session's dir can take more segments.
+    has_room: Arc<dyn Fn(&std::path::Path) -> bool + Send + Sync>,
+    check_every: Duration,
+    give_up_after: Duration,
+}
+
+impl Default for Scratch {
+    fn default() -> Self {
+        Scratch {
+            has_room: Arc::new(disk_has_room),
+            check_every: OUTPUT_CHECK_INTERVAL,
+            give_up_after: SCRATCH_WAIT,
+        }
+    }
+}
+
+/// Room for a few dozen segments of the largest films (512 MB), or a
+/// twentieth of a small disk. Unknown reads as room: the restart cap bounds
+/// what follows.
+fn disk_has_room(dir: &std::path::Path) -> bool {
+    use std::os::unix::ffi::OsStrExt;
+    let Ok(path) = std::ffi::CString::new(dir.as_os_str().as_bytes()) else {
+        return true;
+    };
+    // SAFETY: `path` is NUL-terminated and outlives the call; statvfs only
+    // writes the struct it is given, for which all-zero is a valid value.
+    let (rc, fs) = unsafe {
+        let mut fs: libc::statvfs = std::mem::zeroed();
+        (libc::statvfs(path.as_ptr(), &mut fs), fs)
+    };
+    if rc != 0 {
+        return true;
+    }
+    #[allow(clippy::unnecessary_cast)] // u32 on macOS, u64 on Linux
+    let (free, total, unit) = (fs.f_bavail as u64, fs.f_blocks as u64, fs.f_frsize as u64);
+    free.saturating_mul(unit) >= (total.saturating_mul(unit) / 20).min(512 << 20)
 }
 
 /// Whether the playlist at `manifest` lists segments and none of them holds
@@ -1053,6 +1182,7 @@ pub struct SessionManager {
     /// rather than on the session because a child can print and die before
     /// its session is in the map. See [`SessionManager::begin_damage_repair`].
     stderr_watch: Arc<std::sync::Mutex<HashMap<SessionId, StderrWatch>>>,
+    scratch: Scratch,
     /// Sessions with a backfill seek in flight: AVPlayer asks for several
     /// segments at once, and each must not start its own respawn.
     backfilling: Arc<Mutex<std::collections::HashSet<SessionId>>>,
@@ -1082,6 +1212,7 @@ impl SessionManager {
             hot_dirs: Arc::new(Mutex::new(std::collections::VecDeque::new())),
             sidecar_tasks: Arc::new(std::sync::Mutex::new(HashMap::new())),
             stderr_watch: Arc::new(std::sync::Mutex::new(HashMap::new())),
+            scratch: Scratch::default(),
             backfilling: Arc::new(Mutex::new(std::collections::HashSet::new())),
         }
     }
@@ -2686,7 +2817,9 @@ impl SessionManager {
     /// holding the sessions lock across the wait.
     pub async fn segment_exists(&self, id: &str, name: &str) -> bool {
         match self.asset_path(id, name).await {
-            Some(path) => tokio::fs::try_exists(&path).await.unwrap_or(false),
+            // An empty file is one whose bytes have not been (or never will
+            // be, on a full disk) written.
+            Some(path) => tokio::fs::metadata(&path).await.is_ok_and(|m| m.len() > 0),
             None => false,
         }
     }
@@ -2865,7 +2998,7 @@ impl SessionManager {
         if exit_code.is_none() {
             return false;
         }
-        let (dir, input, current_first, start_secs, max_served, keyframe_secs) = {
+        let (dir, input, current_first, start_secs, start_millis, max_served, keyframe_secs) = {
             let guard = self.sessions.lock().await;
             let Some(s) = guard.get(id) else {
                 return false;
@@ -2904,6 +3037,7 @@ impl SessionManager {
                 s.input_path.clone(),
                 s.start_number,
                 s.start_secs,
+                s.start_millis,
                 s.max_served_segment,
                 s.keyframe_secs,
             )
@@ -2930,31 +3064,9 @@ impl SessionManager {
             tracing::warn!(session = %id, error = %e, "damage repair could not rewrite the playlist");
             return false;
         }
-        // The dead copy began at the keyframe before the second it was asked
-        // for. Counting from the second instead would skip that much film and
-        // put every later subtitle out by it.
-        // A copy spawned with the exact seek began on that keyframe, by
-        // construction; asking ffmpeg with the whole second would name a
-        // different one (often a GOP earlier, see args::COPY_SEEK_BACKOFF_SECS).
-        let began = if let Some(keyframe) = keyframe_secs {
-            keyframe
-        } else if start_secs == 0 {
-            0.0
-        } else {
-            match copy_start_secs(&self.ffmpeg_bin, &input, start_secs).await {
-                Some(began) => began,
-                None => {
-                    // Not silent: from here the join may be off by up to one
-                    // keyframe interval (the copy began before `start_secs`).
-                    tracing::warn!(
-                        session = %id,
-                        start_secs,
-                        "could not read where the damaged copy began; resuming from the second it was asked for"
-                    );
-                    start_secs as f64
-                }
-            }
-        };
+        let began = self
+            .copy_began(id, &input, start_secs, start_millis, keyframe_secs)
+            .await;
         let resume = began + cut.kept_secs;
         let mut guard = self.sessions.lock().await;
         let Some(s) = guard.get_mut(id) else {
@@ -3005,6 +3117,173 @@ impl SessionManager {
             );
         }
         true
+    }
+
+    /// Title time of the first picture of a stream copy started at
+    /// `start_secs` + `start_millis`.
+    ///
+    /// The copy began at the keyframe before the time it was asked for.
+    /// Counting from that time instead would skip that much film and put every
+    /// later subtitle out by it. A copy spawned with the exact seek began on
+    /// that keyframe, by construction; asking ffmpeg with the whole second
+    /// would name a different one (often a GOP earlier, see
+    /// args::COPY_SEEK_BACKOFF_SECS).
+    async fn copy_began(
+        &self,
+        id: &str,
+        input: &str,
+        start_secs: u64,
+        start_millis: u32,
+        keyframe_secs: Option<f64>,
+    ) -> f64 {
+        if let Some(keyframe) = keyframe_secs {
+            return keyframe;
+        }
+        if start_secs == 0 && start_millis == 0 {
+            return 0.0;
+        }
+        if let Some(began) =
+            copy_start_secs(&self.ffmpeg_bin, input, start_secs, start_millis).await
+        {
+            return began;
+        }
+        // Not silent: from here the join may be off by up to one keyframe
+        // interval (the copy began before the time it was asked for).
+        tracing::warn!(
+            session = %id,
+            start_secs,
+            "could not read where the copy began; resuming from the second it was asked for"
+        );
+        start_secs as f64 + f64::from(start_millis) / 1000.0
+    }
+
+    /// Whether the current ffmpeg's segments come out empty (see
+    /// [`OutputWatch`]). Not asked of a live channel, whose segments are
+    /// deleted as it goes.
+    async fn write_failed(&self, id: &str, watch: &mut OutputWatch, exited: bool) -> bool {
+        let dir = match self.sessions.lock().await.get(id) {
+            Some(s) if !crate::args::is_live_media_kind(&s.info_kind) => s.dir.clone(),
+            _ => return false,
+        };
+        watch.write_failed(&dir, exited).await
+    }
+
+    /// Resolves once [`write_failed`](Self::write_failed) says so.
+    async fn until_write_fails(&self, id: &str, watch: &mut OutputWatch) {
+        let mut checks = tokio::time::interval(self.scratch.check_every);
+        checks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        checks.tick().await;
+        while !self.write_failed(id, watch, false).await {
+            checks.tick().await;
+        }
+    }
+
+    /// The (dead) ffmpeg's last segments never reached the disk: cut the
+    /// playlist back to what did, remove the rest, and leave the session so
+    /// that a crash respawn goes on from there. The segment before the first
+    /// empty one is where the disk ran out, so it goes too unless a client has
+    /// it. A client polling meanwhile sees the good segments, or "not ready".
+    async fn cut_unwritten(&self, id: &str, watch: &OutputWatch) {
+        let snapshot = self.sessions.lock().await.get(id).map(|s| {
+            (
+                s.dir.clone(),
+                s.input_path.clone(),
+                s.plan.reencodes_video(),
+                s.start_number,
+                (s.start_secs, s.start_millis, s.keyframe_secs),
+                s.max_served_segment,
+            )
+        });
+        let Some((dir, input, reencodes, first, started, served)) = snapshot else {
+            return;
+        };
+        let path = dir.join("index.m3u8");
+        let on_disk = tokio::fs::read_to_string(&path).await.unwrap_or_default();
+        let text = if listed_segments(&on_disk).is_empty() {
+            &watch.playlist
+        } else {
+            &on_disk
+        };
+        let mut entries = listed_segments(text);
+        for (n, (line, ..)) in entries.iter().enumerate() {
+            let name = text.lines().nth(*line).unwrap_or_default().trim();
+            if is_empty_file(&dir.join(name)).await {
+                entries.truncate(n);
+                break;
+            }
+        }
+        let keep = entries.len().saturating_sub(1);
+        let cut = cut_playlist(text, &entries, keep, first, served);
+        let kept = listed_segments(cut.playlist.as_deref().unwrap_or_default());
+        let last_kept = kept.last().map(|e| e.1);
+
+        // Files first: the playlist may need the room.
+        if let Ok(mut rd) = tokio::fs::read_dir(&dir).await {
+            while let Ok(Some(entry)) = rd.next_entry().await {
+                let name = entry.file_name();
+                let unwritten = match name.to_str().and_then(segment_index) {
+                    Some(index) => last_kept.is_none_or(|last| index > last),
+                    None => name == "init.mp4" && is_empty_file(&entry.path()).await,
+                };
+                if unwritten {
+                    let _ = tokio::fs::remove_file(entry.path()).await;
+                }
+            }
+        }
+        let written = match &cut.playlist {
+            None => match tokio::fs::remove_file(&path).await {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+                _ => Ok(()),
+            },
+            // A prefix of what is there needs no room.
+            Some(text) if on_disk.starts_with(text.as_str()) => {
+                match tokio::fs::OpenOptions::new().write(true).open(&path).await {
+                    Ok(f) => f.set_len(text.len() as u64).await,
+                    Err(e) => Err(e),
+                }
+            }
+            Some(text) => tokio::fs::write(&path, text).await,
+        };
+        if let Err(e) = written {
+            tracing::warn!(session = %id, error = %e, "could not cut the playlist back to what was written");
+        }
+        // A copy's segments are as long as its source's keyframes are apart:
+        // go on from the time the kept ones end, a hair later so that ffmpeg
+        // picks the keyframe there and not the one before.
+        let (start_secs, start_millis, keyframe) = started;
+        let resume = if reencodes || (start_secs == 0 && cut.kept_secs == 0.0) {
+            None
+        } else {
+            let began = self
+                .copy_began(id, &input, start_secs, start_millis, keyframe)
+                .await;
+            Some(began + cut.kept_secs + 0.05)
+        };
+        tracing::warn!(
+            session = %id,
+            kept_segments = kept.len(),
+            "ffmpeg's segments are empty files: the scratch disk is full or failing"
+        );
+        if let Some(s) = self.sessions.lock().await.get_mut(id) {
+            s.repair_resume_secs = resume;
+            // It got further, so this is not a crash loop.
+            if last_kept.is_some_and(|last| last >= first) {
+                s.restarts = 0;
+            }
+        }
+    }
+
+    /// Whether the client of `id` still has segments ahead of the last one it
+    /// fetched.
+    async fn has_unplayed(&self, id: &str) -> bool {
+        let (path, served) = match self.sessions.lock().await.get(id) {
+            Some(s) => (s.manifest_path(), s.max_served_segment),
+            None => return false,
+        };
+        let text = tokio::fs::read_to_string(path).await.unwrap_or_default();
+        listed_segments(&text)
+            .last()
+            .is_some_and(|last| served.is_none_or(|s| last.1 > s))
     }
 
     /// Kill the current ffmpeg (if any) and respawn a fresh one for `id`.
@@ -3219,7 +3498,13 @@ impl SessionManager {
             loop {
                 slot = match slot {
                     ChildSlot::Running(mut child) => {
+                        let mut watch = OutputWatch::default();
                         tokio::select! {
+                            _ = this.until_write_fails(&id, &mut watch) => {
+                                kill_child(&mut child, &id).await;
+                                this.cut_unwritten(&id, &watch).await;
+                                ChildSlot::ScratchFull
+                            }
                             status = child.wait() => {
                                 // A CLEAN exit (status 0) means ffmpeg reached
                                 // EOF — the transcode is COMPLETE, not crashed.
@@ -3227,7 +3512,11 @@ impl SessionManager {
                                 // seg_00000 and yank the segments the player is
                                 // still draining; park instead and let the idle
                                 // reaper (or a later seek) collect the session.
-                                if matches!(status.as_ref(), Ok(st) if st.success()) {
+                                // But a full disk ends in a clean exit too.
+                                if this.write_failed(&id, &mut watch, true).await {
+                                    this.cut_unwritten(&id, &watch).await;
+                                    ChildSlot::ScratchFull
+                                } else if matches!(status.as_ref(), Ok(st) if st.success()) {
                                     tracing::info!(
                                         session = %id,
                                         "ffmpeg completed (clean exit); keeping segments for drain"
@@ -3316,6 +3605,65 @@ impl SessionManager {
                         }
                         None => return,
                     },
+
+                    // The scratch disk took no more. Room comes back when a
+                    // session somebody left is reaped (or this one is: stop()
+                    // reaches it here). A client with segments still to play
+                    // keeps its session however long that takes; one with
+                    // none gets a 404 after a while and asks again.
+                    ChildSlot::ScratchFull => {
+                        let since = tokio::time::Instant::now();
+                        let mut checks = tokio::time::interval(this.scratch.check_every);
+                        loop {
+                            tokio::select! {
+                                _ = checks.tick() => {}
+                                cmd = ctl.recv() => match cmd {
+                                    Some(SessionCmd::Restart { ack }) => {
+                                        match this.respawn(&id, RespawnMode::Seek).await {
+                                            Respawn::Ok(new) => {
+                                                let _ = ack.send(true);
+                                                spawned_at = std::time::Instant::now();
+                                                break ChildSlot::Running(new);
+                                            }
+                                            Respawn::Failed => {
+                                                let _ = ack.send(false);
+                                                last_run = Duration::ZERO;
+                                                break ChildSlot::Crashed;
+                                            }
+                                            Respawn::Gone => {
+                                                let _ = ack.send(false);
+                                                return;
+                                            }
+                                        }
+                                    }
+                                    Some(SessionCmd::Shutdown { ack }) => {
+                                        let _ = ack.send(());
+                                        return;
+                                    }
+                                    None => return,
+                                }
+                            }
+                            let dir = match this.sessions.lock().await.get(&id) {
+                                Some(s) => s.dir.clone(),
+                                None => return,
+                            };
+                            if (this.scratch.has_room)(&dir) {
+                                last_run = Duration::ZERO;
+                                break ChildSlot::Crashed;
+                            }
+                            if since.elapsed() >= this.scratch.give_up_after
+                                && !this.has_unplayed(&id).await
+                            {
+                                tracing::warn!(
+                                    session = %id,
+                                    "the scratch disk stayed full; tearing down session"
+                                );
+                                this.sessions.lock().await.remove(&id);
+                                remove_dir_logged(&dir, &id, "scratch-full teardown").await;
+                                return;
+                            }
+                        }
+                    }
 
                     // Crashed (or a respawn failed): retry with backoff under
                     // the restart cap, or tear the session down at the cap — a
@@ -3407,6 +3755,8 @@ enum ChildSlot {
     Running(Child),
     /// Clean EOF: segments kept for the player to drain; revivable by seek.
     Completed,
+    /// ffmpeg was stopped because its segments did not reach the disk.
+    ScratchFull,
     /// Unexpected exit or failed respawn: retried under [`MAX_RESTARTS`].
     Crashed,
 }
@@ -4638,6 +4988,229 @@ mod tests {
         assert!(!served.contains("seg_00003.ts"), "{served}");
         mgr.stop(&id).await;
         assert!(mgr.media_playlist(&id).await.is_none());
+    }
+
+    /// Stub ffmpeg on a scratch disk that is full while `<tmp>/full` exists.
+    /// Then it does `when_full` (shell; `$d` is the session dir, `$last` the
+    /// playlist), which ends the way the real one does: silently. With room it
+    /// writes one good segment more, records its argv in `args2.txt` and stays.
+    fn write_full_disk_stub(tmp: &std::path::Path, when_full: &str) -> PathBuf {
+        let path = tmp.join("ffmpeg_full_disk_stub.sh");
+        let script = format!(
+            "#!/bin/sh\n\
+             for a in \"$@\"; do last=\"$a\"; done\n\
+             [ \"$last\" = - ] && exit 1\n\
+             case \"$last\" in */index.m3u8) ;; *) exit 0;; esac\n\
+             d=$(dirname \"$last\")\n\
+             if [ -e '{}/full' ]; then\n{when_full}\nfi\n\
+             n=0; while [ -e \"$d/seg_0000$n.ts\" ]; do n=$((n+1)); done\n\
+             printf 'seg' > \"$d/seg_0000$n.ts\"\n\
+             printf '#EXTINF:2.000000,\\nseg_0000%s.ts\\n' $n >> \"$last\"\n\
+             {{ printf '%s\\n' \"$@\"; echo {ARGV_END}; }} > \"$d/args2.txt\"\n\
+             exec sleep 30\n",
+            tmp.display()
+        );
+        let mut f = std::fs::File::create(&path).unwrap();
+        f.write_all(script.as_bytes()).unwrap();
+        f.sync_all().unwrap();
+        drop(f);
+        let mut perms = std::fs::metadata(&path).unwrap().permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(&path, perms).unwrap();
+        std::fs::write(tmp.join("full"), "").unwrap();
+        path
+    }
+
+    fn x264_plan() -> TranscodePlan {
+        let mut plan = remux_plan();
+        if let TranscodePlan::Transcode { video, .. } = &mut plan {
+            *video = crate::plan::VideoOp::EncodeH264 {
+                scale_to_height: None,
+                tone_map: false,
+                burn_subtitle_index: None,
+                source_height: None,
+            };
+        }
+        plan
+    }
+
+    /// Two listed segments, neither with a byte in it; ffmpeg runs on.
+    const NOTHING_WRITTEN: &str = ": > \"$d/seg_00000.ts\"; : > \"$d/seg_00001.ts\"\n\
+        printf '#EXTM3U\\n#EXTINF:2.000000,\\nseg_00000.ts\\n#EXTINF:2.000000,\\nseg_00001.ts\\n' > \"$last\"\n\
+        exec sleep 30";
+
+    /// Two whole segments, the one the disk ran out in, an empty one, and a
+    /// clean end of the title.
+    const FULL_MIDWAY: &str = "for i in 0 1 2; do printf 'seg' > \"$d/seg_0000$i.ts\"; done\n\
+        : > \"$d/seg_00003.ts\"\n\
+        printf '#EXTM3U\\n' > \"$last\"\n\
+        for i in 0 1 2 3; do printf '#EXTINF:2.000000,\\nseg_0000%s.ts\\n' $i >> \"$last\"; done\n\
+        echo '#EXT-X-ENDLIST' >> \"$last\"\n\
+        exit 0";
+
+    /// A manager whose disk has room once `<tmp>/full` is gone, and how often
+    /// it was asked: every count is one look by a session waiting for room.
+    fn full_disk_manager(
+        tmp: &tempfile::TempDir,
+        ffmpeg: PathBuf,
+        give_up_after: Duration,
+    ) -> (SessionManager, Arc<AtomicU64>) {
+        let mut mgr = manager_with_stub(tmp, ffmpeg);
+        let looks = Arc::new(AtomicU64::new(0));
+        mgr.scratch = Scratch {
+            has_room: Arc::new({
+                let (looks, full) = (looks.clone(), tmp.path().join("full"));
+                move |_| {
+                    looks.fetch_add(1, Ordering::SeqCst);
+                    !full.exists()
+                }
+            }),
+            check_every: Duration::from_millis(20),
+            give_up_after,
+        };
+        (mgr, looks)
+    }
+
+    const NEVER: Duration = Duration::from_secs(3600);
+
+    /// Simulator seeds 121 and 175: another session filled the scratch disk,
+    /// ffmpeg wrote empty segments without a word, and the session answered
+    /// 200 for as long as the client asked.
+    #[tokio::test]
+    async fn a_session_on_a_full_scratch_disk_is_not_ready_and_plays_once_there_is_room() {
+        let tmp = tempfile::tempdir().unwrap();
+        let stub = write_full_disk_stub(tmp.path(), NOTHING_WRITTEN);
+        let (mgr, looks) = full_disk_manager(&tmp, stub, NEVER);
+        let resumed = StartOpts {
+            plan: x264_plan(),
+            start_secs: 6,
+            ..opts("/lib/a.mkv")
+        };
+        let id = mgr.start(resumed).await.unwrap();
+        let dir = session_dir(&mgr, &id).await;
+        wait_for(|| looks.load(Ordering::SeqCst) > 0).await;
+        // "Not ready", not a 200 over empty files.
+        assert!(mgr.media_playlist(&id).await.unwrap().is_err());
+        assert!(!mgr.segment_exists(&id, "seg_00000.ts").await);
+
+        std::fs::remove_file(tmp.path().join("full")).unwrap();
+        let args = wait_for_args(&dir.join("args2.txt"), |a| a.iter().any(|s| s == "-i")).await;
+        // From where it was to start.
+        assert_eq!(arg_after(&args, "-ss"), Some("6"));
+        assert_eq!(arg_after(&args, "-start_number"), Some("3"));
+        let served = String::from_utf8(mgr.media_playlist(&id).await.unwrap().unwrap()).unwrap();
+        assert!(served.contains("seg_00000.ts"), "{served}");
+        assert!(mgr.segment_exists(&id, "seg_00000.ts").await);
+        mgr.stop(&id).await;
+    }
+
+    #[tokio::test]
+    async fn a_disk_that_fills_midway_keeps_what_was_written_and_goes_on_from_there() {
+        let tmp = tempfile::tempdir().unwrap();
+        let stub = write_full_disk_stub(tmp.path(), FULL_MIDWAY);
+        let (mgr, looks) = full_disk_manager(&tmp, stub, NEVER);
+        let id = mgr.start(h264_remux_opts("/lib/a.mkv")).await.unwrap();
+        let dir = session_dir(&mgr, &id).await;
+        wait_for(|| looks.load(Ordering::SeqCst) > 0).await;
+        // The clean exit is not the end of the film, and the segment the disk
+        // ran out in is not whole.
+        let served = String::from_utf8(mgr.media_playlist(&id).await.unwrap().unwrap()).unwrap();
+        assert!(served.contains("seg_00001.ts"), "{served}");
+        assert!(!served.contains("seg_00002.ts"), "{served}");
+        assert!(!mgr.sessions.lock().await[&id].finished);
+        assert!(!dir.join("seg_00002.ts").exists() && !dir.join("seg_00003.ts").exists());
+
+        std::fs::remove_file(tmp.path().join("full")).unwrap();
+        let args = wait_for_args(&dir.join("args2.txt"), |a| a.iter().any(|s| s == "-i")).await;
+        // The 4 s kept, and a hair to land on the keyframe there.
+        assert_eq!(arg_after(&args, "-ss"), Some("4.049"));
+        mgr.stop(&id).await;
+    }
+
+    #[tokio::test]
+    async fn a_disk_that_stays_full_ends_a_session_only_when_its_client_has_nothing_left() {
+        let gone = |mgr: &SessionManager, id: &str| {
+            mgr.sessions.try_lock().is_ok_and(|s| !s.contains_key(id))
+        };
+        let tmp = tempfile::tempdir().unwrap();
+        let stub = write_full_disk_stub(tmp.path(), NOTHING_WRITTEN);
+        let (mgr, _) = full_disk_manager(&tmp, stub, Duration::ZERO);
+        let id = mgr.start(h264_remux_opts("/lib/a.mkv")).await.unwrap();
+        wait_for(|| gone(&mgr, &id)).await;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let stub = write_full_disk_stub(tmp.path(), FULL_MIDWAY);
+        let (mgr, looks) = full_disk_manager(&tmp, stub, Duration::ZERO);
+        let id = mgr.start(h264_remux_opts("/lib/a.mkv")).await.unwrap();
+        mgr.note_segment_served(&id, "seg_00000.ts").await;
+        wait_for(|| looks.load(Ordering::SeqCst) > 5).await;
+        assert!(!gone(&mgr, &id), "one segment is still to be played");
+        mgr.note_segment_served(&id, "seg_00001.ts").await;
+        wait_for(|| gone(&mgr, &id)).await;
+    }
+
+    #[tokio::test]
+    async fn an_emptied_playlist_is_restored_from_the_last_good_one() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        let good = "#EXTM3U\n#EXTINF:2.0,\nseg_00000.ts\n#EXTINF:2.0,\nseg_00001.ts\n";
+        std::fs::write(dir.join("index.m3u8"), good).unwrap();
+        std::fs::write(dir.join("seg_00000.ts"), "seg").unwrap();
+        std::fs::write(dir.join("seg_00001.ts"), "seg").unwrap();
+        let mut watch = OutputWatch::default();
+        assert!(!watch.write_failed(dir, false).await);
+        std::fs::write(dir.join("index.m3u8"), "").unwrap();
+        // ffmpeg may be about to fill the one it has just opened.
+        std::fs::write(dir.join("seg_00002.ts"), "").unwrap();
+        assert!(!watch.write_failed(dir, false).await);
+        assert!(watch.write_failed(dir, true).await);
+        std::fs::write(dir.join("seg_00003.ts"), "").unwrap();
+        assert!(watch.write_failed(dir, false).await);
+        assert_eq!(watch.playlist, good);
+        // A refused start lists an empty segment of no length: not this.
+        std::fs::write(dir.join("index.m3u8"), "#EXTINF:0.000000,\nseg_00002.ts\n").unwrap();
+        assert!(!OutputWatch::default().write_failed(dir, true).await);
+    }
+
+    /// The cause of F5 with the real ffmpeg: no write of it succeeds (a file
+    /// size limit of 0 stands in for the full disk), it says nothing and exits
+    /// 0. The session must notice, and play once writes work again.
+    #[cfg(feature = "requires-ffmpeg")]
+    #[tokio::test]
+    async fn real_ffmpeg_on_a_full_disk_is_noticed_and_the_title_plays_afterwards() {
+        let Some(ffmpeg) = real_ffmpeg() else { return };
+        let tmp = tempfile::tempdir().unwrap();
+        let src = tmp.path().join("clip.mkv");
+        make_clip(&ffmpeg, 8, &["-c:a", "aac", src.to_str().unwrap()]);
+        let full = tmp.path().join("full");
+        std::fs::write(&full, "").unwrap();
+        let wrapper = tmp.path().join("limited_ffmpeg.sh");
+        std::fs::write(
+            &wrapper,
+            format!(
+                "#!/bin/sh\ntrap '' XFSZ\n[ -e '{}' ] && ulimit -f 0\nexec '{ffmpeg}' \"$@\"\n",
+                full.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let (mgr, looks) = full_disk_manager(&tmp, wrapper, NEVER);
+        let id = mgr
+            .start(h264_remux_opts(src.to_str().unwrap()))
+            .await
+            .unwrap();
+        wait_for(|| looks.load(Ordering::SeqCst) > 0).await;
+        assert!(mgr.media_playlist(&id).await.unwrap().is_err());
+
+        std::fs::remove_file(&full).unwrap();
+        let dir = session_dir(&mgr, &id).await;
+        wait_for(|| {
+            std::fs::read_to_string(dir.join("index.m3u8"))
+                .is_ok_and(|t| t.contains("#EXT-X-ENDLIST"))
+        })
+        .await;
+        assert!(!packet_times(&ffmpeg, &dir.join("seg_00000.ts"), "v:0").is_empty());
+        mgr.stop(&id).await;
     }
 
     #[tokio::test]
