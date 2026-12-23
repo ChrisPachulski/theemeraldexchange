@@ -101,7 +101,7 @@ async function pairAndOpenLive(page: Page) {
   const claim = await fetch(`${API}/api/auth/device/link/claim`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Origin: SITE, Cookie: await adminCookie() },
-    body: JSON.stringify({ code: await code.getAttribute('data-code') }),
+    body: JSON.stringify({ code: await code.getAttribute('data-code'), typed: true }),
   })
   expect(claim.status).toBe(200)
   await expect(page.getByRole('button', { name: /^Account/ })).toBeVisible({ timeout: 20_000 })

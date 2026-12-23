@@ -31,7 +31,10 @@ failed=0
 size() { wc -c < "$1" | tr -d ' '; }
 pass() { printf 'PASS  %-10s %s  %s bytes%s\n' "$1" "$2" "$(size "$2")" "${3:+  [$3]}"; }
 skip() { printf 'SKIP  %-10s %s\n' "$1" "$2"; }
-fail() { printf 'FAIL  %-10s %s\n' "$1" "$2"; failed=1; }
+fail() {
+  printf 'FAIL  %-10s %s\n' "$1" "$2"; failed=1
+  [ ! -s "$logs/$1.log" ] || tail -n 30 "$logs/$1.log" >&2
+}
 
 if [ ! -f "$assets/index.html" ]; then
   echo "build-clients: $assets has no index.html (build the web client first, or pass its output directory)" >&2
