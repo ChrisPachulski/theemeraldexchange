@@ -417,6 +417,12 @@ playlist response alone cannot establish that a picture was moving.
   agree. The session then restarts in place as a re-encode with `decimate`
   (back to 24 fps), and the channel starts that way for three hours.
   `IPTV_FEED_CHECK=0` turns this off with the other picture checks.
+- `IPTV_EARLY_START=1` lets a live channel start early once it has delivered
+  for ten minutes without a pause. It is off by default, and every channel then
+  starts on the long probe and four segments. A channel loses its early start
+  at its first pause or failure, until the end of the next day (UTC). To see whether it
+  is worth it here, export the launch summaries and run
+  `python3 scripts/early_start_worth.py remux-runs.csv`.
 
 - `provider_sent` on a saved launch is what the provider answered: `video`,
   `unreadable` (bytes that never opened as a picture), `refused` with its

@@ -3,7 +3,9 @@
    unit-tested directly; fast-refresh is irrelevant for these pure functions. */
 import { useEffect, useRef, useState } from 'react'
 import type HlsInstance from 'hls.js'
+import type { HlsConfig } from 'hls.js'
 import type { StreamGrant } from '../../lib/api/iptv'
+import { alignLiveStart, createLiveCushion, createLiveHold, isLiveRemux, withEarlyStart, withPromptPlaylists } from './liveCushion'
 import { canonicalLanguage, languageName, preferredTrackIndex } from '../../lib/playbackPrefs'
 import './IptvPlayer.css'
 
@@ -371,12 +373,16 @@ export function buildHlsConfig(vodHls: boolean) {
           maxBufferLength: 40,
           maxMaxBufferLength: 120,
           backBufferLength: 10,
-          // Gentle rate-based catch-up (default 1 = none): drifting
-          // slowly back to the sync window beats a hard seek.
-          maxLiveSyncPlaybackRate: 1.05,
+          // hls.js never touches playbackRate: the live cushion owns it
+          // (see liveCushion.ts). hls.js's catch-up runs in low-latency
+          // mode only, which is off above; 1 keeps it off in any mode.
+          maxLiveSyncPlaybackRate: 1,
         }),
   }
 }
+
+const CUSHION_PROGRESS = ['playing', 'timeupdate', 'waiting'] as const
+const CUSHION_INTERRUPT = ['pause', 'seeking'] as const
 
 // ── Fatal hls.js error recovery ──────────────────────────────────────
 //
@@ -989,14 +995,28 @@ export default function IptvPlayer({
           return
         }
         // engine === 'mse' — drive the <video> through hls.js below.
+        const live = !vodHls && grant.earlyStart === true && isLiveRemux(grant.url)
+        const sourceUrl = live ? withEarlyStart(grant.url) : grant.url
 
         // The last error response's body, read as it arrives: hls.js can abort
         // the XHR on a 4xx/5xx before handing over the error, and an aborted
         // XHR's responseText is empty, so the server's reason (an off-air
         // channel's channel_offline_upstream) would be lost to a race.
         let lastErrorResponse: { code: number; body: string } | null = null
-        const hls = new Hls({
+        const cushion = live ? createLiveCushion({ video, isCancelled: () => cancelled }) : null
+        const hold =
+          live && autoPlay
+            ? createLiveHold({ video, edge: () => hls.latestLevelDetails?.edge, play: () => safePlay(video) })
+            : null
+        const hls: HlsInstance = new Hls({
           ...buildHlsConfig(vodHls),
+          ...(cushion && {
+            pLoader: withPromptPlaylists(
+              Hls.DefaultConfig.loader as HlsConfig['pLoader'] & {},
+              () => hold?.isHolding() || cushion.isThin(),
+              (secs) => hold?.onListed(secs),
+            ),
+          }),
           xhrSetup: (xhr: XMLHttpRequest) => {
             xhr.addEventListener('readystatechange', () => {
               // A segment request is an arraybuffer, and reading its
@@ -1051,7 +1071,7 @@ export default function IptvPlayer({
           hls: {
             // Before the manifest parses, startLoad() has nothing to resume and
             // the player would hang on a startup retry; reload the source.
-            startLoad: () => (hls.levels.length > 0 ? hls.startLoad() : hls.loadSource(grant.url)),
+            startLoad: () => (hls.levels.length > 0 ? hls.startLoad() : hls.loadSource(sourceUrl)),
             recoverMediaError: () => hls.recoverMediaError(),
             swapAudioCodec: () => hls.swapAudioCodec(),
             destroy: () => hls.destroy(),
@@ -1131,7 +1151,16 @@ export default function IptvPlayer({
         video.addEventListener('playing', stallWatchdog.onProgress)
         video.addEventListener('timeupdate', stallWatchdog.onProgress)
 
-        attachHlsSource(hls, Hls.Events, video, grant.url, vodHls)
+        if (cushion) {
+          const alignStart = () => {
+            if (alignLiveStart(video)) hls.off(Hls.Events.FRAG_BUFFERED, alignStart)
+          }
+          hls.on(Hls.Events.FRAG_BUFFERED, alignStart)
+          for (const e of CUSHION_PROGRESS) video.addEventListener(e, cushion.onProgress)
+          for (const e of CUSHION_INTERRUPT) video.addEventListener(e, cushion.onInterrupt)
+        }
+
+        attachHlsSource(hls, Hls.Events, video, sourceUrl, vodHls)
         cleanupEngine = () => {
           stallWatchdog.cleanup()
           video.removeEventListener('waiting', stallWatchdog.onStall)
@@ -1140,10 +1169,19 @@ export default function IptvPlayer({
           video.removeEventListener('timeupdate', stallWatchdog.onProgress)
           video.removeEventListener('playing', onFatalProgress)
           video.removeEventListener('timeupdate', onFatalProgress)
+          hold?.cleanup()
+          if (cushion) {
+            for (const e of CUSHION_PROGRESS) video.removeEventListener(e, cushion.onProgress)
+            for (const e of CUSHION_INTERRUPT) video.removeEventListener(e, cushion.onInterrupt)
+            cushion.cleanup()
+          }
           hls.destroy()
         }
         updateHlsTracks()
         if (autoPlay) safePlay(video)
+        // WebKit lets an element play without a click once a click has played
+        // it: take that now, while the viewer's click still counts.
+        if (hold) video.pause()
         return
       }
 
