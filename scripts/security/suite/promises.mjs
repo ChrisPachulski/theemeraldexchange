@@ -18,6 +18,7 @@ import net from 'node:net'
 import os from 'node:os'
 import path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
+import { jail } from './services.mjs'
 import { environment, mediaDb } from './boot.mjs'
 import { MARK, SECRETS, hkdf, jweEncrypt, now, readPrincipal, sidecar, streamToken, thirdParty } from './common.mjs'
 
@@ -25,6 +26,7 @@ const [tree, outFile, kind, phase] = process.argv.slice(2)
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'suite-promises-'))
 process.on('uncaughtException', () => { if (phase === 'boots') process.exit(4) })
 process.on('unhandledRejection', () => {})
+for (const s of ['SIGTERM', 'SIGINT']) process.on(s, () => process.exit(5))
 
 const findings = new Map()
 const asked = []
@@ -91,6 +93,7 @@ function reply(host, method, url, headers, body) {
 }
 
 const over = {
+  ...(kind === 'rust' ? { ADMIN_SUBS: 'plex:5550000,google:5550000' } : {}),
   PLEX_SERVER_ID: 'suite-plex-server', ALLOW_UNSCOPED_PLEX_LOGIN: '0', ADMINS: 'suite-legacy-admin',
   // Behind no trusted proxy, and with a write allowance small enough to spend.
   ...(phase === 'unclaimed' ? { ADMIN_SUBS: '', ADMINS: '' } : {}),
@@ -133,9 +136,13 @@ if (kind === 'node') {
   env.EEX_TELEMETRY_DSN = ''
   fs.mkdirSync(path.join(dir, 'mux'), { recursive: true })
   mediaDb(tree, DatabaseSync, env.MEDIA_DB_PATH, ids)
-  const proc = child.spawn(process.env.SUITE_GATEWAY, ['--nocapture'], { cwd: dir, env: { PATH: process.env.PATH, HOME: dir, RUST_LOG: 'info', ...env, SECURITY_PROMISES_PORT: String(port), SECURITY_PROMISES_FAKE: base } })
+  // An older commit may not let its providers be pointed here: it is jailed,
+  // so what it sends them goes nowhere.
+  const j = await jail(dir)
+  const proc = child.spawn(process.env.SUITE_GATEWAY, ['--nocapture'], { cwd: dir, env: { PATH: process.env.PATH, HOME: dir, RUST_LOG: 'info', ...j.env, ...env, SECURITY_PROMISES_PORT: String(port), SECURITY_PROMISES_FAKE: base } })
   for (const s of [proc.stdout, proc.stderr]) s.on('data', (d) => said.push(d.toString()))
-  stop = () => proc.kill('SIGKILL')
+  stop = () => { proc.kill('SIGKILL'); j.close() }
+  process.on('exit', () => proc.kill('SIGKILL'))
   let dead = false
   proc.on('exit', () => { dead = true })
   for (let i = 0; i < 100; i++) {
@@ -194,12 +201,24 @@ async function plex(id, invite) {
   const cookie = cookieOf(r)
   return { r, sub: `plex:${id}`, id, cookie, in: Boolean(cookie) }
 }
+let plexWorks = false
+/** Signed in all the same where Plex cannot be played here: a members row and
+ *  the session cookie the server would have made. */
+async function placed(id, role = 'user') {
+  // (The Rust gateway asks Plex about a Plex member; about others it does not.)
+  const mode = kind === 'rust' ? 'google' : 'plex'
+  const sub = `${mode}:${id}`
+  if (id !== '5550000') db((d) => d.prepare("INSERT OR IGNORE INTO members (sub, display_name, role, auth_mode, joined_at) VALUES (?, ?, ?, ?, '2026-01-01T00:00:00.000Z')").run(sub, names[id] ?? `p${id}`, role, mode))
+  const cookie = `eex.session=${jweEncrypt(hkdf(SECRETS.SESSION_SECRET, 'eex/session/v1'), kind === 'rust' ? 'session-v1' : null, { sub, username: names[id] ?? `p${id}`, role, auth_mode: mode, iat: now(), exp: now() + 86400 })}`
+  const who = { r: { status: 0, headers: {}, body: '' }, sub, id, cookie }
+  who.in = await works(who)
+  return who
+}
 /** A new person whom the household's Plex server is shared with, signed in. */
 async function join(name) {
   const id = String(++next)
   if (name) names[id] = name
-  const invite = await invited()
-  const who = await plex(id, invite)
+  const who = plexWorks ? await plex(id, await invited()) : await placed(id)
   need(who.in, `a member with an invite cannot sign in here (${who.r.status} ${who.r.body.slice(0, 80)})`)
   shares.add(id)
   return who
@@ -239,12 +258,19 @@ const workosUser = () => `user_01${String(++next).padStart(24, '0')}`
 
 names[5550000] = 'suite-owner'
 shares.add('5550000')
-const owner = await plex('5550000')
+let owner = phase === 'boots' ? null : await plex('5550000')
+plexWorks = owner?.in ?? false
+if (!plexWorks && phase !== 'unclaimed') owner = await placed('5550000', 'admin')
 
+const save = (late) => fs.writeFileSync(outFile, JSON.stringify({ findings: [...findings.values()], asked, not_asked: late ? [...notAsked, { promise: 'the rest', why: 'time ran out' }] : notAsked }, null, 1))
+setTimeout(() => { save(true); process.exit(0) }, 200000)
 const { play } = await import('./promises-played.mjs')
-await play({ MARK, ODD, OWNER, SECRETS, app, appleSub, as, ask, cookieOf, db, dir, env: environment(dir, over), googleSub, hkdf, idToken, invited, inviteOf, join, jtiOf, jweEncrypt, link, log, member, names, need, now, ok, owner, phase, plex, role, said, shares, story, stranger, streamToken, tokenOf, tree, works, world, workosUser, fresh: () => String(++next) })
+try { await play({ MARK, ODD, OWNER, SECRETS, app, appleSub, as, ask, cookieOf, db, dir, env: environment(dir, over), googleSub, hkdf, idToken, invited, inviteOf, join, jtiOf, jweEncrypt, link, log, member, names, need, now, ok, owner, phase, placed, plex, plexWorks, role, said, shares, story, stranger, streamToken, tokenOf, tree, works, world, workosUser, fresh: () => String(++next) }) } catch (e) {
+  process.stderr.write(`Error: ${e.message}\n`)
+  process.exit(3)
+}
 
-fs.writeFileSync(outFile, JSON.stringify({ findings: [...findings.values()], asked, not_asked: notAsked }, null, 1))
+save()
 stop()
 fs.rmSync(dir, { recursive: true, force: true })
 process.exit(0)

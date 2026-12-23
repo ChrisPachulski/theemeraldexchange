@@ -290,7 +290,7 @@ if (matrix) {
   for (const c of matrix.failures) {
     // One hole per route and way of being wrong, not one per cell.
     const how = c.got.replace(/^\d+(, ran .*)?/, (m) => m.replace(/ \(its handler answered \d+\)/g, ''))
-    const k = `${c.route}|${c.check ?? ''}|${c.expected}|${how}|${c.caller}`
+    const k = `${c.route}|${c.check ?? ''}|${how}|${c.caller}`
     const g = group.get(k) ?? { part: 'permissions', kind: c.check ?? 'cell', gateway: 'rust', where: `${c.route}${c.source ? ` (${c.source})` : ''}`, what: `expected ${c.expected}, got ${how}`, callers: [], spellings: [], proof: 'behaviour' }
     g.callers = [c.caller]
     if (!g.spellings.includes(c.spelling)) g.spellings.push(c.spelling)
@@ -317,11 +317,11 @@ if (svc) {
   const passed = new Set(report.findings.filter((f) => f.part === 'permissions').map((f) => routeKey(f.where)))
   for (const f of svc.findings) if (f.part === 'permissions') passed.add(routeKey(f.where))
   const judged = nodeSide || matrix?.summary.sidecars_in_process
+  const already = new Set(report.findings.filter((x) => x.part === 'permissions' && x.gateway === 'node' && x.kind === 'reached').map((x) => routeKey(x.where)))
   for (const f of svc.findings) {
     if (f.kind === 'no-policy') { if (!report.no_policy.some((x) => routeKey(x.where).endsWith(routeKey(f.where)))) report.no_policy.push(f) }
     else if (f.part === 'permissions') {
-      const same = report.findings.find((x) => x.part === 'permissions' && x.gateway === 'node' && routeKey(x.where) === f.where && x.kind === 'reached')
-      if (!same) add({ ...f, gateway: 'node' })
+      if (!already.has(f.where)) add({ ...f, gateway: 'node' })
     } else if (f.kind === 'privilege' && judged) {
       // The service does not check, so all rests on the gateway. Where the
       // gateway lets it through, the permission finding above says so.

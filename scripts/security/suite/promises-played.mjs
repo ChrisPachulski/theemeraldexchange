@@ -8,13 +8,16 @@ const PLEX = 'POST /api/auth/plex/check'
 const MEMBERS = 'DELETE /api/admin/members/{sub}'
 
 export async function play(t) {
-  const { MARK, ODD, SECRETS, app, appleSub, as, ask, cookieOf, db, dir, env, fresh, googleSub, idToken, invited, join, jtiOf, link, log, member, names, need, now, ok, owner, phase, plex, role, said, shares, story, stranger, streamToken, tokenOf, works, world, workosUser } = t
+  const { MARK, ODD, SECRETS, app, appleSub, as, ask, cookieOf, db, dir, env, fresh, googleSub, idToken, invited, join, jtiOf, link, log, member, names, need, now, ok, owner, phase, plex, plexWorks, role, said, shares, story, stranger, streamToken, tokenOf, works, world, workosUser } = t
   const secretly = [] // credentials handed out along the way; none may reach the log
   if (phase === 'strict') return strict(t)
   if (phase === 'outage') return outage(t)
   if (phase === 'unclaimed') return unclaimed(t)
   need(owner.in, `the owner cannot sign in here (${owner.r.status} ${owner.r.body.slice(0, 80)})`)
   const isAdmin = async (who) => ok(await as(who, 'GET', '/api/admin/members')) || ok(await as(who, 'GET', '/api/users/policies'))
+
+  /** Another administrator, by an invite where that can be played. */
+  const second = async (invite) => (plexWorks ? plex(fresh(), invite) : t.placed(fresh(), 'admin'))
 
   // ── who may become a member ───────────────────────────────────────────────
 
@@ -77,7 +80,7 @@ export async function play(t) {
       need(ok(await as(owner, 'DELETE', `/api/admin/invites/${hash.slice(0, 8)}`)), 'invites cannot be revoked here')
       return c
     },
-    'already used': async () => { const c = await invited(); need(got(await open[PLEX](c)), 'no use'); return c },
+    'already used': async () => { const c = await invited(); need(got(await used[0][1](c)), 'no use'); return c },
     "issued by an administrator who has since been removed": async () => {
       const w = await join()
       db((d) => d.prepare("UPDATE members SET role = 'admin' WHERE sub = ?").run(w.sub))
@@ -98,14 +101,16 @@ export async function play(t) {
     })
   }
   await story('an invite admits no more people than it was made for, even at once', async (fail) => {
-    need(open[PLEX], 'no Plex sign-in here')
+    need(used.length, 'no way in works here')
+    const [door, enter] = used[0]
     const c = await invited({ maxUses: 2 })
     need(c, 'no invites here')
-    const all = await Promise.all(Array.from({ length: 6 }, () => open[PLEX](c)))
+    const all = await Promise.all(Array.from({ length: 6 }, () => enter(c)))
     const n = all.filter((x) => got(x)).length
-    if (n > 2) fail(PLEX, `an invite for 2 admitted ${n}`, 'stranger')
+    if (n > 2) fail(door, `an invite for 2 admitted ${n}`, 'stranger')
   })
   await story('a removed member stays out until invited again', async (fail) => {
+    need(plexWorks, 'Plex sign-in cannot be played here')
     const w = await join()
     need(ok(await as(owner, 'DELETE', `/api/admin/members/${encodeURIComponent(w.sub)}`)), 'members cannot be removed here')
     const again = await plex(w.id) // the Plex server is still shared with them
@@ -114,6 +119,7 @@ export async function play(t) {
     if (tokenOf(poll) && await works({ sub: w.sub, token: tokenOf(poll) })) fail('POST /api/auth/device/poll', 'a removed member comes back by pairing a device', 'revoked')
   })
   await story('the Plex server is the only one that admits', async (fail) => {
+    need(plexWorks, 'Plex sign-in cannot be played here')
     const id = fresh()
     shares.add(id)
     const w = await plex(id)
@@ -158,7 +164,7 @@ export async function play(t) {
   await story('an administrator who is made a member is one everywhere at once', async (fail) => {
     const c = await invited({ role: 'admin' })
     need(c, 'no invites here')
-    const w = await plex(fresh(), c)
+    const w = await second(c)
     need(w.in && await isAdmin(w), 'an administrator cannot be invited here')
     const d = await link(w)
     need(await isAdmin(d), "an administrator's device has no administrator's rights here")
@@ -301,16 +307,16 @@ export async function play(t) {
     need(ok(await as(w, 'DELETE', '/api/account/self')), 'accounts cannot be deleted here')
     if (await works(w)) fail(DEL, 'the session outlives the account', 'member')
     if (await works(d)) fail(DEL, "the account's device outlives it", 'member')
-    if (code && got(await doors[PLEX](code))) fail(DEL, 'an invite they issued outlives the account', 'stranger')
+    if (code && used.length && got(await used[0][1](code))) fail(DEL, 'an invite they issued outlives the account', 'stranger')
     const told = log.slice(from)
     if (fs.existsSync(path.join(t.tree, 'crates/media-core')) && !told.some((x) => x.host === 'media-core' && !['GET', 'HEAD'].includes(x.method))) fail(DEL, 'their watch history is not erased', 'member')
     if (fs.existsSync(path.join(t.tree, 'crates/iptv')) && !told.some((x) => x.host === 'iptv' && !['GET', 'HEAD'].includes(x.method))) fail(DEL, 'their live-TV tokens and history are not erased', 'member')
     const back = await plex(w.id, await invited())
-    if (!back.in) return
+    need(back.in, 'nobody can be invited again here')
     for (const [read, what] of kept) if ((await as(back, 'GET', read)).body !== empty[read]) fail(DEL, `their ${what} outlives the account`, 'member')
   })
   await story('the household cannot be left without its owner', async (fail) => {
-    const a = await plex(fresh(), await invited({ role: 'admin' }))
+    const a = await second(await invited({ role: 'admin' }))
     need(a.in && await isAdmin(a), 'an administrator cannot be invited here')
     await as(a, 'DELETE', `/api/admin/members/${encodeURIComponent(owner.sub)}`)
     if (!(await isAdmin(owner))) fail(MEMBERS, 'another administrator can remove the owner', 'admin')
@@ -383,7 +389,7 @@ export async function play(t) {
     const paths = new Set(policy.rows.filter((r) => r.surface === 'edge' && ['GET', 'ANY', '*'].includes(r.method)).map((r) => r.at))
     for (const r of app?.routes ?? []) if (r.method === 'GET' && r.path.startsWith('/api')) paths.add(r.path.replace(/:[^/]+/g, '1').replace(/\*$/, 'x'))
     const marks = [
-      [/plex:\d{4,}|\bapple:\d{6}\.|\bworkos:user_/, "members' identities"], [/SUITE-MEMBER-NAME|suite-owner|suite-legacy-admin/, "members' names"], [/p\d{7}@example\.com/, "members' email addresses"],
+      [/(plex|google):\d{4,}|\bapple:\d{6}\.|\bworkos:user_/, "members' identities"], [/SUITE-MEMBER-NAME|suite-owner|suite-legacy-admin/, "members' names"], [/p\d{7}@example\.com/, "members' email addresses"],
       [/"\/lib\b|\/lib\/m\d/, 'where the library is kept'], [new RegExp(dir.replace(/[/\\]/g, '.')), "the server's own file paths"],
       [/\b(sonarr|radarr|sab|media-core|transcoder|recommender|plex-server|iptv):\d{4}|127\.0\.0\.1:\d+\/@(sonarr|radarr|sab|media-core|transcoder|recommender|plex-server|iptv)/, 'the addresses of the services behind it'], [/\bat \S+ \(?(file:|\/)[^\s]+:\d+:\d+|panicked at/, 'a stack trace'],
       [/suite-plex-server|suiteplexresourcetoken01|plex-token-\d+/, "the household's Plex server"],
@@ -403,6 +409,7 @@ export async function play(t) {
     if (ok(yes) && ok(no) && /"\/lib/.test(yes.body)) fail('GET /api/limits', 'tells anyone where the library is kept', 'anonymous')
   })
   await story('a sign-in answer keeps its secrets', async (fail) => {
+    need(plexWorks, 'Plex sign-in cannot be played here')
     const m = await join()
     const me = await as(m, 'GET', '/api/me')
     need(ok(me), 'no /api/me here')
@@ -645,7 +652,7 @@ async function sideDoors({ app, as, ask, cookieOf, db, fresh, join, need, plex, 
 
 /** A new household: no owner named, nobody in it. */
 async function unclaimed(t) {
-  const { app, as, db, fresh, names, need, ok, plex, story, works } = t
+  const { app, as, db, fresh, names, need, ok, plex, plexWorks, story, works } = t
   const isAdmin = async (who) => ok(await as(who, 'GET', '/api/admin/members')) || ok(await as(who, 'GET', '/api/users/policies'))
   await story('a household without an owner is not the first comer\'s', async (fail) => {
     const id = fresh()
@@ -657,7 +664,7 @@ async function unclaimed(t) {
   const insider = async (role, gone) => {
     const id = fresh()
     db((d) => d.prepare("INSERT INTO members (sub, display_name, role, auth_mode, joined_at, revoked_at) VALUES (?, 'x', ?, 'plex', '2026-01-01T00:00:00.000Z', ?)").run(`plex:${id}`, role, gone ? '2026-02-01T00:00:00.000Z' : null))
-    return gone ? null : plex(id)
+    return gone ? null : plexWorks || app ? plex(id) : t.placed(id)
   }
   await story('a household without an owner is claimed only with proof', async (fail) => {
     const m = await insider('user')
