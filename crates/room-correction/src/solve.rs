@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     Layout, MIN_SPOTS, Responses, SAMPLE_RATE,
-    design::{BINS, Design, ROOM_BINS, Room, Strength, low_edges, playable, played},
+    design::{BINS, Design, Edge, ROOM_BINS, Room, Strength, low_edges, playable, played},
     dsp::{Complex64, Transform, db},
     limits,
     measure::{Smoother, bass_level, mean, per_seat, spectra},
@@ -252,11 +252,12 @@ impl Bench {
     }
 
     /// The filters for all spots, or `None` if they cannot keep the limits and the bass level.
-    fn finish(&self, strength: Strength, edges: &[f64]) -> Option<FilterMatrix> {
+    fn finish(&self, strength: Strength, edges: &[Edge]) -> Option<FilterMatrix> {
+        let boost: Vec<f64> = edges.iter().map(|edge| edge.boost_hz).collect();
         let mut raise_db = 0.0;
         for _ in 0..LEVEL_ROUNDS {
             let design = self.design(|_| true, strength, raise_db, FINAL_STEPS);
-            let filters = limits::finish(&design, edges)?;
+            let filters = limits::finish(&design, &boost)?;
             let moved = self.bass_moved(&filters);
             if moved.abs() <= BASS_LEVEL_ROOM_DB {
                 return Some(filters);
@@ -473,7 +474,13 @@ mod tests {
     #[test]
     fn a_design_is_not_judged_below_what_the_speakers_play() {
         let smoother = Smoother::new();
-        let playable = playable(&[60.0, 75.0], &smoother);
+        let playable = playable(
+            &[60.0, 75.0].map(|plays_hz| Edge {
+                plays_hz,
+                boost_hz: 90.0,
+            }),
+            &smoother,
+        );
         assert!((60.0..62.0).contains(&smoother.hz[playable.start]));
         assert_eq!(playable.end, smoother.hz.len());
     }

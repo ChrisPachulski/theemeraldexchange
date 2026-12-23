@@ -60,10 +60,19 @@ pub(crate) fn blend(hz: f64, own: bool) -> f64 {
     1.0 - step(hz, from, to)
 }
 
-/// Where each speaker's roll-off starts: the lowest frequency it still plays within 10 dB of its
-/// middle level, on the average of all spots. Boost is allowed above it only, and never below
-/// the range that is judged.
-pub(crate) fn low_edges(rooms: &[Room], lfe: Option<usize>) -> Vec<f64> {
+/// Where a speaker's bass ends.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Edge {
+    /// Lowest frequency within 10 dB of its middle level: what counts as playable.
+    pub plays_hz: f64,
+    /// No boost below this. A few spots close together sit on the same room modes, which can
+    /// lift the bass well past the true roll-off, so this end is guessed high: the level must stay
+    /// within 6 dB all the way down.
+    pub boost_hz: f64,
+}
+
+/// Judged on the average of all spots, and never below the range that is measured.
+pub(crate) fn low_edges(rooms: &[Room], lfe: Option<usize>) -> Vec<Edge> {
     let grid: Vec<f64> = (0..73)
         .map(|n| 15.0 * 2.0_f64.powf(f64::from(n) / 12.0))
         .collect();
@@ -75,28 +84,43 @@ pub(crate) fn low_edges(rooms: &[Room], lfe: Option<usize>) -> Vec<f64> {
                 .iter()
                 .map(|hz| db(mean(&power[(hz / half) as usize..=(hz * half) as usize])))
                 .collect();
-            let middle = if lfe == Some(speaker) {
-                30.0..100.0
+            let (middle, inside) = if lfe == Some(speaker) {
+                (30.0..100.0, 50.0)
             } else {
-                60.0..1_000.0
+                (60.0..1_000.0, 120.0)
             };
-            let inside: Vec<f64> = grid
+            let middle: Vec<f64> = grid
                 .iter()
                 .zip(&levels)
                 .filter(|(hz, _)| middle.contains(*hz))
                 .map(|(_, level)| *level)
                 .collect();
-            let floor = median(&inside) - 10.0;
-            let edge = levels.iter().position(|level| *level >= floor);
-            edge.map_or(HIGH_HZ, |n| grid[n]).max(LOW_HZ)
+            let middle = median(&middle);
+
+            let plays = levels.iter().position(|level| *level >= middle - 10.0);
+            let strong = |n: usize| levels[n] >= middle - 6.0;
+            let start = grid.iter().position(|hz| *hz >= inside).unwrap_or(0);
+            let boost = (start..grid.len()).find(|n| strong(*n)).map(|mut n| {
+                while n > 0 && strong(n - 1) {
+                    n -= 1;
+                }
+                n
+            });
+            Edge {
+                plays_hz: plays.map_or(HIGH_HZ, |n| grid[n]).max(LOW_HZ),
+                boost_hz: boost.map_or(HIGH_HZ, |n| grid[n]).max(LOW_HZ),
+            }
         })
         .collect()
 }
 
 /// The grid points from the lowest edge up: what at least one speaker can play. Judged on more,
 /// a design would tilt everything towards bass that is not there.
-pub(crate) fn playable(edges: &[f64], smoother: &Smoother) -> Range<usize> {
-    let lowest = edges.iter().copied().fold(HIGH_HZ / 2.0, f64::min);
+pub(crate) fn playable(edges: &[Edge], smoother: &Smoother) -> Range<usize> {
+    let lowest = edges
+        .iter()
+        .map(|edge| edge.plays_hz)
+        .fold(HIGH_HZ / 2.0, f64::min);
     let first = smoother.hz.iter().position(|hz| *hz >= lowest);
     first.unwrap_or(0)..smoother.hz.len()
 }
@@ -175,7 +199,7 @@ impl<'a> Design<'a> {
         layout: Layout,
         rooms: &[Room],
         seats: &[u32],
-        edges: &[f64],
+        edges: &[Edge],
         strength: Strength,
         raise_db: f64,
         smoother: &'a Smoother,
@@ -247,7 +271,7 @@ impl<'a> Design<'a> {
                 strength.doubt * (bin as f64 / HIGH_HZ).min(1.0) * powers[speaker][bin] / scale
             }),
             most_gain: per_bin(&|bin, speaker| {
-                if (bin as f64) < edges[speaker] * 1.06 {
+                if (bin as f64) < edges[speaker].boost_hz * 1.06 {
                     MOST_GAIN_BELOW_EDGE
                 } else {
                     MOST_GAIN
@@ -698,11 +722,15 @@ mod tests {
             doubt: 0.3,
         };
         let smoother = Smoother::new();
+        let edge = |hz: f64| Edge {
+            plays_hz: hz,
+            boost_hz: hz,
+        };
         let design = Design::new(
             layout,
             &rooms,
             &[1, 1, 2],
-            &[40.0, 60.0],
+            &[edge(40.0), edge(60.0)],
             strength,
             0.0,
             &smoother,

@@ -23,9 +23,9 @@ Status: in development. This page is the contract the parts are built against.
 The result is a matrix of finite impulse responses, `inputs x outputs`, at 48 kHz: an input
 channel may use more than one speaker, below 150 Hz only. Rules that hold for every filter:
 
-- No boost above +6 dB in any speaker at any frequency, even when all inputs carry the same
-  sound, and none below a speaker's own measured roll-off, so small speakers are never driven past
-  what they can do.
+- No boost above +6 dB in any speaker at any frequency, even when all inputs carry the same sound,
+  and none below a speaker's own measured roll-off, so small speakers are never driven past what
+  they can do. A few spots share the same room modes, which hide a roll-off, so it is guessed high.
 - Above 300 Hz only broad changes of at most +/-3 dB: phone microphones differ there.
 - The average level from 30 to 120 Hz stays within 1 dB of the untouched room's, against 300 Hz to
   2 kHz. The measure below cannot see a level, so evenness must not be bought with less bass.
