@@ -82,6 +82,11 @@ impl Trailers {
         {
             return Ok(r.clone());
         }
+        // The binary takes the id as its one argument, so an id with a leading
+        // dash (a legal one) goes to yt-dlp, which takes it inside a URL.
+        if !valid_youtube_id(id) || id.starts_with('-') {
+            return Err("eex-ytresolve cannot take this id".into());
+        }
         let out = run(
             Command::new(&ext.ytresolve_bin).arg(id),
             RESOLVE_TIMEOUT,
