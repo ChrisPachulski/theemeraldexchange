@@ -27,12 +27,11 @@
 
 use crate::args::HLS_SEGMENT_SECS;
 
-/// The longest title a playlist is synthesised for: 100 hours. The length comes
-/// from the file's own header, and a playlist lists every segment, so a damaged
-/// or hostile header claiming centuries would otherwise ask for terabytes.
+/// The longest title a playlist is made for: 100 hours. The length is read from
+/// the file's own header, which can be wrong.
 const MAX_TITLE_SECS: f64 = 360_000.0;
 
-/// A length a playlist can be built for: positive, finite and not absurd.
+/// A length a playlist can be made for.
 pub(crate) fn usable_duration(secs: f64) -> bool {
     secs > 0.0 && secs <= MAX_TITLE_SECS
 }
@@ -336,18 +335,6 @@ pub(crate) fn synthesize_copy(
 mod tests {
     use super::*;
 
-    /// Fuzz regression: a header claiming an absurd length sized the playlist.
-    #[test]
-    fn an_absurd_duration_yields_no_playlist() {
-        for total in [1e12, f64::MAX, i64::MAX as f64, f64::NAN] {
-            assert!(synthesize(total, 0, false).is_none());
-            assert!(synthesize_copy(&[0.0, 5.0], total, 0, true).is_none());
-            assert!(crate::trickplay::iframe_playlist(total).is_none());
-            assert!(crate::subs_manifest::subs_playlist(total).is_none());
-        }
-        assert!(synthesize(48.0 * 3600.0, 0, false).is_some());
-    }
-
     #[test]
     fn unknown_or_nonpositive_duration_yields_none() {
         assert!(synthesize(0.0, 0, false).is_none());
@@ -647,5 +634,16 @@ mod tests {
         );
         assert_eq!(marked.matches("#EXT-X-DISCONTINUITY").count(), 1);
         assert_eq!(mark_discontinuities(m.clone(), &[]), m);
+    }
+
+    #[test]
+    fn a_title_longer_than_the_limit_gets_no_playlist() {
+        for total in [MAX_TITLE_SECS + 1.0, f64::NAN, 0.0] {
+            assert!(synthesize(total, 0, false).is_none());
+            assert!(synthesize_copy(&[0.0, 5.0], total, 0, true).is_none());
+            assert!(crate::trickplay::iframe_playlist(total).is_none());
+            assert!(crate::subs_manifest::subs_playlist(total).is_none());
+        }
+        assert!(synthesize(48.0 * 3600.0, 0, false).is_some());
     }
 }
