@@ -1,9 +1,11 @@
 //! Fixed-window rate limits for the sign-in routes. Port of auth.ts's
-//! enforceAuthRateLimit / enforceAuthIdentityRateLimit. Every request counts
-//! against the kind's global bucket and, behind a trusted proxy, its client
-//! bucket; routes that receive an identity token also count it against an
-//! identity bucket, which bites even when client IPs are not trusted. A Plex
-//! PIN poll also counts against its PIN's bucket.
+//! enforceAuthRateLimit / enforceAuthIdentityRateLimit. The working limit is
+//! per method AND per client address (an IPv6 client is its /64), known only
+//! behind a trusted proxy (TRUST_CLIENT_IP_HEADERS=1). The per-method global
+//! bucket is a flood backstop far above it, so one noisy client cannot lock
+//! the household out. Routes that receive an identity token also count it
+//! against an identity bucket, which bites even when client IPs are not
+//! trusted. A Plex PIN poll also counts against its PIN's bucket.
 
 use std::collections::HashMap;
 use std::sync::Mutex;
@@ -23,6 +25,48 @@ const WINDOW: Duration = Duration::from_secs(60);
 /// fit, a stuffing run against one PIN does not.
 const PIN_LIMIT: u32 = 60;
 const SWEEP_EVERY: Duration = Duration::from_secs(60);
+/// Buckets held at once. Past it the ones closest to expiry go first; the
+/// global ceilings stay.
+const MAX_BUCKETS: usize = 20_000;
+
+/// Requests per minute, per client address and per identity. The defaults are
+/// overridden by AUTH_RATE_LIMIT_{PIN,OAUTH,CHECK}_PER_MINUTE.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Limits {
+    /// Device-link start.
+    pub pin: u32,
+    /// Apple, Google and WorkOS, each on its own count.
+    pub oauth: u32,
+    /// Device-link and Plex PIN polling.
+    pub check: u32,
+    /// A method's ceiling across all clients, as a multiple of its limit.
+    pub ceiling_factor: u32,
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Limits {
+            pin: 10,
+            oauth: 20,
+            check: 300,
+            ceiling_factor: 50,
+        }
+    }
+}
+
+impl Limits {
+    fn client(&self, kind: Kind) -> u32 {
+        match kind {
+            Kind::Pin => self.pin,
+            Kind::Check => self.check,
+            Kind::Apple | Kind::Google | Kind::Workos => self.oauth,
+        }
+    }
+
+    fn ceiling(&self, kind: Kind) -> u32 {
+        self.client(kind).saturating_mul(self.ceiling_factor)
+    }
+}
 
 /// Which route family a request belongs to; each has its own buckets.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -46,24 +90,6 @@ impl Kind {
             Kind::Workos => "workos",
         }
     }
-
-    /// Per trusted client and per identity, per minute. Sign-in kinds are a
-    /// verify plus an authZ decision each, with no innocuous polling.
-    fn client_limit(self) -> u32 {
-        match self {
-            Kind::Pin => 10,
-            Kind::Check => 300,
-            Kind::Apple | Kind::Google | Kind::Workos => 20,
-        }
-    }
-
-    fn global_limit(self) -> u32 {
-        match self {
-            Kind::Pin => 120,
-            Kind::Check => 600,
-            Kind::Apple | Kind::Google | Kind::Workos => 200,
-        }
-    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -85,13 +111,15 @@ struct Buckets {
 
 pub struct Limiter {
     trust_client_ip_headers: bool,
+    limits: Limits,
     buckets: Mutex<Buckets>,
 }
 
 impl Limiter {
-    pub fn new(trust_client_ip_headers: bool) -> Limiter {
+    pub fn new(trust_client_ip_headers: bool, limits: Limits) -> Limiter {
         Limiter {
             trust_client_ip_headers,
+            limits,
             buckets: Mutex::new(Buckets {
                 map: HashMap::new(),
                 last_sweep: None,
@@ -152,15 +180,13 @@ impl Limiter {
         let mut rules = vec![Rule {
             key: format!("{}:global", kind.as_str()),
             scope: Scope::Global,
-            limit: kind.global_limit(),
+            limit: self.limits.ceiling(kind),
         }];
-        if let Some((source, address)) =
-            client_address::trusted(headers, self.trust_client_ip_headers)
-        {
+        if let Some(client) = client_address::bucket(headers, self.trust_client_ip_headers) {
             rules.push(Rule {
-                key: format!("{}:client:{source}:{address}", kind.as_str()),
+                key: format!("{}:client:{client}", kind.as_str()),
                 scope: Scope::TrustedClient,
-                limit: kind.client_limit(),
+                limit: self.limits.client(kind),
             });
         }
         if let Some(pin) = pin_id {
@@ -188,7 +214,7 @@ impl Limiter {
         let rule = Rule {
             key: format!("{}:identity:{}", kind.as_str(), &digest[..16]),
             scope: Scope::Identity,
-            limit: kind.client_limit(),
+            limit: self.limits.client(kind),
         };
         self.apply(now, &[rule], outcome)
     }
@@ -234,6 +260,9 @@ impl Buckets {
     /// Drop expired buckets at most once a minute, so rotating keys cannot
     /// grow the map without bound.
     fn sweep(&mut self, now: Instant) {
+        if self.map.len() >= MAX_BUCKETS {
+            self.evict(now);
+        }
         if self
             .last_sweep
             .is_some_and(|t| now.duration_since(t) < SWEEP_EVERY)
@@ -242,6 +271,22 @@ impl Buckets {
         }
         self.last_sweep = Some(now);
         self.map.retain(|_, b| b.reset_at > now);
+    }
+
+    /// Make room at the cap: expired buckets, then the eighth of the rest
+    /// closest to expiry (a batch, so a flood does not pay for a scan per
+    /// request). Never a global ceiling.
+    fn evict(&mut self, now: Instant) {
+        self.map.retain(|_, b| b.reset_at > now);
+        let room = MAX_BUCKETS / 8;
+        if self.map.len() + room <= MAX_BUCKETS {
+            return;
+        }
+        let mut resets: Vec<Instant> = self.map.values().map(|b| b.reset_at).collect();
+        let (_, cutoff, _) = resets.select_nth_unstable(room);
+        let cutoff = *cutoff;
+        self.map
+            .retain(|k, b| b.reset_at > cutoff || k.ends_with(":global"));
     }
 }
 

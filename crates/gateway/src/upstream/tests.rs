@@ -84,7 +84,7 @@ async fn fetch_forwards_the_upstream_response_in_time() {
     let up = Upstream::default();
     let r = up
         .fetch(
-            up.client.get(format!("{base}/status/201")),
+            up.service(&base).get(format!("{base}/status/201")),
             LAN_TIMEOUT,
             "x",
         )
@@ -100,7 +100,7 @@ async fn fetch_synthesizes_a_504_on_timeout() {
     let up = Upstream::default();
     let r = up
         .fetch(
-            up.client.get(format!("{base}/slow")),
+            up.service(&base).get(format!("{base}/slow")),
             Duration::from_millis(100),
             "sonarr",
         )
@@ -119,7 +119,8 @@ async fn fetch_synthesizes_a_504_when_unreachable_without_the_url() {
     let up = Upstream::default();
     let r = up
         .fetch(
-            up.client.get(format!("{base}/api?apikey=leaky-key")),
+            up.service(&base)
+                .get(format!("{base}/api?apikey=leaky-key")),
             LAN_TIMEOUT,
             "sab",
         )
@@ -328,4 +329,33 @@ async fn a_reply_forwards_status_content_type_and_body() {
     assert_eq!(res.status(), StatusCode::IM_A_TEAPOT);
     assert_eq!(res.headers()[header::CONTENT_TYPE], "text/plain");
     assert!(res.headers().get("x-internal").is_none());
+}
+
+/// The operator's log names both addresses. The reply reaches members, so it
+/// names the setting and neither address.
+#[tokio::test]
+async fn a_redirect_to_another_origin_says_which_setting_to_change() {
+    let (target, log) = fake().await;
+    let to = target.clone();
+    let app = Router::new().fallback(any(move || {
+        let to = format!("{to}/tv");
+        async move { (StatusCode::MOVED_PERMANENTLY, [(header::LOCATION, to)]) }
+    }));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let up = Upstream::default();
+    for (label, setting) in [
+        ("sonarr", "SONARR_URL"),
+        ("radarr", "RADARR_URL"),
+        ("sab", "SAB_URL"),
+    ] {
+        let req = up.service(&base).get(format!("{base}/?apikey=SECRET"));
+        let reply = up.fetch(req, LAN_TIMEOUT, label).await;
+        assert_eq!(reply.status, StatusCode::GATEWAY_TIMEOUT);
+        let message = json(&reply)["message"].as_str().unwrap().to_string();
+        assert!(message.contains(setting), "{message}");
+        assert!(!message.contains("127.0.0.1") && !message.contains("SECRET"));
+    }
+    assert!(log.lock().unwrap().is_empty(), "the redirect was followed");
 }

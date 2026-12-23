@@ -392,7 +392,7 @@ Poll and command operations require membership in the relevant group.
 
 | Method | Path | Auth | Purpose |
 |---|---|---|---|
-| GET | `/api/syncplay/groups` | session | List active watch-together groups (membership-scoped visibility of host/members). |
+| GET | `/api/syncplay/groups` | session | List active watch-together groups. Every member sees every group and who is in it, because any member may join. |
 | POST | `/api/syncplay/groups` | session | Create a group pinned to one media item. |
 | POST | `/api/syncplay/groups/:id/join` | session | Join a group. |
 | POST | `/api/syncplay/groups/:id/leave` | session | Leave a group. |

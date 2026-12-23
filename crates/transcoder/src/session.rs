@@ -19,6 +19,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use media_core::launch::{self, Tool};
 use tokio::process::{Child, Command};
 use tokio::sync::{Mutex, mpsc, oneshot};
 
@@ -90,7 +91,7 @@ fn now_secs() -> u64 {
 /// from `[A-Za-z0-9._-]` (no separators, no NUL, no absolute paths). ffmpeg
 /// only ever writes `seg_%05d.ts` and `index.m3u8`, so this whitelist is
 /// strictly wider than the real surface while still blocking traversal.
-fn is_safe_segment_name(name: &str) -> bool {
+pub(crate) fn is_safe_segment_name(name: &str) -> bool {
     !name.is_empty()
         && name != "."
         && name != ".."
@@ -99,7 +100,7 @@ fn is_safe_segment_name(name: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-'))
 }
 
-fn sanitize(value: &str) -> String {
+pub(crate) fn sanitize(value: &str) -> String {
     value
         .chars()
         .map(|c| {
@@ -535,7 +536,7 @@ fn alt_audio_advertisable(start_secs: u64) -> bool {
 /// it is required and must never be empty. `uri_index` is `Some` for a
 /// separately-segmented rendition (`audio_{n}.m3u8`) and `None` for the in-band
 /// primary.
-fn rendition_from(
+pub(crate) fn rendition_from(
     track: Option<&AudioTrack>,
     position: usize,
     is_default: bool,
@@ -647,11 +648,8 @@ enum RespawnMode {
     Crash,
 }
 
-/// True when the first video stream of `path` has an odd coded width or
-/// height. Header-only ffprobe, bounded by a timeout; ANY failure is `false`.
-pub(crate) async fn probe_odd_picture_size(ffmpeg_bin: &str, path: &str) -> bool {
-    let mut cmd = Command::new(crate::routes::ffprobe_bin(ffmpeg_bin));
-    cmd.args([
+pub(crate) fn picture_size_args(path: &str) -> Vec<String> {
+    let mut a: Vec<String> = [
         "-v",
         "error",
         "-select_streams",
@@ -660,8 +658,21 @@ pub(crate) async fn probe_odd_picture_size(ffmpeg_bin: &str, path: &str) -> bool
         "stream=width,height",
         "-of",
         "csv=p=0",
-    ]);
-    cmd.args(media_core::local_input::LOCAL_INPUT).arg(path);
+    ]
+    .map(String::from)
+    .into();
+    a.extend(media_core::local_input::LOCAL_INPUT.map(String::from));
+    a.extend(["-i".into(), launch::file_arg(path)]);
+    a
+}
+
+/// True when the first video stream of `path` has an odd coded width or
+/// height. Header-only ffprobe, bounded by a timeout; ANY failure is `false`.
+pub(crate) async fn probe_odd_picture_size(ffmpeg_bin: &str, path: &str) -> bool {
+    let bin = crate::routes::ffprobe_bin(ffmpeg_bin);
+    let Ok(mut cmd) = launch::command(Tool::Ffprobe, bin, &picture_size_args(path)) else {
+        return false;
+    };
     cmd.stdout(std::process::Stdio::piped());
     cmd.stderr(std::process::Stdio::null());
     match crate::keyframes::output_within(&mut cmd, Duration::from_secs(5)).await {
@@ -794,27 +805,35 @@ const STDERR_DRAIN_TIMEOUT: Duration = Duration::from_millis(500);
 /// position is not. (It was 2 s, which a loaded machine can exceed.)
 const COPY_START_PROBE_TIMEOUT: Duration = Duration::from_secs(30);
 
-/// Title time of the first picture a stream copy of `path` starts with when
-/// asked to start at `start_secs`: the keyframe before it. ffmpeg itself is
-/// asked, with the seek the session uses, so the two cannot disagree. Reads
-/// one packet; `None` on any failure or after [`COPY_START_PROBE_TIMEOUT`].
-async fn copy_start_secs(ffmpeg_bin: &str, path: &str, start_secs: u64) -> Option<f64> {
-    let mut cmd = Command::new(ffmpeg_bin);
-    cmd.args([
+/// ffmpeg's arguments to list the one packet a stream copy starts with.
+pub(crate) fn copy_start_args(path: &str, start_secs: u64) -> Vec<String> {
+    let mut a: Vec<String> = [
         "-v",
         "error",
         "-nostdin",
         "-copyts",
         "-start_at_zero",
         "-ss",
-    ])
-    .arg(start_secs.to_string())
-    .args(media_core::local_input::LOCAL_INPUT)
-    .args(["-i", path])
-    .args(["-map", "0:v:0", "-c", "copy", "-frames:v", "1"])
-    .args(["-f", "framecrc", "-"])
-    .stdin(std::process::Stdio::null())
-    .stderr(std::process::Stdio::null());
+        &start_secs.to_string(),
+    ]
+    .map(String::from)
+    .into();
+    a.extend(media_core::local_input::LOCAL_INPUT.map(String::from));
+    a.extend(["-i".into(), launch::file_arg(path)]);
+    a.extend(["-map", "0:v:0", "-c", "copy", "-frames:v", "1"].map(String::from));
+    a.extend(["-f", "framecrc", "-"].map(String::from));
+    a
+}
+
+/// Title time of the first picture a stream copy of `path` starts with when
+/// asked to start at `start_secs`: the keyframe before it. ffmpeg itself is
+/// asked, with the seek the session uses, so the two cannot disagree. Reads
+/// one packet; `None` on any failure or after [`COPY_START_PROBE_TIMEOUT`].
+async fn copy_start_secs(ffmpeg_bin: &str, path: &str, start_secs: u64) -> Option<f64> {
+    let args = copy_start_args(path, start_secs);
+    let mut cmd = launch::command(Tool::Ffmpeg, ffmpeg_bin, &args).ok()?;
+    cmd.stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
     let out = crate::keyframes::output_within(&mut cmd, COPY_START_PROBE_TIMEOUT).await?;
     first_packet_secs(&String::from_utf8_lossy(&out.stdout))
 }
@@ -1338,9 +1357,14 @@ impl SessionManager {
             source_odd_size,
             start_millis,
         });
-        let mut cmd = Command::new(&self.ffmpeg_bin);
-        cmd.args(&args)
-            .current_dir(dir)
+        let mut cmd = match launch::command(Tool::Ffmpeg, &self.ffmpeg_bin, &args) {
+            Ok(cmd) => cmd,
+            Err(e) => {
+                tracing::warn!(error = %e, "ffmpeg pass not started");
+                return Err(StartError::Spawn(e.to_string()));
+            }
+        };
+        cmd.current_dir(dir)
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::piped())
@@ -1424,9 +1448,14 @@ impl SessionManager {
             }
         }
         let args = sidecar_vtt_args(input, source_index, &partial_path.to_string_lossy());
-        let mut cmd = Command::new(&self.ffmpeg_bin);
-        cmd.args(&args)
-            .current_dir(dir)
+        let mut cmd = match launch::command(Tool::Ffmpeg, &self.ffmpeg_bin, &args) {
+            Ok(cmd) => cmd,
+            Err(e) => {
+                tracing::warn!(error = %e, "ffmpeg pass not started");
+                return;
+            }
+        };
+        cmd.current_dir(dir)
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::piped())
@@ -2318,9 +2347,14 @@ impl SessionManager {
             crate::trickplay::TRICKPLAY_INTERVAL_SECS,
             crate::trickplay::THUMB_WIDTH,
         );
-        let mut cmd = Command::new(&self.ffmpeg_bin);
-        cmd.args(&args)
-            .current_dir(dir)
+        let mut cmd = match launch::command(Tool::Ffmpeg, &self.ffmpeg_bin, &args) {
+            Ok(cmd) => cmd,
+            Err(e) => {
+                tracing::warn!(error = %e, "ffmpeg pass not started");
+                return;
+            }
+        };
+        cmd.current_dir(dir)
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::piped())
@@ -2395,9 +2429,14 @@ impl SessionManager {
         args: Vec<String>,
         what: &'static str,
     ) {
-        let mut cmd = Command::new(&self.ffmpeg_bin);
-        cmd.args(&args)
-            .current_dir(dir)
+        let mut cmd = match launch::command(Tool::Ffmpeg, &self.ffmpeg_bin, &args) {
+            Ok(cmd) => cmd,
+            Err(e) => {
+                tracing::warn!(error = %e, "ffmpeg pass not started");
+                return;
+            }
+        };
+        cmd.current_dir(dir)
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::piped())
@@ -2491,9 +2530,14 @@ impl SessionManager {
         ));
         let args =
             crate::trickplay::thumb_jpeg_args(&ts.to_string_lossy(), &partial.to_string_lossy());
-        let mut cmd = Command::new(&self.ffmpeg_bin);
-        cmd.args(&args)
-            .stdin(std::process::Stdio::null())
+        let mut cmd = match launch::command(Tool::Ffmpeg, &self.ffmpeg_bin, &args) {
+            Ok(cmd) => cmd,
+            Err(e) => {
+                tracing::warn!(error = %e, "ffmpeg pass not started");
+                return false;
+            }
+        };
+        cmd.stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
             .kill_on_drop(true);

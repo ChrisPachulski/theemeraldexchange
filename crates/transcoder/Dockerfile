@@ -31,7 +31,7 @@
 # skips the builder stage here.
 ARG BIN_SOURCE=builder
 
-FROM rust:1.99-slim-bookworm@sha256:f2c004e3d2d8b547e8cf7ffbc29205385f4e71d23e53e4e383065db5e9f822cd AS builder
+FROM rust:1.100-slim-bookworm@sha256:47145dcd375f5f2a29b245a79009b5a341c6001cf42e9bff5f5e5ab9f4abf16a AS builder
 
 WORKDIR /build
 
@@ -79,7 +79,7 @@ FROM ${BIN_SOURCE} AS bin
 # 8505 has them). The multilingual base model (detection needs a multilingual
 # model, not .en) comes from a pinned Hugging Face revision and is checked
 # against its SHA-256. CARGO_BUILD_JOBS caps this compile too (default 2).
-FROM debian:bookworm-slim@sha256:96e378d7e6531ac9a15ad505478fcc2e69f371b10f5cdf87857c4b8188404716 AS whisper
+FROM debian:bookworm-slim@sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd512fc0e1b9cee4b7329fe2c AS whisper
 
 ARG TARGETARCH
 ARG CARGO_BUILD_JOBS
@@ -108,7 +108,7 @@ RUN git clone --depth 1 --branch "$WHISPER_CPP_TAG" https://github.com/ggml-org/
  && echo "$WHISPER_MODEL_SHA256  /opt/whisper/ggml-base.bin" | sha256sum -c -
 
 # ---------------------------------------------------------------------------
-FROM debian:bookworm-slim@sha256:96e378d7e6531ac9a15ad505478fcc2e69f371b10f5cdf87857c4b8188404716 AS runtime
+FROM debian:bookworm-slim@sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd512fc0e1b9cee4b7329fe2c AS runtime
 
 WORKDIR /srv
 

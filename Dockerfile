@@ -21,7 +21,7 @@ ARG BIN_SOURCE=builder
 
 # Digest-pinned for reproducible builds. Resolve a new digest with:
 #   docker buildx imagetools inspect rust:1.98-slim-bookworm
-FROM rust:1.99-slim-bookworm@sha256:f2c004e3d2d8b547e8cf7ffbc29205385f4e71d23e53e4e383065db5e9f822cd AS builder
+FROM rust:1.100-slim-bookworm@sha256:47145dcd375f5f2a29b245a79009b5a341c6001cf42e9bff5f5e5ab9f4abf16a AS builder
 
 WORKDIR /build
 
@@ -60,7 +60,7 @@ FROM ${BIN_SOURCE} AS bin
 # prebuilt platform packages). VITE_API_BASE_URL is deliberately UNSET:
 # apiUrl() then falls back to window.location.origin, which is exactly right
 # for same-origin serving.
-FROM node:26-slim@sha256:aa8fa825983c9ce8c794de92beb9c5402572e07fb0b4b80164856497894cc722 AS spa-on
+FROM node:26-slim@sha256:a74d637856659a6f5bb7e8e815a0c9c0be1901711ae0d0279c1e8a53e8d0c27e AS spa-on
 WORKDIR /spa
 COPY package.json package-lock.json ./
 RUN npm ci --ignore-scripts
@@ -71,13 +71,13 @@ RUN npx vite build
 
 # Empty stand-in: BUNDLE_SPA=off yields an empty /spa/dist (no index.html), so
 # SERVE_SPA auto-detection stays off (the owner posture).
-FROM debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e AS spa-off
+FROM debian:bookworm-slim@sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd512fc0e1b9cee4b7329fe2c AS spa-off
 RUN mkdir -p /spa/dist
 
 FROM spa-${BUNDLE_SPA} AS spa-dist
 
 # ---------------------------------------------------------------------------
-FROM debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e AS runtime
+FROM debian:bookworm-slim@sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd512fc0e1b9cee4b7329fe2c AS runtime
 
 WORKDIR /app
 

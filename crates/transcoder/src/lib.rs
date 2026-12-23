@@ -17,6 +17,8 @@ pub mod args;
 pub mod concurrency;
 pub mod dovi;
 pub mod encoders;
+#[doc(hidden)]
+pub mod fuzz_api;
 pub mod keyframes;
 pub mod langid;
 pub mod plan;

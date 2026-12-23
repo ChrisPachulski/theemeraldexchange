@@ -1,11 +1,12 @@
 //! Detect repeated pictures using only the viewer's already published segments.
 
 use super::{Plan, Remux, memory};
+use media_core::launch::{self, Tool};
+use std::ffi::OsString;
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncReadExt};
-use tokio::process::Command;
 
 const SAMPLE_TIMEOUT: Duration = Duration::from_secs(6);
 const FRAME: usize = 64 * 36;
@@ -57,9 +58,9 @@ pub(super) fn window(text: &str, after: Option<u64>) -> Option<(u64, Vec<&str>)>
 /// the other receives timestamps (framecrc) for those frames and the copied
 /// audio packets. No audio decode, second provider connection or disk output.
 /// Constant-fps output would make repeated frames from a single sample.
-fn args(files: &[String]) -> Vec<String> {
-    let input = format!("concat:{}", files.join("|"));
-    [
+pub(super) fn args(files: &[String]) -> Option<Vec<String>> {
+    let input = launch::concat_operand(files)?;
+    let args = [
         "-v",
         "quiet", // stderr is the framecrc data pipe; -xerror fails a bad sample.
         "-nostdin",
@@ -95,8 +96,8 @@ fn args(files: &[String]) -> Vec<String> {
         "tee",
         "[select=v:f=rawvideo]pipe:1|[f=framecrc]pipe:2",
     ]
-    .map(String::from)
-    .to_vec()
+    .map(String::from);
+    Some(args.to_vec())
 }
 
 async fn bounded(pipe: impl AsyncRead + Unpin) -> std::io::Result<Vec<u8>> {
@@ -127,8 +128,8 @@ async fn sample(remux: &Remux, plan: &Plan, after: &mut Option<u64>) -> Option<S
     if !memory::room_for(1) {
         return None;
     }
-    let mut child = Command::new(&remux.0.ffmpeg)
-        .args(args(&files))
+    let mut child = launch::command(Tool::Ffmpeg, &remux.0.ffmpeg, &args(&files)?)
+        .ok()?
         .current_dir(&plan.dir)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -149,6 +150,27 @@ async fn sample(remux: &Remux, plan: &Plan, after: &mut Option<u64>) -> Option<S
     }
 }
 
+/// ffmpeg's arguments to decode one frame of the local segment `file`.
+pub(super) fn decode_args(file: &std::path::Path) -> Vec<OsString> {
+    let mut a: Vec<OsString> = ["-v", "quiet", "-nostdin"].map(Into::into).into();
+    a.extend(media_core::local_input::LOCAL_INPUT.map(OsString::from));
+    a.extend(["-threads", "1", "-i"].map(OsString::from));
+    a.push(launch::file_operand(file));
+    a.extend(
+        [
+            "-map",
+            "0:v:0",
+            "-frames:v",
+            "1",
+            "-f",
+            "framecrc",
+            "pipe:1",
+        ]
+        .map(OsString::from),
+    );
+    a
+}
+
 /// Whether a closed segment of a video-copy session still holds a picture an
 /// H.264 decoder can produce: one frame, one thread, no provider connection.
 /// A provider that changes codec on the open connection leaves ffmpeg copying
@@ -161,19 +183,8 @@ pub(super) async fn decodes(remux: &Remux, plan: &Plan, sequence: u64) -> Option
         if !memory::room_for(1) || !tokio::fs::try_exists(&file).await.ok()? {
             return None;
         }
-        let mut child = Command::new(&remux.0.ffmpeg)
-            .args(["-v", "quiet", "-nostdin", "-protocol_whitelist", "file"])
-            .args(["-threads", "1", "-i"])
-            .arg(&file)
-            .args([
-                "-map",
-                "0:v:0",
-                "-frames:v",
-                "1",
-                "-f",
-                "framecrc",
-                "pipe:1",
-            ])
+        let mut child = launch::command(Tool::Ffmpeg, &remux.0.ffmpeg, &decode_args(&file))
+            .ok()?
             .current_dir(&plan.dir)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
@@ -402,6 +413,40 @@ impl Detector {
     }
 }
 
+/// Fuzz entry: the playlist window and the framecrc/thumbnail sample parser.
+/// The first line is the playlist-or-framecrc text; when the input's first
+/// byte is odd, thumbnails of the size the parsed frame count calls for are
+/// made from the bytes after it, so the picture checks run too.
+pub(super) fn fuzz(data: &[u8]) {
+    let text = String::from_utf8_lossy(data);
+    for after in [None, Some(0), Some(u64::from(data.len() as u32))] {
+        if let Some((last, files)) = window(&text, after) {
+            assert!(!files.is_empty() && files.len() <= 20);
+            assert!(files.iter().all(|f| sequence(f).is_some()));
+            assert_eq!(sequence(files[files.len() - 1]), Some(last));
+        }
+    }
+    let _ = sequence(&text);
+    let (frames, crc) = match data.iter().position(|&b| b == 0) {
+        Some(i) => (&data[..i], &data[i + 1..]),
+        None => (&data[..0], data),
+    };
+    let _ = parse(frames, crc);
+    let rows = crc
+        .split(|&b| b == b'\n')
+        .filter(|l| l.first() == Some(&b'0'))
+        .count();
+    if !frames.is_empty() && rows <= 64 {
+        let sized: Vec<u8> = frames.iter().copied().cycle().take(FRAME * rows).collect();
+        if let Some(s) = parse(&sized, crc) {
+            assert_eq!(s.image.len(), FRAME);
+            let mut detector = Detector::default();
+            let _ = detector.observe(Some(s));
+            let _ = detector.observe(None);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -486,7 +531,10 @@ mod tests {
                     std::fs::write(file, missing).unwrap();
                 }
             }
-            let out = Command::new("ffmpeg").args(args(&files)).output().unwrap();
+            let out = Command::new("ffmpeg")
+                .args(args(&files).unwrap())
+                .output()
+                .unwrap();
             assert!(
                 out.status.success(),
                 "{}",

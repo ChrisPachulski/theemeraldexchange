@@ -1,0 +1,3 @@
+# Cells that break the access policy today: surface METHOD path | caller | spelling.
+# The suite stays green on these and counts them; it fails on any other broken
+# cell, and on a line here whose cell passes (delete the line with the fix).

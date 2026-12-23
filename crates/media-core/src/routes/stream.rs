@@ -6,16 +6,19 @@
 use super::library::prewarm_next_episode;
 use super::*;
 
-pub(super) fn transcoder_http() -> &'static reqwest::Client {
-    static CLIENT: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
-    CLIENT.get_or_init(|| {
-        reqwest::Client::builder()
-            .timeout(std::time::Duration::from_secs(5))
-            // Never take the principal to wherever a redirect points.
-            .redirect(reqwest::redirect::Policy::none())
-            .build()
-            .unwrap_or_default()
-    })
+/// Scoped to the configured transcoder.
+pub(super) fn transcoder_http(transcoder_url: &str) -> emerald_fetch::InternalFetcher {
+    static CLIENT: std::sync::OnceLock<emerald_fetch::InternalFetcher> = std::sync::OnceLock::new();
+    CLIENT
+        .get_or_init(|| {
+            emerald_fetch::InternalFetcher::builder()
+                .timeout(std::time::Duration::from_secs(5))
+                // Never take the principal to wherever a redirect points.
+                .no_redirects()
+                .build()
+                .expect("HTTP client (TLS init)")
+        })
+        .for_origin(transcoder_url)
 }
 // ── Playback ────────────────────────────────────────────────────────────
 
@@ -327,7 +330,7 @@ pub(super) async fn handoff_to_transcoder(
         transcoder_url.trim_end_matches('/')
     );
 
-    let mut request = transcoder_http().post(&url).json(&body);
+    let mut request = transcoder_http(transcoder_url).post(&url).json(&body);
     if let Some(bearer) = mint_transcoder_principal(state, claims) {
         request = request.bearer_auth(bearer);
     }
@@ -542,8 +545,8 @@ mod tests {
     #[tokio::test]
     async fn the_transcoder_client_never_takes_its_principal_to_a_redirect() {
         let (url, caught) = redirect_trap().await;
-        let resp = transcoder_http()
-            .post(url)
+        let resp = transcoder_http(&url)
+            .post(&url)
             .bearer_auth("principal")
             .json(&json!({ "path": "/lib/a.mkv" }))
             .send()

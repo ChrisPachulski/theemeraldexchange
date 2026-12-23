@@ -19,9 +19,11 @@
 //! broken file fails the same way every time. Without that record the hourly
 //! warmer re-read all ~675 library AVIs end to end on every pass (2026-10-26).
 
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, UNIX_EPOCH};
 
+use media_core::launch::{self, Tool};
 use tokio::process::Command;
 
 /// Scratch subdirectory holding cached keyframe lists. The boot sweep clears
@@ -230,6 +232,21 @@ pub(crate) async fn output_within(
     tokio::time::timeout(limit, cmd.output()).await.ok()?.ok()
 }
 
+/// ffprobe's arguments for one CSV line per video packet of `path`, then the
+/// format's start time.
+pub(crate) fn packet_args(path: &Path) -> Vec<OsString> {
+    let mut args: Vec<OsString> = ["-v", "error", "-select_streams", "v:0"]
+        .into_iter()
+        .chain(["-show_entries", "packet=pts_time,flags:format=start_time"])
+        .chain(["-of", "csv=p=0"])
+        .chain(media_core::local_input::LOCAL_INPUT)
+        .chain(["-i"])
+        .map(OsString::from)
+        .collect();
+    args.push(launch::file_operand(path));
+    args
+}
+
 /// Extract video keyframe PTS (seconds, ascending) and the container's start
 /// time via a full-file packet demux.
 /// `ffprobe ... -show_entries packet=pts_time,flags:format=start_time` emits
@@ -239,18 +256,8 @@ pub(crate) async fn output_within(
 /// gives an empty list; a timeout or spawn failure gives `None`, so it is tried
 /// again later. Either way the caller falls back to EVENT.
 async fn probe(ffmpeg_bin: &str, path: &Path) -> Option<(Vec<f64>, f64)> {
-    let mut cmd = Command::new(ffprobe_bin(ffmpeg_bin));
-    cmd.args([
-        "-v",
-        "error",
-        "-select_streams",
-        "v:0",
-        "-show_entries",
-        "packet=pts_time,flags:format=start_time",
-        "-of",
-        "csv=p=0",
-    ]);
-    cmd.args(media_core::local_input::LOCAL_INPUT).arg(path);
+    let mut cmd =
+        launch::command(Tool::Ffprobe, ffprobe_bin(ffmpeg_bin), &packet_args(path)).ok()?;
     cmd.stdout(std::process::Stdio::piped());
     cmd.stderr(std::process::Stdio::null());
 
@@ -285,20 +292,25 @@ async fn probe(ffmpeg_bin: &str, path: &Path) -> Option<(Vec<f64>, f64)> {
     Some((kf, parse_start_time(&csv)))
 }
 
+/// ffprobe's arguments for the format's start time alone.
+pub(crate) fn start_time_args(path: &Path) -> Vec<OsString> {
+    let mut args: Vec<OsString> = ["-v", "error", "-show_entries", "format=start_time"]
+        .into_iter()
+        .chain(["-of", "csv=p=0"])
+        .chain(media_core::local_input::LOCAL_INPUT)
+        .chain(["-i"])
+        .map(OsString::from)
+        .collect();
+    args.push(launch::file_operand(path));
+    args
+}
+
 /// The container start time alone, from the header: for a cache entry that
 /// predates it. `None` when ffprobe did not run to a clean exit, so it is
 /// asked again later; a file that states none starts at 0.
 async fn probe_start_time(ffmpeg_bin: &str, path: &Path) -> Option<f64> {
-    let mut cmd = Command::new(ffprobe_bin(ffmpeg_bin));
-    cmd.args([
-        "-v",
-        "error",
-        "-show_entries",
-        "format=start_time",
-        "-of",
-        "csv=p=0",
-    ]);
-    cmd.args(media_core::local_input::LOCAL_INPUT).arg(path);
+    let args = start_time_args(path);
+    let mut cmd = launch::command(Tool::Ffprobe, ffprobe_bin(ffmpeg_bin), &args).ok()?;
     cmd.stdout(std::process::Stdio::piped());
     cmd.stderr(std::process::Stdio::null());
     let output = output_within(&mut cmd, START_TIME_PROBE_TIMEOUT).await?;
@@ -321,7 +333,7 @@ fn parse_start_time(csv: &str) -> f64 {
 
 /// Parse `pts_time,flags` CSV lines, keeping the pts of keyframe packets
 /// (`flags` starting with `K`). Lines with a non-numeric / `N/A` pts are skipped.
-fn parse_keyframes(csv: &str) -> Vec<f64> {
+pub(crate) fn parse_keyframes(csv: &str) -> Vec<f64> {
     csv.lines()
         .filter_map(|line| {
             let (pts, flags) = line.split_once(',')?;

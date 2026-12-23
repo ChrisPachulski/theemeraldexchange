@@ -13,6 +13,7 @@ use axum::Json;
 use axum::body::Bytes;
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use axum::response::{IntoResponse, Response};
+use emerald_fetch::{Blocked, FetchError, InternalFetcher, PublicFetcher};
 use serde::Serialize;
 
 use crate::config::Config;
@@ -109,22 +110,66 @@ impl Arr {
     }
 }
 
-/// Cheap to clone: one connection pool for every upstream.
-#[derive(Clone, Default)]
+/// Cheap to clone: one connection pool for every configured upstream, one for
+/// public URLs.
+#[derive(Clone)]
 pub struct Upstream {
-    client: reqwest::Client,
+    /// Reaches nothing until scoped by [`Upstream::service`].
+    any: InternalFetcher,
+    sidecars: InternalFetcher,
+    public: PublicFetcher,
+}
+
+impl Default for Upstream {
+    /// No sidecar configured: [`Upstream::client`] refuses everything.
+    fn default() -> Self {
+        let any = InternalFetcher::builder()
+            .build()
+            .expect("HTTP client builds");
+        Upstream {
+            sidecars: any.clone(),
+            any,
+            public: PublicFetcher::builder()
+                .build()
+                .expect("HTTP client builds"),
+        }
+    }
 }
 
 impl Upstream {
-    /// The shared client, for requests [`Upstream::fetch`] then sends.
-    pub fn client(&self) -> &reqwest::Client {
-        &self.client
+    pub fn new(config: &Config) -> Upstream {
+        let up = Upstream::default();
+        Upstream {
+            sidecars: up.any.for_origins([
+                config.media_core_url.as_str(),
+                &config.transcoder_url,
+                &config.auth.iptv_service_url,
+            ]),
+            ..up
+        }
+    }
+
+    /// The media-core, transcoder and iptv sidecars, for requests
+    /// [`Upstream::fetch`] then sends. It reaches no other origin.
+    pub fn client(&self) -> &InternalFetcher {
+        &self.sidecars
+    }
+
+    /// One configured service or vendor API: only the origin of `base`, which
+    /// must be the CONFIGURED URL, never one read from a response.
+    pub fn service(&self, base: &str) -> InternalFetcher {
+        self.any.for_origin(base)
+    }
+
+    /// For a URL that came out of a response body or a tool's output.
+    pub fn public(&self) -> &PublicFetcher {
+        &self.public
     }
 
     /// Send `req` and read the body, all inside `timeout`. Never errors.
     pub async fn fetch(
         &self,
-        req: reqwest::RequestBuilder,
+        req: emerald_fetch::RequestBuilder,
         timeout: Duration,
         label: &str,
     ) -> Reply {
@@ -133,7 +178,7 @@ impl Upstream {
             let status = res.status();
             let headers = res.headers().clone();
             let body = res.bytes().await?;
-            Ok::<_, reqwest::Error>(Reply {
+            Ok::<_, FetchError>(Reply {
                 status,
                 headers,
                 body,
@@ -141,6 +186,19 @@ impl Upstream {
         };
         match tokio::time::timeout(timeout, send).await {
             Ok(Ok(reply)) => reply,
+            // The log names both addresses; the reply, which a member can see,
+            // names only the setting.
+            Ok(Err(e)) if matches!(e.blocked(), Some(Blocked::RedirectOffOrigin { .. })) => {
+                tracing::error!(event = "upstream", "{label}: {e} ({})", url_setting(label));
+                unreachable_reply(
+                    "upstream_unreachable",
+                    label,
+                    &format!(
+                        "{label} redirects to another address, which is not followed. Set {} to the address it redirects to.",
+                        url_setting(label)
+                    ),
+                )
+            }
             // without_url: the SAB URL carries its apikey.
             Ok(Err(e)) => unreachable_reply("upstream_unreachable", label, &e.without_url()),
             Err(_) => unreachable_reply("upstream_timeout", label, &"This operation was aborted"),
@@ -174,7 +232,7 @@ impl Upstream {
             ));
         };
         let mut req = self
-            .client
+            .service(base)
             .request(method, url)
             .header("X-Api-Key", key)
             .header(header::ACCEPT, "application/json");
@@ -207,7 +265,9 @@ impl Upstream {
                 &"Invalid URL",
             ));
         };
-        Ok(self.fetch(self.client.get(url), LAN_TIMEOUT, "sab").await)
+        Ok(self
+            .fetch(self.service(&config.sab_url).get(url), LAN_TIMEOUT, "sab")
+            .await)
     }
 }
 
@@ -221,6 +281,16 @@ pub fn auth_failure(reply: Reply, svc: &str) -> Reply {
         StatusCode::BAD_GATEWAY,
         &serde_json::json!({ "error": format!("{svc}_auth_failed") }),
     )
+}
+
+/// The setting that holds a service's address.
+fn url_setting(label: &str) -> &'static str {
+    match label {
+        "sonarr" => "SONARR_URL",
+        "radarr" => "RADARR_URL",
+        "sab" => "SAB_URL",
+        _ => "its configured URL",
+    }
 }
 
 fn unreachable_reply(reason: &str, label: &str, message: &dyn std::fmt::Display) -> Reply {
@@ -243,8 +313,8 @@ fn unreachable_reply(reason: &str, label: &str, message: &dyn std::fmt::Display)
 }
 
 /// URLSearchParams#set for each pair: drop same-named pairs, then append.
-fn with_query(url: &str, pairs: &[(&str, &str)]) -> Option<reqwest::Url> {
-    let mut url = reqwest::Url::parse(url).ok()?;
+fn with_query(url: &str, pairs: &[(&str, &str)]) -> Option<emerald_fetch::Url> {
+    let mut url = emerald_fetch::Url::parse(url).ok()?;
     for (k, v) in pairs {
         let kept: Vec<(String, String)> = url
             .query_pairs()

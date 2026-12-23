@@ -168,7 +168,10 @@ pub(crate) fn audio_media_tag(rendition: &AudioRendition) -> String {
     };
     format!(
         "#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"{AUDIO_GROUP_ID}\",NAME=\"{name}\",{language_attr}AUTOSELECT=YES,DEFAULT={default}{uri_attr}\n",
-        name = quoted(&rendition.name),
+        name = match quoted(&rendition.name) {
+            n if n.is_empty() => "Audio".to_string(),
+            n => n,
+        },
     )
 }
 
@@ -354,7 +357,7 @@ pub(crate) fn thumb_args(input: &str, session_dir: &str, interval: u32, width: u
     a.extend(media_core::local_input::LOCAL_INPUT.map(String::from));
     a.extend([
         "-i".into(),
-        input.into(),
+        media_core::launch::file_arg(input),
         "-map".into(),
         "0:v:0".into(),
         "-an".into(),
@@ -441,7 +444,7 @@ pub(crate) fn audio_renditions_args(
     }
     a.extend(["-fflags".into(), "+genpts".into()]);
     a.extend(media_core::local_input::LOCAL_INPUT.map(String::from));
-    a.extend(["-i".into(), input.into()]);
+    a.extend(["-i".into(), media_core::launch::file_arg(input)]);
     for (audio_index, op) in tracks {
         a.extend([
             "-map".into(),

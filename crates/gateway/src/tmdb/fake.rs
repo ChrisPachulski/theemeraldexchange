@@ -121,6 +121,8 @@ impl Fake {
         });
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
+        // It also plays the trailer CDN, which only a public fetch reaches.
+        emerald_fetch::test_seams::treat_url_as_public(&url);
         tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
         Fake { url, ..fake }
     }

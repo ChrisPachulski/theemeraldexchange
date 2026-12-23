@@ -1183,3 +1183,24 @@ async fn tv_art_carries_the_shows_tmdb_score_only_when_rated() {
         "an unrated show has no score"
     );
 }
+
+/// Fuzz regression: the suffix check alone let a forwarded host smuggle a
+/// fragment that moves the URL to another host.
+#[test]
+fn a_forwarded_host_with_url_syntax_is_never_echoed() {
+    let mut h = HeaderMap::new();
+    h.insert("host", "app.example.test".parse().unwrap());
+    let allowed = ["https://app.example.test".to_string()];
+    for host in [
+        "evil.test#.app.example.test",
+        "evil.test?.app.example.test",
+        "a@app.example.test",
+    ] {
+        h.insert("x-forwarded-host", host.parse().unwrap());
+        assert_eq!(
+            public_base_url(&h, &allowed),
+            "https://app.example.test",
+            "{host}"
+        );
+    }
+}

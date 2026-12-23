@@ -80,7 +80,7 @@ pub enum ExchangeError {
 /// The WorkOS endpoints plus the in-flight native states. One per process.
 pub struct Workos {
     base: String,
-    http: reqwest::Client,
+    http: emerald_fetch::InternalFetcher,
     pub(crate) timeout: Duration,
     pub(crate) native_states: Nonces,
 }
@@ -94,10 +94,11 @@ impl Workos {
     pub fn at(base: &str) -> Workos {
         Workos {
             base: base.trim_end_matches('/').to_string(),
-            http: reqwest::Client::builder()
-                .redirect(reqwest::redirect::Policy::none())
+            http: emerald_fetch::InternalFetcher::builder()
+                .origin(base)
+                .no_redirects()
                 .build()
-                .expect("reqwest client builds"),
+                .expect("HTTP client builds"),
             timeout: EXCHANGE_TIMEOUT,
             native_states: Nonces::new(NATIVE_STATE_TTL),
         }
@@ -112,8 +113,9 @@ impl Workos {
         provider: Option<&str>,
         native: Option<(&str, &str)>,
     ) -> String {
-        let mut url = reqwest::Url::parse(&format!("{}/user_management/authorize", self.base))
-            .expect("WorkOS base URL parses");
+        let mut url =
+            emerald_fetch::Url::parse(&format!("{}/user_management/authorize", self.base))
+                .expect("WorkOS base URL parses");
         {
             let mut q = url.query_pairs_mut();
             q.append_pair(
@@ -253,7 +255,7 @@ impl Default for Workos {
 
 /// `[A-Za-z0-9_-]` of a length in `len`: the invite, PKCE challenge and
 /// verifier shapes.
-fn token_shape(s: &str, len: std::ops::RangeInclusive<usize>) -> bool {
+pub(crate) fn token_shape(s: &str, len: std::ops::RangeInclusive<usize>) -> bool {
     len.contains(&s.len())
         && s.bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
@@ -331,7 +333,7 @@ fn spa_redirect(
         config.allowed_origins.first().cloned()
     };
     let location = match base
-        .and_then(|b| reqwest::Url::parse(&b).ok())
+        .and_then(|b| emerald_fetch::Url::parse(&b).ok())
         .and_then(|b| b.join("/").ok())
     {
         Some(mut url) => {
@@ -463,7 +465,7 @@ async fn callback_inner(
 
 /// A plausible mailbox, lowercased: one `@` with text on both sides, a dot
 /// in the domain, no whitespace, at most 254 bytes. WorkOS has the final say.
-fn normalize_email(raw: &str) -> Option<String> {
+pub(crate) fn normalize_email(raw: &str) -> Option<String> {
     let email = raw.trim().to_ascii_lowercase();
     let (local, domain) = email.split_once('@')?;
     let ok = email.len() <= 254
@@ -477,7 +479,7 @@ fn normalize_email(raw: &str) -> Option<String> {
 }
 
 /// The emailed code: 6 to 8 ASCII digits.
-fn code_shape(code: &str) -> bool {
+pub(crate) fn code_shape(code: &str) -> bool {
     (6..=8).contains(&code.len()) && code.bytes().all(|b| b.is_ascii_digit())
 }
 

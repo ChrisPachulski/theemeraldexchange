@@ -124,12 +124,12 @@ pub fn parse_rt_page(html: &str) -> RtScores {
     }
 }
 
-fn imdb_id(id: &str) -> bool {
+pub(crate) fn imdb_id(id: &str) -> bool {
     let digits = id.strip_prefix("tt").unwrap_or_default();
     (5..=10).contains(&digits.len()) && digits.bytes().all(|b| b.is_ascii_digit())
 }
 
-fn rt_slug(s: &str) -> bool {
+pub(crate) fn rt_slug(s: &str) -> bool {
     let rest = s.strip_prefix("m/").or_else(|| s.strip_prefix("tv/"));
     rest.is_some_and(|r| {
         !r.is_empty()
@@ -158,13 +158,13 @@ impl Sources {
         let Some(key) = &self.omdb_key else {
             return Some(TitleRatings::default());
         };
-        let mut url = reqwest::Url::parse(&self.omdb_base).ok()?;
+        let mut url = emerald_fetch::Url::parse(&self.omdb_base).ok()?;
         url.query_pairs_mut()
             .append_pair("apikey", key)
             .append_pair("i", id);
         let req = self
             .upstream
-            .client()
+            .service(&self.omdb_base)
             .get(url)
             .header(header::ACCEPT, "application/json");
         let reply = self.upstream.fetch(req, WAN_TIMEOUT, "omdb").await;
@@ -191,7 +191,7 @@ impl Sources {
         let query = format!(
             "SELECT ?imdb ?rt WHERE {{ VALUES ?imdb {{ {values} }} ?item wdt:P345 ?imdb . ?item wdt:P1258 ?rt }}"
         );
-        let Ok(mut url) = reqwest::Url::parse(&self.wikidata) else {
+        let Ok(mut url) = emerald_fetch::Url::parse(&self.wikidata) else {
             return out;
         };
         url.query_pairs_mut()
@@ -199,7 +199,7 @@ impl Sources {
             .append_pair("query", &query);
         let req = self
             .upstream
-            .client()
+            .service(&self.wikidata)
             .get(url)
             .header(header::ACCEPT, "application/json")
             .header(header::USER_AGENT, WIKIDATA_UA);
@@ -230,10 +230,13 @@ impl Sources {
     /// None on a transport failure or non-2xx other than 404 (a definitive
     /// "no page").
     async fn rt_page(&self, slug: &str) -> Option<RtScores> {
-        let url = reqwest::Url::parse(&self.rt_base).ok()?.join(slug).ok()?;
+        let url = emerald_fetch::Url::parse(&self.rt_base)
+            .ok()?
+            .join(slug)
+            .ok()?;
         let req = self
             .upstream
-            .client()
+            .service(&self.rt_base)
             .get(url)
             .header(header::USER_AGENT, BROWSER_UA)
             .header(header::ACCEPT, "text/html");

@@ -428,7 +428,18 @@ fn split_at_programme_ends(text: &[u8], n: usize) -> Vec<&[u8]> {
 /// partial one (or a short carry for a tag split across chunks).
 fn sniff_channels(buf: &mut Vec<u8>, out: &mut Vec<ChannelDef>) {
     let mut last_end = 0;
-    for m in CHANNEL_RE.captures_iter(buf) {
+    // Each </channel> closes the nearest <channel before it. Matching from the
+    // first one instead gave an unclosed channel the next channel's names, or
+    // not, depending on where the download was cut into chunks.
+    for close in memchr::memmem::find_iter(buf, b"</channel>") {
+        let block = &buf[last_end..close + 10];
+        last_end = close + 10;
+        let Some(open) = memchr::memmem::rfind(block, b"<channel") else {
+            continue;
+        };
+        let Some(m) = CHANNEL_RE.captures(&block[open..]) else {
+            continue;
+        };
         let names = DISPLAY_NAME_RE
             .captures_iter(&m[2])
             .map(|d| {
@@ -442,7 +453,6 @@ fn sniff_channels(buf: &mut Vec<u8>, out: &mut Vec<ChannelDef>) {
             id: String::from_utf8_lossy(&m[1]).into_owned(),
             names,
         });
-        last_end = m.get(0).unwrap().end();
     }
     buf.drain(..last_end);
     // The last "<channel", found with the forward (SIMD) searcher: the reverse
@@ -789,6 +799,69 @@ mod tests {
         for bad in ["Show 30001 &", "Show 30001 &nbsp;"] {
             let broken = feed.replacen("Show 30001 &amp;", bad, 1);
             assert!(filtered(&broken).is_err(), "{bad}");
+        }
+    }
+
+    /// Fuzz regression: a non-ASCII character where the offset should be made
+    /// the byte slices land inside it and panic. Malformed is None; a
+    /// non-ASCII JS-whitespace gap before a real offset still parses.
+    #[test]
+    fn non_ascii_in_a_timestamp_is_malformed_not_a_panic() {
+        for bad in [
+            "20261016123000\u{e9}+000",
+            "20261016123000 +00\u{e9}",
+            "20261016123000\u{1f600}0",
+            "20261016123000 \u{a0}000",
+            "20261016123000+0\u{2003}0",
+            "20261016123000\u{e9}\u{e9}\u{e9}",
+            "20261222180000 +\u{1F600}00",
+        ] {
+            assert_eq!(xmltv_time_to_iso(bad), None, "{bad:?}");
+        }
+        assert_eq!(
+            xmltv_time_to_iso("20261016123000\u{a0}\u{2003}+0000").as_deref(),
+            Some("2026-10-16T12:30:00.000Z")
+        );
+    }
+
+    /// One programme with an unreadable time costs that programme, not the feed.
+    #[test]
+    fn a_non_ascii_time_drops_only_its_programme() {
+        let mut feed = String::from("<tv>");
+        for (title, start) in [
+            ("Before", "20261222170000 +0000"),
+            ("Bad", "20261222180000 +\u{1F600}00"),
+            ("After", "20261222180000 +0000"),
+        ] {
+            feed.push_str(&format!(
+                "<programme start=\"{start}\" stop=\"20261222190000 +0000\" channel=\"a.us\">\
+                 <title>{title}</title></programme>"
+            ));
+        }
+        feed.push_str("</tv>");
+        for chunk in [7, usize::MAX] {
+            let titles: Vec<_> = run(feed.as_bytes(), chunk)
+                .0
+                .into_iter()
+                .filter_map(|p| p.title)
+                .collect();
+            assert_eq!(titles, ["Before", "After"]);
+        }
+    }
+
+    /// Fuzz regression: an unclosed channel took the next one's names when both
+    /// arrived in one chunk, and not when they did not.
+    #[test]
+    fn an_unclosed_channel_never_takes_the_next_ones_names() {
+        let feed = b"<tv><channel id=\"a\"><display-name>A</display-name>\
+            <channel id=\"b\"><display-name>B</display-name></channel></tv>";
+        for chunk in [1, 7, 60, usize::MAX] {
+            let chans = run(feed, chunk).1;
+            assert_eq!(chans.len(), 1, "chunk {chunk}");
+            assert_eq!(
+                (chans[0].id.as_str(), &chans[0].names[..]),
+                ("b", &["B".to_string()][..])
+            );
         }
     }
 

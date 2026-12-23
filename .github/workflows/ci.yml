@@ -54,7 +54,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '26'
           cache: npm
@@ -195,6 +195,9 @@ jobs:
         # 2-4 vCPU box, so it gets 3x the 5s reference bar (see scanner.rs).
         # Output is tee'd so the failure step below can surface test names as
         # annotations (job logs need a login; annotations are public).
+        # This includes the fuzz pass (crates/fuzz-harness): every stored
+        # input, then a fixed-seed burst of EEX_FUZZ_BURST_MS per target, about
+        # 40 s in all. fuzz.yml runs the long, coverage-guided one nightly.
         shell: bash
         # There is no separate `cargo build` step: clippy above type-checks
         # every target and this compiles and links every test binary, so the
@@ -202,6 +205,7 @@ jobs:
         # job links the five that ship).
         env:
           EEX_PERF_ASSERT: '15'
+          EEX_FUZZ_BURST_MS: '900'
         run: |
           set -o pipefail
           cargo test --workspace --all-targets 2>&1 | tee cargo-test.log
@@ -269,7 +273,7 @@ jobs:
           # This job's token can write, and it runs dependency code.
           persist-credentials: false
 
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '26'
           cache: npm
