@@ -7,7 +7,7 @@ use crate::tuner::pool::Purpose;
 use crate::tuner::ts::PACKET;
 use crate::tuner::ts::tests::Mux;
 
-fn channel(url: &str) -> TunerChannel {
+pub(crate) fn channel(url: &str) -> TunerChannel {
     TunerChannel {
         stream_id: 9_000_100_005_001,
         device_id: "A".into(),

@@ -16,9 +16,10 @@
 //!   that plays it ([`Audio::Ac3`]).
 //! - Captions: CEA-608/708 travels from the MPEG-2 user data into the H.264 SEI
 //!   (libx264 `a53cc`), and with a copied picture on its own.
-//! - Segments: 0.1 s, 0.2 s, 0.3 s, then half-second ones, then one a second.
-//! - Process start: the channels held warm each have an ffmpeg started and
-//!   waiting for input ([`Spare`]), which costs its memory and no CPU.
+//! - Segments: 0.15 s, then growing slowly to one second ([`KEYFRAMES`]).
+//! - Process start: for the formats on the warm channels and those watched last
+//!   an ffmpeg is started already and waits for input ([`Spare`]), which costs
+//!   its memory and no CPU.
 //!
 //! A change of picture format, or a sound layout with more channels than are
 //! being made, ends the input; ffmpeg finishes its last segment, and the next
@@ -69,6 +70,47 @@ pub enum Audio {
     Ac3,
 }
 
+/// What a viewer of a tuner channel is getting.
+#[derive(Clone, Debug, PartialEq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Picture {
+    #[serde(skip)]
+    pub device_id: String,
+    pub channel: i64,
+    pub source_height: u32,
+    pub height: u32,
+    /// Smaller than the broadcast, or made with the cheapest settings, because
+    /// there is not enough CPU for more.
+    pub reduced_for_cpu: bool,
+    /// The settings that change it (only when `reduced_for_cpu`).
+    pub change_with: Vec<&'static str>,
+}
+
+impl Picture {
+    fn of(hub: &Hub, r: &Recipe, pinned: bool) -> Picture {
+        let source = r.info.video.map_or(0, |v| v.height);
+        let height = match r.copies_video() {
+            true => source,
+            false => source.min(r.rung.height()).min(r.max_height as u32),
+        };
+        // Without a CPU limit it would be Full at `max_height`.
+        let reduced = !r.copies_video()
+            && !pinned
+            && (height < source.min(r.max_height as u32) || r.rung == Rung::Least);
+        Picture {
+            device_id: hub.channel.device_id.clone(),
+            channel: hub.channel.stream_id,
+            source_height: source,
+            height,
+            reduced_for_cpu: reduced,
+            change_with: match reduced {
+                true => vec!["IPTV_CPUS", "IPTV_TUNER_MAX_HEIGHT"],
+                false => Vec::new(),
+            },
+        }
+    }
+}
+
 /// How much picture is attempted, dearest first.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Rung {
@@ -103,17 +145,18 @@ impl Rung {
         }
     }
 
-    /// Free cores to ask for before trying it. CPU seconds measured per second
-    /// of 1080i (2.3 GHz Xeon, software tuner's test picture, decode and bwdif
-    /// included): 1.6 Full, 0.95 Reduced, 0.7 Least, and an encoder needs to be
-    /// about a third faster than the broadcast to work off its backlog.
+    /// Free cores to ask for before trying it: twice what it uses while it
+    /// keeps pace, because at the start it has to run well ahead of the player.
+    /// Measured use per second of 1080i (2.3 GHz Xeon, software tuner's test
+    /// picture, decode and bwdif included): 1.6 Full, 0.95 Reduced, 0.7 Least.
+    /// When 1.3 times the use was enough, warm starts of 1080i froze.
     fn cores(self, source_height: u32) -> f64 {
         if source_height <= 576 {
-            return 0.5;
+            return 0.8;
         }
         match self {
-            Rung::Full if source_height > 720 => 2.1,
-            Rung::Full | Rung::Reduced => 1.3,
+            Rung::Full if source_height > 720 => 3.0,
+            Rung::Full | Rung::Reduced => 1.8,
             Rung::Least => 0.0,
         }
     }
@@ -163,7 +206,6 @@ pub(super) struct Recipe {
     pub rung: Rung,
     pub threads: u64,
     pub max_height: u64,
-    pub cold: bool,
     /// See [`doubles_captions`].
     pub doubles_captions: bool,
 }
@@ -231,7 +273,13 @@ impl Recipe {
             "-probesize",
             "1000000",
             "-analyzeduration",
-            "200000",
+            // Paid in full on a channel tuned just now, whose stream comes in
+            // real time.
+            if self.passes_ac3() {
+                PROBE_COPY
+            } else {
+                PROBE_US
+            },
             "-fpsprobesize",
             "0",
             "-f",
@@ -294,7 +342,7 @@ impl Recipe {
             // Every keyframe starts a segment: no others than the schedule's.
             a.extend(["-g".into(), format!("{}", (self.fps() * 4.0).round())]);
             a.extend(["-sc_threshold", "0", "-force_key_frames"].map(s));
-            a.push(s(if self.cold { KEYFRAMES_COLD } else { KEYFRAMES }));
+            a.push(s(KEYFRAMES));
             a.extend([s("-threads"), self.threads.to_string()]);
         }
         if self.passes_ac3() {
@@ -356,28 +404,41 @@ fn doubles_captions(version: &str) -> bool {
 }
 
 const RESYNC: &str = "aresample=async=1:min_hard_comp=0.020";
-/// The same for a channel tuned just now, whose media comes in real time: the
-/// player has only a segment in hand, so they grow slowly (.25 s to 4 s, half
-/// seconds to 12 s) while it builds a cushion.
-const KEYFRAMES_COLD: &str = "expr:gte(t,if(lt(n_forced,16),n_forced*0.25,if(lt(n_forced,32),(n_forced-8)*0.5,n_forced-20)))";
-/// Less than this in the ring at the start is a cold start.
-const COLD: Duration = Duration::from_millis(1500);
-/// Keyframe times: 0, .1, .3, .6, then every half second to 8 s, then every
-/// second. The first segment is as short as a player will start on: its length
-/// is the largest part of a channel change.
-const KEYFRAMES: &str = "expr:gte(t,if(lt(n_forced,2),n_forced*0.1,if(lt(n_forced,3),0.3,if(lt(n_forced,19),(n_forced-2)*0.5+0.1,n_forced-10+0.1))))";
+/// Keyframe times, each the end of a segment: 0.15 s, then every 0.2 s to 3 s,
+/// 0.3 s to 7 s, 0.5 s to 12 s, and every second from there.
+///
+/// The first is short because its length is part of every channel change. The
+/// next ones must not be much longer: on a channel tuned just now the media
+/// comes in real time, so a segment is ready only as long after the one before
+/// as it lasts, and the player has no more in hand than the first one and the
+/// time it took to show it (about 0.07 s). They may grow as its cushion does
+/// (the player runs 7% slow until it has one).
+const KEYFRAMES: &str = "expr:gte(t,if(lt(n_forced,1),0,if(lt(n_forced,17),0.15+(n_forced-1)*0.2,if(lt(n_forced,30),3.15+(n_forced-16)*0.3,if(lt(n_forced,40),7.05+(n_forced-29)*0.5,n_forced-26.95)))))";
 
-/// An ffmpeg for one warm channel, started and blocked on its empty stdin.
-/// Dropping it ends it.
+/// An ffmpeg started ahead and blocked on its empty stdin, for whatever channel
+/// needs exactly these arguments next. Its files go to its working directory,
+/// which becomes the session's by a rename. Dropping it ends it.
 pub(super) struct Spare {
     child: Child,
-    recipe: Recipe,
+    args: Vec<String>,
     dir: std::path::PathBuf,
 }
 
+/// What every launch calls its playlist, in its own directory.
+const MANIFEST: &str = "index.m3u8";
+/// How much stream ffmpeg reads before it starts, in microseconds. Decoding
+/// finds out for itself what the sound is; copying AC-3 has to know first.
+const PROBE_US: &str = "40000";
+const PROBE_COPY: &str = "200000";
+/// Waiting encoders at most, and how many recently watched formats have one.
+const MAX_SPARES: usize = 4;
+const RECENT_FORMATS: usize = 2;
+
 /// Spares are started this long after the last change of what is held warm: a
 /// channel change needs the CPU for itself.
-const SPARE_DELAY: Duration = Duration::from_millis(1500);
+const SPARE_DELAY: Duration = Duration::from_millis(800);
+/// A channel tuned just now is waited for this long.
+const SPARE_WAIT: Duration = Duration::from_secs(4);
 
 /// One tuner session's launches.
 struct Plan {
@@ -400,18 +461,26 @@ enum FeedEnd {
     Cheaper,
 }
 
+/// How far behind the broadcast the input of an encoder is.
+#[derive(Default)]
+struct Lag {
+    ms: AtomicU64,
+    /// At its start.
+    first_ms: AtomicU64,
+}
+
 /// Copy the hub into ffmpeg until something ends it. Dropping `stdin` at the
 /// end lets ffmpeg finish the segment it is on.
 async fn feed(
     mut stdin: ChildStdin,
     reader: &mut Reader,
     recipe: &Recipe,
-    lag_ms: &AtomicU64,
-    first_lag_ms: &AtomicU64,
+    lag: &Lag,
     stop: &tokio::sync::Notify,
     session_id: &str,
+    sound_from: Option<u64>,
 ) -> FeedEnd {
-    let mut trim: Option<AudioTrim> = None;
+    let mut trim = Some(AudioTrim::new(sound_from, reader.hub().pids().0));
     // What is in the ring already goes in with the sound beside its pictures,
     // so the first segments do not wait for pictures that come later.
     let mut backlog: Option<Vec<u8>> = Some(Vec::new());
@@ -439,7 +508,8 @@ async fn feed(
                             // Time passed since, minus what was worked off.
                             let now = began.elapsed().as_millis() as u64 + behind;
                             let left = behind * (n - 1 - i as u64) / n;
-                            lag_ms.store(now.saturating_sub(behind - left), Ordering::Relaxed);
+                            lag.ms
+                                .store(now.saturating_sub(behind - left), Ordering::Relaxed);
                         }
                     }
                     tokio::select! {
@@ -480,14 +550,15 @@ async fn feed(
                     Some(t) => t.apply(&d.bytes),
                     None => (&d.bytes[..]).into(),
                 };
-                lag_ms.store(d.at.elapsed().as_millis() as u64, Ordering::Relaxed);
+                lag.ms
+                    .store(d.at.elapsed().as_millis() as u64, Ordering::Relaxed);
                 if let Some(b) = &mut backlog {
                     // The oldest byte not written yet is this far behind.
                     if b.is_empty() {
-                        behind = lag_ms.load(Ordering::Relaxed);
-                        first_lag_ms.store(behind, Ordering::Relaxed);
+                        behind = lag.ms.load(Ordering::Relaxed);
+                        lag.first_ms.store(behind, Ordering::Relaxed);
                     }
-                    lag_ms.store(behind, Ordering::Relaxed);
+                    lag.ms.store(behind, Ordering::Relaxed);
                     b.extend_from_slice(&bytes);
                     continue;
                 }
@@ -522,17 +593,13 @@ impl Remux {
         let n = sh.ids.fetch_add(1, Ordering::SeqCst);
         let ms = chrono::Utc::now().timestamp_millis();
         let session_id = format!("remux:{stream_id}:{}:{ms}-{n}", safe_id_part(sub));
-        let spare = (sh.spares.lock().unwrap()).remove(&hub.channel.stream_id);
         *sh.last_tune.lock().unwrap() = Instant::now();
-        let dir = match &spare {
-            Some(s) => s.dir.clone(),
-            None => sh.tmp_dir.join(session_id.replace([':', '/'], "_")),
-        };
+        let dir = sh.tmp_dir.join(session_id.replace([':', '/'], "_"));
         std::fs::create_dir_all(&dir).map_err(|e| format!("remux dir: {e}"))?;
         let plan = Plan {
             session_id: session_id.clone(),
             stream_id: stream_id.into(),
-            manifest_path: dir.join("index.m3u8"),
+            manifest_path: dir.join(MANIFEST),
             dir: dir.clone(),
             audio,
         };
@@ -552,86 +619,112 @@ impl Remux {
                 last_seen: now,
                 child: n,
                 ctl: tx,
+                picture: None,
             },
         );
         let reader = hub.reader(Join::Within(BACKLOG), false);
-        tokio::spawn(supervise(self.clone(), plan, reader, n, rx, spare));
+        tokio::spawn(supervise(self.clone(), plan, reader, n, rx));
         Ok(started)
     }
 
-    /// Have an encoder waiting for each of `hubs` (the warm channels), and
-    /// none for any other.
+    /// Have an encoder waiting for each format on `hubs` (the warm channels)
+    /// and for the formats watched last, which a cold channel is likely to
+    /// have too. None while nobody watches and nothing is warm.
     pub fn prepare(&self, hubs: Vec<Arc<Hub>>) {
-        let sh = &self.0;
-        let wanted: Vec<i64> = hubs.iter().map(|h| h.channel.stream_id).collect();
-        let gone: Vec<Spare> = {
-            let mut spares = sh.spares.lock().unwrap();
-            let gone: Vec<i64> = spares
-                .keys()
-                .filter(|c| !wanted.contains(c))
-                .copied()
-                .collect();
-            gone.iter().filter_map(|c| spares.remove(c)).collect()
-        };
-        for s in gone {
-            super::remove_dir(&s.dir);
-        }
-        let turn = sh.spare_turn.fetch_add(1, Ordering::SeqCst) + 1;
+        let turn = self.0.spare_turn.fetch_add(1, Ordering::SeqCst) + 1;
         let me = self.clone();
         tokio::spawn(async move {
             let sh = &me.0;
             sleep(SPARE_DELAY).await;
             me.ask_version().await;
-            for hub in hubs {
-                let channel = hub.channel.stream_id;
-                // Superseded, or somebody is tuning right now.
-                if sh.spare_turn.load(Ordering::SeqCst) != turn
-                    || sh.last_tune.lock().unwrap().elapsed() < SPARE_DELAY
-                {
+            let until = Instant::now() + SPARE_WAIT;
+            let mut formats: Vec<StreamInfo> = Vec::new();
+            for hub in &hubs {
+                while hub.info().is_none() && !hub.is_closed() && Instant::now() < until {
+                    hub.stirred(Duration::from_millis(200)).await;
+                }
+                formats.extend(hub.info().filter(|_| !hub.is_closed()));
+            }
+            if !hubs.is_empty() || me.encoders() > 0 {
+                formats.extend(sh.recent.lock().unwrap().iter().copied());
+            }
+            let audio = *sh.last_audio.lock().unwrap();
+            // By the time it is used it is one of the running encoders, in the
+            // place of the one its viewer leaves.
+            let encoders = me.encoders().max(1);
+            let mut wanted: Vec<Vec<String>> = Vec::new();
+            for f in formats {
+                let args = me.recipe(f, audio, encoders).args(MANIFEST, false);
+                if !wanted.contains(&args) && wanted.len() < MAX_SPARES {
+                    wanted.push(args);
+                }
+            }
+            // Superseded, or somebody is tuning right now.
+            let current = || {
+                sh.spare_turn.load(Ordering::SeqCst) == turn
+                    && sh.last_tune.lock().unwrap().elapsed() >= SPARE_DELAY
+            };
+            if !current() {
+                return;
+            }
+            let gone: Vec<Spare> = {
+                let mut spares = sh.spares.lock().unwrap();
+                let (keep, gone): (Vec<Spare>, Vec<Spare>) =
+                    spares.drain(..).partition(|s| wanted.contains(&s.args));
+                wanted.retain(|w| !keep.iter().any(|s| s.args == *w));
+                *spares = keep;
+                gone
+            };
+            for s in gone {
+                super::remove_dir(&s.dir);
+            }
+            for args in wanted {
+                if !current() || !super::memory::room_for(1) {
                     return;
                 }
-                let Some(info) = hub.info().filter(|_| !hub.is_closed()) else {
-                    continue;
-                };
-                let audio = *sh.last_audio.lock().unwrap();
-                // By the time it is used it is one of the running encoders,
-                // in the place of the one its viewer leaves.
-                let recipe = me.recipe(info, audio, false, me.encoders().max(1));
-                let stale = {
-                    let mut spares = sh.spares.lock().unwrap();
-                    match spares.get(&channel) {
-                        Some(s) if s.recipe == recipe => continue,
-                        Some(_) => spares.remove(&channel),
-                        None => None,
-                    }
-                };
-                if let Some(s) = stale {
-                    super::remove_dir(&s.dir);
-                }
-                if !super::memory::room_for(1) {
-                    continue;
-                }
                 let n = sh.ids.fetch_add(1, Ordering::SeqCst);
-                let dir = sh.tmp_dir.join(format!("spare_{channel}_{n}"));
+                let dir = sh.tmp_dir.join(format!("spare_{n}"));
                 if std::fs::create_dir_all(&dir).is_err() {
                     return;
                 }
-                let args = recipe.args(&dir.join("index.m3u8").to_string_lossy(), false);
                 match me.launch(&args, &dir) {
-                    Ok(child) => {
-                        let s = Spare { child, recipe, dir };
-                        sh.spares.lock().unwrap().insert(channel, s);
-                    }
+                    Ok(child) => sh.spares.lock().unwrap().push(Spare { child, args, dir }),
                     Err(e) => tracing::warn!("ffmpeg error: {e}"),
                 }
             }
         });
     }
 
+    /// The waiting encoder that makes `recipe`, or the same with a cheaper
+    /// picture (what was affordable when it was started).
+    fn take_spare(&self, recipe: &Recipe) -> Option<(Spare, Recipe)> {
+        let mut spares = self.0.spares.lock().unwrap();
+        // One can have died while it waited.
+        spares.retain_mut(|s| {
+            let alive = matches!(s.child.try_wait(), Ok(None));
+            if !alive {
+                super::remove_dir(&s.dir);
+            }
+            alive
+        });
+        [Rung::Full, Rung::Reduced, Rung::Least]
+            .into_iter()
+            .filter(|rung| *rung >= recipe.rung)
+            .find_map(|rung| {
+                let recipe = Recipe {
+                    rung,
+                    ..recipe.clone()
+                };
+                let args = recipe.args(MANIFEST, false);
+                let i = spares.iter().position(|s| s.args == args)?;
+                Some((spares.swap_remove(i), recipe))
+            })
+    }
+
     /// End every waiting encoder (shutdown).
     pub(super) fn drop_spares(&self) {
         self.0.spare_turn.fetch_add(1, Ordering::SeqCst);
-        for (_, s) in self.0.spares.lock().unwrap().drain() {
+        for s in self.0.spares.lock().unwrap().drain(..) {
             super::remove_dir(&s.dir);
         }
     }
@@ -668,8 +761,8 @@ impl Remux {
     }
 
     #[cfg(test)]
-    pub(crate) fn spares(&self) -> Vec<i64> {
-        self.0.spares.lock().unwrap().keys().copied().collect()
+    pub(crate) fn spares(&self) -> usize {
+        self.0.spares.lock().unwrap().len()
     }
 
     /// Tuner encoders running now.
@@ -684,7 +777,27 @@ impl Remux {
             .count()
     }
 
-    fn recipe(&self, info: StreamInfo, audio: Audio, cold: bool, encoders: usize) -> Recipe {
+    /// Somebody asked for the session's playlist within `d`.
+    pub fn polled_within(&self, session_id: &str, d: Duration) -> bool {
+        let inner = self.0.inner.lock().unwrap();
+        let s = inner.sessions.get(session_id);
+        s.is_some_and(|s| s.last_seen.elapsed() <= d)
+    }
+
+    /// The pictures being made from `device`'s channels, for the status page.
+    pub fn pictures(&self, device: &str) -> Vec<Picture> {
+        let inner = self.0.inner.lock().unwrap();
+        let mut v: Vec<Picture> = inner
+            .sessions
+            .values()
+            .filter_map(|s| s.picture.clone())
+            .filter(|p| p.device_id == device)
+            .collect();
+        v.sort_by_key(|p| p.channel);
+        v
+    }
+
+    fn recipe(&self, info: StreamInfo, audio: Audio, encoders: usize) -> Recipe {
         let sh = &self.0;
         // The one being started replaces one in the load average.
         let cores = cpu_budget(encoders);
@@ -696,7 +809,6 @@ impl Remux {
         Recipe {
             info,
             audio,
-            cold,
             doubles_captions: sh.doubles_captions.get().copied().unwrap_or(false),
             rung: match sh.tuner_height {
                 0 => Rung::pick(cores, encoders, height, at_most),
@@ -755,7 +867,6 @@ async fn supervise(
     mut reader: Reader,
     child_id: u64,
     mut rx: UnboundedReceiver<Sig>,
-    mut spare: Option<Spare>,
 ) {
     let sh = remux.0.clone();
     remux.ask_version().await;
@@ -770,38 +881,51 @@ async fn supervise(
             _ = rx.recv() => None,
         };
         let Some(info) = info else { break };
-        let mut recipe = remux.recipe(
-            info,
-            plan.audio,
-            hub.status().buffered_ms < COLD.as_millis() as u64,
-            remux.encoders(),
-        );
+        let Some(start) = (tokio::select! {
+            k = reader.start() => k,
+            _ = rx.recv() => None,
+        }) else {
+            break;
+        };
+        // The picture format where it starts, not the newest: a change in between
+        // comes along as an event.
+        let info = StreamInfo {
+            video: start.info.video,
+            ..info
+        };
+        let mut recipe = remux.recipe(info, plan.audio, remux.encoders());
+        {
+            let mut recent = sh.recent.lock().unwrap();
+            recent.retain(|r| *r != info);
+            recent.insert(0, info);
+            recent.truncate(RECENT_FORMATS);
+        }
         let spawned = Instant::now();
-        let waiting = spare
-            .take()
-            // Good for this stream, and not dearer than what is possible now.
-            .filter(|s| {
-                let rung = s.recipe.rung.max(recipe.rung);
-                s.recipe.rung == rung
-                    && s.recipe
-                        == Recipe {
-                            rung,
-                            ..recipe.clone()
-                        }
-            })
-            // It can have died while it waited.
-            .and_then(|mut s| matches!(s.child.try_wait(), Ok(None)).then_some(s));
+        // The session's directory is still empty; the encoder keeps writing to
+        // the one it was started in, under its new name.
+        let waiting = (!resume)
+            .then(|| remux.take_spare(&recipe))
+            .flatten()
+            .filter(|(s, _)| {
+                let _ = std::fs::remove_dir(&plan.dir);
+                let moved = std::fs::rename(&s.dir, &plan.dir).is_ok();
+                if !moved {
+                    let _ = std::fs::create_dir_all(&plan.dir);
+                    super::remove_dir(&s.dir);
+                }
+                moved
+            });
         let ready = waiting.is_some();
         let child = match waiting {
-            Some(s) => {
-                recipe = s.recipe;
+            Some((s, r)) => {
+                recipe = r;
                 Ok(s.child)
             }
-            None => {
-                let args = recipe.args(&plan.manifest_path.to_string_lossy(), resume);
-                remux.launch(&args, &plan.dir)
-            }
+            None => remux.launch(&recipe.args(MANIFEST, resume), &plan.dir),
         };
+        if let Some(s) = (sh.inner.lock().unwrap().sessions).get_mut(&plan.session_id) {
+            s.picture = Some(Picture::of(&hub, &recipe, sh.tuner_height != 0));
+        }
         let mut child = match child {
             Ok(c) => c,
             Err(e) => {
@@ -820,8 +944,7 @@ async fn supervise(
         );
         let mut lines = BufReader::new(child.stderr.take().expect("stderr piped")).split(b'\n');
         let stdin = child.stdin.take().expect("stdin piped");
-        let lag = AtomicU64::new(0);
-        let first_lag = AtomicU64::new(0);
+        let lag = Lag::default();
         let stop = tokio::sync::Notify::new();
         let mut run = history::Run {
             resumed: resume,
@@ -841,9 +964,9 @@ async fn supervise(
                 &mut reader,
                 &recipe,
                 &lag,
-                &first_lag,
                 &stop,
                 &plan.session_id,
+                start.pts,
             );
             tokio::pin!(feeding);
             let mut check = tokio::time::interval(Duration::from_millis(500));
@@ -897,9 +1020,9 @@ async fn supervise(
                             tracing::warn!(session_id = plan.session_id, "no new segment; replacing ffmpeg");
                             let _ = child.start_kill();
                         } else if Instant::now() >= first_look.unwrap_or(judged) {
-                            let behind = Duration::from_millis(lag.load(Ordering::Relaxed));
+                            let behind = Duration::from_millis(lag.ms.load(Ordering::Relaxed));
                             let limit = match first_look.take() {
-                                Some(_) => Duration::from_millis(first_lag.load(Ordering::Relaxed))
+                                Some(_) => Duration::from_millis(lag.first_ms.load(Ordering::Relaxed))
                                     .saturating_sub(FIRST_GAIN)
                                     .max(FIRST_SLACK),
                                 None => {

@@ -562,6 +562,16 @@ impl Reader {
         }
     }
 
+    /// Find the place in the stream and describe it, before any data is taken.
+    pub async fn start(&mut self) -> Option<Key> {
+        while let Some(ev) = self.next().await {
+            if let Event::Format(key) = ev {
+                return Some(key);
+            }
+        }
+        None
+    }
+
     /// The next event if there is one already.
     pub fn ready(&mut self) -> Option<Event> {
         self.step()
@@ -880,4 +890,4 @@ fn next(backoff: Duration) -> Duration {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

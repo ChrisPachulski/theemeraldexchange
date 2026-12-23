@@ -1544,32 +1544,57 @@ async fn an_encoder_waits_for_a_warm_channel_and_is_the_one_used() {
     .await;
     // What the periodic pass does.
     t.tuners().warm(&t.db).await.unwrap();
-    eventually("an encoder waits", || remux.spares() == [ch]).await;
-    let spare = std::fs::read_dir(&tmp)
-        .unwrap()
-        .next()
-        .unwrap()
-        .unwrap()
-        .path();
-    assert_eq!(
-        t.grant(ch, "plex:7", "?client=web").await.status,
-        StatusCode::OK
-    );
-    assert!(remux.spares().is_empty());
+    eventually("an encoder waits", || remux.spares() == 1).await;
+    let waiting = || {
+        let dirs = std::fs::read_dir(&tmp).unwrap().flatten();
+        dirs.filter(|d| d.file_name().to_string_lossy().starts_with("spare_"))
+            .count()
+    };
+    assert_eq!(waiting(), 1);
+    // The stand-in writes its playlist as soon as it starts. Finding it in the
+    // session's directory means the waiting one was used, under a new name.
+    let g = t.grant(ch, "plex:7", "?client=web").await;
+    assert_eq!(g.status, StatusCode::OK);
+    eventually("the waiting encoder is taken", || waiting() == 0).await;
     let entry = t
         .state
         .streams
         .live
         .get_active(&ch.to_string(), "plex:7")
         .unwrap();
-    assert_eq!(
-        entry.dir, spare,
-        "it goes on in the directory it was started for"
-    );
-    // Nothing warm any more: nothing waits.
-    remux.prepare(Vec::new());
+    assert!(entry.manifest_path.exists());
+    assert_eq!(remux.spares(), 0);
     remux.drain(Duration::from_secs(2)).await;
-    eventually("the directory is gone", || !spare.exists()).await;
+    eventually("the directory is gone", || !entry.dir.exists()).await;
+}
+
+#[tokio::test]
+async fn an_encoder_nobody_reads_is_not_taken_up_again() {
+    let scratch = tempfile::tempdir().unwrap();
+    let (bin, tmp) = fake_ffmpeg(scratch.path());
+    let env = [
+        ("IPTV_FFMPEG_BIN", bin.as_str()),
+        ("IPTV_REMUX_TMP_DIR", tmp.as_str()),
+    ];
+    let (t, _dev) = with_device(1, &env).await;
+    let ch = id_of(1, "5.1");
+    let live = &t.state.streams.live;
+    let running = || {
+        live.get_active(&ch.to_string(), "plex:7")
+            .unwrap()
+            .session_id
+    };
+    let open = async || {
+        let g = t.grant(ch, "plex:7", "?client=web").await;
+        assert_eq!(g.status, StatusCode::OK, "{:?}", g.body);
+        running()
+    };
+    let first = open().await;
+    // A second device of the same member joins the running one.
+    assert_eq!(open().await, first);
+    live.remux.backdate(&first, Duration::from_secs(4));
+    assert_ne!(open().await, first);
+    live.remux.drain(Duration::from_secs(2)).await;
 }
 
 #[tokio::test]

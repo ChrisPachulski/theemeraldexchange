@@ -28,7 +28,6 @@ fn recipe(v: VideoInfo, channels: u8) -> Recipe {
         rung: Rung::Full,
         threads: 4,
         max_height: 1080,
-        cold: false,
         doubles_captions: false,
     }
 }
@@ -51,11 +50,11 @@ fn after(a: &[String], flag: &str) -> Option<String> {
 fn the_tuner_argv_is_exact() {
     let expected = "-hide_banner -loglevel info -nostats -protocol_whitelist file,pipe \
         -fflags +discardcorrupt+genpts -dts_delta_threshold 1 -probesize 1000000 \
-        -analyzeduration 200000 -fpsprobesize 0 -f mpegts -i pipe:0 -map 0:v:0 -map 0:a:0? \
+        -analyzeduration 40000 -fpsprobesize 0 -f mpegts -i pipe:0 -map 0:v:0 -map 0:a:0? \
         -vf bwdif=mode=send_field:deint=interlaced,scale=-2:min(1080\\,ih):flags=bilinear,format=yuv420p \
         -fps_mode vfr -c:v libx264 -preset superfast -tune zerolatency -a53cc 1 -crf 22 \
         -maxrate 12000k -bufsize 18000k -g 240 -sc_threshold 0 -force_key_frames \
-        expr:gte(t,if(lt(n_forced,2),n_forced*0.1,if(lt(n_forced,3),0.3,if(lt(n_forced,19),(n_forced-2)*0.5+0.1,n_forced-10+0.1)))) \
+        expr:gte(t,if(lt(n_forced,1),0,if(lt(n_forced,17),0.15+(n_forced-1)*0.2,if(lt(n_forced,30),3.15+(n_forced-16)*0.3,if(lt(n_forced,40),7.05+(n_forced-29)*0.5,n_forced-26.95))))) \
         -threads 4 -c:a aac -b:a 384k \
         -af aresample=async=1:min_hard_comp=0.020,aformat=channel_layouts=5.1 \
         -avoid_negative_ts make_zero -max_muxing_queue_size 1024 -f hls -hls_time 0.05 \
@@ -115,6 +114,10 @@ fn sound_keeps_its_channels_and_ac3_goes_through_only_where_it_plays() {
     assert!(layout(1).ends_with("channel_layouts=stereo"));
     assert_eq!(after(&args(6, Audio::Ac3), "-c:a").unwrap(), "copy");
     assert_eq!(after(&args(6, Audio::Ac3), "-af"), None);
+    assert_eq!(
+        after(&args(6, Audio::Ac3), "-analyzeduration").unwrap(),
+        "200000"
+    );
     let mut r = recipe(HD_I, 2);
     r.audio = Audio::Ac3;
     r.info.audio = Some(AudioInfo {
@@ -149,12 +152,12 @@ fn a_launch_covers_less_sound_but_not_more_nor_another_picture() {
 fn the_cpu_budget_picks_the_picture() {
     let pick = |cores, n, h| Rung::pick(cores, n, h, Rung::Full);
     assert_eq!(pick(4.0, 1, 1080), Rung::Full);
+    assert_eq!(pick(2.8, 1, 1080), Rung::Reduced);
     assert_eq!(pick(4.0, 2, 1080), Rung::Reduced);
     assert_eq!(pick(4.0, 2, 720), Rung::Full, "it is no larger than 720");
     // The iptv container's default quota.
-    assert_eq!(pick(1.5, 1, 1080), Rung::Reduced);
-    assert_eq!(pick(1.5, 2, 1080), Rung::Least);
-    assert_eq!(pick(1.5, 3, 480), Rung::Full, "SD is cheap");
+    assert_eq!(pick(1.5, 1, 1080), Rung::Least);
+    assert_eq!(pick(1.5, 1, 480), Rung::Full, "SD is cheap");
     assert_eq!(pick(0.1, 1, 1080), Rung::Least);
     // The quota, less when the rest of the machine is busy.
     assert_eq!(budget(6.0, Some(3.0), Some(1.0), 0), 3.0);
@@ -205,4 +208,55 @@ fn an_older_ffmpeg_is_told_to_send_captions_once() {
             .unwrap()
             .contains("A53_CC")
     );
+}
+
+#[test]
+fn the_status_says_when_the_cpu_limits_the_picture_and_what_changes_it() {
+    let ch: crate::tuner::TunerChannel = crate::tuner::hub::tests::channel("http://127.0.0.1:9/x");
+    let hub = Hub::new(ch, Default::default());
+    let seen = |rung, v, pinned| {
+        let mut r = recipe(v, 6);
+        r.rung = rung;
+        let p = Picture::of(&hub, &r, pinned);
+        (
+            p.source_height,
+            p.height,
+            p.reduced_for_cpu,
+            p.change_with.len(),
+        )
+    };
+    let hd720 = video(VideoCodec::Mpeg2, 720, (60000, 1001), false);
+    assert_eq!(seen(Rung::Full, HD_I, false), (1080, 1080, false, 0));
+    assert_eq!(seen(Rung::Reduced, HD_I, false), (1080, 720, true, 2));
+    assert_eq!(seen(Rung::Full, hd720, false), (720, 720, false, 0));
+    assert_eq!(seen(Rung::Reduced, hd720, false), (720, 720, false, 0));
+    assert_eq!(seen(Rung::Least, hd720, false), (720, 720, true, 2));
+    assert_eq!(seen(Rung::Full, HD_I, true), (1080, 1080, false, 0));
+}
+
+/// The rule behind [`KEYFRAMES`]: what follows is ready before the player runs
+/// out, for media that comes in real time.
+#[test]
+fn segments_never_outgrow_what_a_player_has_in_hand() {
+    let end = |n: u32| {
+        let n = n as f64;
+        match n as u32 {
+            0 => 0.0,
+            1..17 => 0.15 + (n - 1.0) * 0.2,
+            17..30 => 3.15 + (n - 16.0) * 0.3,
+            30..40 => 7.05 + (n - 29.0) * 0.5,
+            _ => n - 26.95,
+        }
+    };
+    const SHOWN_AFTER: f64 = 0.07;
+    const SLOWER: f64 = 0.07;
+    for n in 2..60 {
+        let len = end(n) - end(n - 1);
+        assert!(len > 0.0 && len <= 1.0001, "{n}: {len}");
+        let cushion = end(1) + SHOWN_AFTER + SLOWER * end(n - 1);
+        assert!(
+            len <= cushion + 1e-9,
+            "segment {n}: {len} s, {cushion} s in hand"
+        );
+    }
 }
