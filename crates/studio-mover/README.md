@@ -178,15 +178,26 @@ part of reading a cell and are not reported.
     - a quoted field may span lines, but a quote that does not close cleanly,
       or whose span would contain a complete row, is treated as a stray
       character: the row is flagged and the following rows are read normally;
-    - a row with too many fields is repaired only if every reading that keeps
-      the typed columns valid agrees on email, ids, product, status,
-      interval, dates, platform, coupon and consent (a field written in
-      quotes is never part of a split field, and a split field has no piece
-      that is empty, a date, an email or a word such as `true` or
-      `enabled`); if the readings differ only in the name, the name is left
-      empty and the member flagged; if they agree only on the email, the
-      member is kept by email and everything else from the row is flagged;
-      otherwise the row is not moved;
+    - a row with too many fields is read every way it could be put back
+      (extra fields as empty padding; one field as having held unquoted
+      delimiters, at each position). A reading with an impossible value
+      (letters in an id, no date in a date column, no email) is out; a
+      reading with one status or frequency word the mover does not know
+      stays in, because a real row may hold one. A field written in quotes
+      is never part of a split field, and a split field has no piece that is
+      empty, a date, an email or a word such as `true` or `enabled`. The row
+      is repaired only if all remaining readings agree on email, ids,
+      product, status, interval, dates, platform, coupon and consent; if
+      they differ only in the name, the name is left empty and the member
+      flagged; if they agree only on the email, the member is kept by email
+      and everything else from the row is flagged; otherwise the row is not
+      moved;
+    - whatever its field count, a row in which two or more typed columns
+      hold values that cannot be theirs has slipped sideways
+      (`row_possibly_misaligned`): the member is kept by email, the rest is
+      flagged. A typed column counts for this only when nearly all of its
+      cells in the file validate, so a file with its own status words is
+      not mistaken for a file of slipped rows;
     - a row split over two lines by an unquoted line break is rejoined when
       the two halves fit the header exactly and validate;
     - empty padding fields are removed when at least a fifth of the file's

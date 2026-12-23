@@ -92,7 +92,7 @@ pub fn customers_col(name: &str) -> Option<Col> {
         "expiration_date" | "expires_at" | "expiration" | "expiry_date" | "expiry"
         | "next_charge_date" | "next_billing_date" | "next_payment_date" | "renewal_date"
         | "renews_at" | "next_due_date" | "next_charge" | "next_renewal" | "next_renewal_date"
-        | "current_period_end" | "expires" | "end_date" => Col::ExpirationDate,
+        | "current_period_end" | "expires" => Col::ExpirationDate,
         "marketing_opt_in" | "marketing_optin" | "opt_in" | "optin" | "marketing"
         | "email_opt_in" | "accepts_marketing" => Col::MarketingOptIn,
         "stripe_customer_id"
@@ -1545,12 +1545,18 @@ impl People {
                     "",
                 );
             }
-            if rec.no_final_newline && !rec.last_field_closed {
-                let last_ok = rec.fields.len() == width
-                    && rec.fields.last().is_some_and(|f| {
+            if rec.no_final_newline {
+                // The file stops without a line break. The last row is
+                // taken as whole only if its last field is visibly complete
+                // (closed quotes, or a full true/false) and nothing in the
+                // row is off.
+                let last_complete = rec.last_field_closed
+                    || rec.fields.last().is_some_and(|f| {
                         parse_bool(f).is_some() && !f.trim().is_empty() && clean_cell(f).len() >= 4
                     });
-                if !last_ok {
+                let whole =
+                    last_complete && rec.fields.len() == width && faults(&cols, &rec.fields) == 0;
+                if !whole {
                     damaged = Some(Code::RowTruncated);
                     rep.add(
                         Entity::Row,
