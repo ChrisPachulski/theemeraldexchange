@@ -347,6 +347,10 @@ pub struct Subscription {
     pub cancel_at_period_end: bool,
     /// True until the first charge of an imported subscription.
     pub imported_pending: bool,
+    /// Imported, and still billed by the platform it comes from: nothing is
+    /// scheduled here until [`crate::Engine::release_import`].
+    #[serde(default)]
+    pub import_held: bool,
     pub anchor: Anchor,
     /// `current_end == anchor.boundary(end_months)`.
     pub end_months: i64,

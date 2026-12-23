@@ -1385,6 +1385,7 @@ impl Engine {
             paused: false,
             cancel_at_period_end: false,
             imported_pending: basis == Some(PeriodBasis::Imported),
+            import_held: false,
             anchor,
             end_months,
             current_start: at,
@@ -1561,10 +1562,10 @@ impl Engine {
 
     /// Correct an imported subscription that has not been charged here yet:
     /// another renewal date, billing day or plan, as if it had been imported
-    /// this way in the first place, at the plan's price now. Nothing is charged, and nothing that is
-    /// due runs first: if the renewal instant has already come, or the
-    /// subscription is already billed here, it is refused and left alone.
-    /// `opts.coupon` is ignored.
+    /// this way in the first place, at the plan's price now. Nothing is
+    /// charged, and nothing that is due runs first: if the renewal instant has
+    /// already come (unless it is held), or the subscription is already billed
+    /// here, it is refused and left alone. `opts.coupon` is ignored.
     pub fn update_import(
         &mut self,
         sub: SubscriptionId,
@@ -1572,25 +1573,15 @@ impl Engine {
         opts: ImportOptions,
         at: Timestamp,
     ) -> Res<()> {
-        let s = self.subscription(sub)?;
-        if at < self.s.now {
-            return Err(BillingError::TimeWentBackwards);
-        }
-        if s.status != SubscriptionStatus::Active || !s.imported_pending || s.current_end <= at {
-            return Err(wrong_state("subscription is already billed here"));
-        }
-        if opts.next_renewal_at <= at {
-            return Err(invalid("next renewal must be in the future"));
-        }
-        let anchor = import_anchor(&opts)?;
+        self.check_import(sub, at)?;
         let new_plan = self.plan(plan)?;
-        if new_plan.tenant != s.tenant {
+        if new_plan.tenant != self.subscription(sub)?.tenant {
             return Err(invalid("plan belongs to another tenant"));
         }
         let price = new_plan
             .price_at(at)
             .ok_or_else(|| invalid("plan is not on sale yet"))?;
-        self.s.now = at;
+        self.redate_import(sub, opts, at)?;
         let s = &mut self.s.subscriptions[sub.idx()];
         if s.plan != plan {
             s.plan = plan;
@@ -1598,13 +1589,79 @@ impl Engine {
         }
         s.price_locked_at = at;
         s.current_price = price;
+        Ok(())
+    }
+
+    /// Like [`Engine::update_import`], but only the renewal date and billing
+    /// day: plan, price and a cancellation stay as they are.
+    pub fn redate_import(
+        &mut self,
+        sub: SubscriptionId,
+        opts: ImportOptions,
+        at: Timestamp,
+    ) -> Res<()> {
+        self.check_import(sub, at)?;
+        if opts.next_renewal_at <= at {
+            return Err(invalid("next renewal must be in the future"));
+        }
+        let anchor = import_anchor(&opts)?;
+        self.s.now = at;
+        let s = &mut self.s.subscriptions[sub.idx()];
         s.anchor = anchor;
         s.end_months = 0;
         s.current_end = opts.next_renewal_at;
         if let Some(p) = s.periods.last_mut() {
             p.end = opts.next_renewal_at;
         }
-        self.set_job(sub, Some((opts.next_renewal_at, SubJob::Boundary)));
+        if !s.import_held {
+            self.set_job(sub, Some((opts.next_renewal_at, SubJob::Boundary)));
+        }
+        Ok(())
+    }
+
+    fn check_import(&self, sub: SubscriptionId, at: Timestamp) -> Res<()> {
+        let s = self.subscription(sub)?;
+        if at < self.s.now {
+            return Err(BillingError::TimeWentBackwards);
+        }
+        let due = s.current_end <= at && !s.import_held;
+        if s.status != SubscriptionStatus::Active || !s.imported_pending || due {
+            return Err(wrong_state("subscription is already billed here"));
+        }
+        Ok(())
+    }
+
+    /// The platform an imported subscription comes from still bills it.
+    /// Nothing happens to it here, whatever its renewal date, until
+    /// [`Engine::release_import`].
+    pub fn hold_import(&mut self, sub: SubscriptionId, at: Timestamp) -> Res<()> {
+        self.check_import(sub, at)?;
+        self.s.now = at;
+        self.s.subscriptions[sub.idx()].import_held = true;
+        self.set_job(sub, None);
+        Ok(())
+    }
+
+    /// From now on it is billed here. Refused if its renewal date has passed:
+    /// the other platform may have charged for it, so it must be given the
+    /// next one first. (If it is set to end, it ends.)
+    pub fn release_import(&mut self, sub: SubscriptionId, at: Timestamp) -> Res<()> {
+        self.check_import(sub, at)?;
+        let s = self.subscription(sub)?;
+        if !s.import_held {
+            return Ok(());
+        }
+        let (end, ends) = (s.current_end, s.cancel_at_period_end);
+        if end <= at && !ends {
+            return Err(wrong_state("its renewal date has passed"));
+        }
+        self.s.now = at;
+        self.s.subscriptions[sub.idx()].import_held = false;
+        if end <= at {
+            self.cancel_now(sub, at);
+        } else {
+            self.set_job(sub, Some((end, SubJob::Boundary)));
+        }
         Ok(())
     }
 

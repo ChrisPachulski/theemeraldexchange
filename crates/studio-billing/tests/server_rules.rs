@@ -311,6 +311,54 @@ fn an_import_can_be_corrected_until_its_first_charge() {
     );
 }
 
+#[test]
+fn a_held_import_waits_for_its_release() {
+    let mut w = world();
+    let plan = w.plan(Interval::Month, 1000, 0);
+    let t0 = ts(2025, 1, 1, 0, 0, 0);
+    let on = |at| ImportOptions {
+        next_renewal_at: at,
+        anchor_day: None,
+        coupon: None,
+    };
+    let jan = ts(2025, 1, 20, 7, 0, 0);
+    let feb = ts(2025, 2, 20, 7, 0, 0);
+    let mut held = |w: &mut World, key: &str| {
+        let m = w.member(SimCard::good());
+        let s =
+            w.e.import_subscription(&mut w.p, m, plan, on(jan), t0, key)
+                .unwrap();
+        w.e.hold_import(s, t0).unwrap();
+        (m, s)
+    };
+    let (a, sa) = held(&mut w, "a");
+    let (b, sb) = held(&mut w, "b");
+    let (c, sc) = held(&mut w, "c");
+    w.e.cancel(&mut w.p, sb, CancelMode::AtPeriodEnd, t0, "leave")
+        .unwrap();
+    // The old platform renews them on 20 January. Nothing happens here.
+    let now = ts(2025, 2, 1, 0, 0, 0);
+    w.advance(now);
+    for m in [a, b, c] {
+        assert!(w.charged(m).is_empty());
+    }
+    // Not without the new date: that would charge what is already paid.
+    assert!(w.e.release_import(sa, now).is_err());
+    // The date moves; the price does not follow the plan's.
+    w.e.set_plan_price(plan, Money::new(1500, Currency::Usd), now, false)
+        .unwrap();
+    for s in [sa, sb] {
+        w.e.redate_import(s, on(feb), now).unwrap();
+        w.e.release_import(s, now).unwrap();
+    }
+    assert!(w.e.can_watch(b, VideoId(1), ts(2025, 2, 20, 6, 59, 59)));
+    w.advance(ts(2025, 3, 1, 0, 0, 0));
+    assert_eq!(w.charged(a), list(&[("2025-02-20T07:00:00Z", 1000)]));
+    assert!(w.charged(b).is_empty() && w.charged(c).is_empty());
+    assert!(!w.e.subscription(sb).unwrap().is_live());
+    assert!(w.e.subscription(sc).unwrap().import_held);
+}
+
 // ---- the state in pieces
 
 #[test]
