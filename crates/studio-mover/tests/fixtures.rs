@@ -214,6 +214,34 @@ fn f07b_unquoted_delimiter_between_two_names_keeps_dates_and_flags_the_name() {
 }
 
 #[test]
+fn f07c_a_wrong_reading_that_validates_does_not_win() {
+    // The true reading has a status the mover does not know; shifting the
+    // row by one puts "paid" under status, which validates. Neither is
+    // taken: the member is kept by email and flagged.
+    let (plan, rep) = run("07c_unquoted_delimiter_and_unknown_status");
+    assert!(has(&rep, Code::RowAmbiguous));
+    let ann = member(&plan, "ann@example.com");
+    assert_eq!(
+        ann.last_name, None,
+        "the name must not come from a shifted reading"
+    );
+    assert_eq!(ann.needs_human, ["only_seen_in_damaged_rows"]);
+    let s = sub(&plan, "ann@example.com");
+    assert_ne!(s.status, "active");
+    assert_eq!(s.next_renewal_at, None);
+    assert!(!s.needs_human.is_empty());
+    // The readable row is untouched.
+    assert_eq!(
+        sub(&plan, "bob@example.com").next_renewal_at.as_deref(),
+        Some("2027-04-04T15:30:00Z")
+    );
+    assert_eq!(
+        member(&plan, "bob@example.com").last_name.as_deref(),
+        Some("Brown")
+    );
+}
+
+#[test]
 fn f08_excel_date_only_is_flagged_never_given_a_time() {
     let (plan, rep) = run("08_excel_date_only");
     for email in ["ann@example.com", "bob@example.com"] {

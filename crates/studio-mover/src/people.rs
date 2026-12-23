@@ -515,24 +515,46 @@ const CRITICAL: [Col; 10] = [
 /// How many typed columns of a row hold a value that cannot belong there.
 /// An unreadable email counts double: without it the row is nobody's.
 fn faults(cols: &Columns, fields: &[String]) -> u32 {
+    let (hard, soft) = faults_by_kind(cols, fields);
+    hard + soft
+}
+
+/// Faults split in two: `hard`, a value that cannot be of its column's type
+/// at all (letters in an id, no date in a date column, no email); `soft`, a
+/// word the mover does not know in a column of words (status, frequency),
+/// which a real export may well contain.
+fn faults_by_kind(cols: &Columns, fields: &[String]) -> (u32, u32) {
     let val = |c: Col| match cols.get(c as usize, fields) {
         Cell::Val(v) => Some(v),
         _ => None,
     };
-    let mut n = 0;
+    let (mut hard, mut soft) = (0, 0);
     match val(Col::Email) {
         Some(v) if normalise_email(v).is_ok() => {}
-        _ => n += 2,
+        _ => hard += 2,
     }
     for c in TYPED {
         if cols.reliable[c as usize]
             && let Some(v) = val(c)
             && cell_invalid(c, v)
         {
-            n += 1;
+            if matches!(c, Col::Status | Col::Frequency) {
+                soft += 1;
+            } else {
+                hard += 1;
+            }
         }
     }
-    n
+    (hard, soft)
+}
+
+/// A reading of a damaged row that could be the true one: nothing
+/// impossible in it, at most one unknown word.
+fn possible(cols: &Columns, fields: &[String]) -> Option<u32> {
+    match faults_by_kind(cols, fields) {
+        (0, soft) if soft <= 1 => Some(soft),
+        _ => None,
+    }
 }
 
 /// Columns whose cells can be checked against a vocabulary or a format.
@@ -746,7 +768,8 @@ fn repair_row<R: io::Read>(
             // delimiter; that is looked at below.
             let rejoinable = trim_faults > 0
                 && (0..width).any(|i| {
-                    rejoin_at(rec, i, n - width, delim).is_some_and(|f| faults(cols, &f) <= 1)
+                    rejoin_at(rec, i, n - width, delim)
+                        .is_some_and(|f| possible(cols, &f).is_some())
                 });
             // One odd value in a padded row is an odd value. Several,
             // or one together with another possible reading, and the
@@ -782,14 +805,17 @@ fn repair_row<R: io::Read>(
         let mut scored: Vec<(u32, bool, Vec<String>)> = Vec::new();
         if rec.fields[width..].iter().all(|f| clean_cell(f).is_empty()) {
             let f: Vec<String> = rec.fields[..width].to_vec();
-            scored.push((faults(cols, &f), true, f));
-        }
-        for i in 0..width {
-            if let Some(f) = rejoin_at(rec, i, extra, delim) {
-                scored.push((faults(cols, &f), false, f));
+            if let Some(n) = possible(cols, &f) {
+                scored.push((n, true, f));
             }
         }
-        scored.retain(|(n, _, _)| *n <= 1);
+        for i in 0..width {
+            if let Some(f) = rejoin_at(rec, i, extra, delim)
+                && let Some(n) = possible(cols, &f)
+            {
+                scored.push((n, false, f));
+            }
+        }
         // The reading with the fewest odd values is the one used, if all agree.
         scored.sort_by_key(|(n, _, _)| *n);
         for (_, padding, f) in scored {
