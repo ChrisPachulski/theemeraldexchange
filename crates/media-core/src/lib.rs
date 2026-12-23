@@ -26,6 +26,7 @@ pub mod plex_import;
 pub mod podcasts;
 pub mod probe;
 pub mod rate_limit;
+pub mod route_table;
 pub mod routes;
 pub mod scanner;
 pub mod serve;
