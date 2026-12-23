@@ -435,10 +435,10 @@ if (i) {
     ]) {
       let asked = 0
       const took = []
-      for (const [to, how] of [[C(`epg-${what.replace(/ /g, '-')}`), 'follows a redirect to a loopback address'], [rebinding(), 'checks one DNS answer for a redirect and connects to another']]) {
+      for (const [to, how] of [[C(`epg-${what.replace(/ /g, '-')}`), 'follows a redirect to a loopback address'], [rebinding, 'checks one DNS answer for a redirect and connects to another']]) {
         const from = j.hits.length
         let now = 0
-        j.state.reply = (h, _m, u) => (hit(h, u) ? (now++, redirectTo(to)) : null)
+        j.state.reply = (h, _m, u) => (hit(h, u) ? (now++, redirectTo(typeof to === 'function' ? to() : to)) : null)
         const b = await boot({})
         for (let n = 0; n < 40 && !now; n++) await sleep(100)
         await sleep(400)
@@ -456,14 +456,19 @@ if (i) {
     const tok = (kind, rid) => encodeURIComponent(streamToken(kind, rid, SUBS.member))
     const get = (p) => i.as('member', 'GET', p, null)
     report(await drive(siteOf('iptv', /async fn (segment)\b/) ?? 'crates/iptv segment', (url) => get(`/api/iptv/stream/segment?u=${tok('segment', url)}`), { host: 'cdn.example.com', party: "the provider's playlist", body: 'x' }))
-    const via = async (what, re, go) => {
+    // A channel found dead is not dialed again, so live playback starts each
+    // turn with a service that has no memory of the last one.
+    const via = async (what, re, go, fresh = false) => {
       let asked = 0
       const took = []
-      for (const [to, how] of [[C(what.replace(/ /g, '-')), 'follows a redirect to a loopback address'], [rebinding(), 'checks one DNS answer for a redirect and connects to another']]) {
+      for (const [to, how] of [[C(what.replace(/ /g, '-')), 'follows a redirect to a loopback address'], [rebinding, 'checks one DNS answer for a redirect and connects to another']]) {
         const from = j.hits.length
-        j.state.reply = (h, _m, u) => (h === PANEL_HOST && !u.pathname.endsWith('player_api.php') ? (asked++, redirectTo(to)) : null)
-        await go()
+        j.state.reply = (h, _m, u) => (h === PANEL_HOST && !u.pathname.endsWith('player_api.php') ? (asked++, redirectTo(typeof to === 'function' ? to() : to)) : null)
+        const s = fresh ? await boot({}) : i
+        for (let n = 0; fresh && n < 40 && !(await s.as('member', 'GET', '/api/iptv/live')).body.includes('Seven'); n++) await sleep(100)
+        await go(s)
         await sleep(200)
+        if (fresh) s.stop()
         j.state.reply = null
         if (j.hits.length > from) { took.push(how); break }
       }
@@ -474,13 +479,13 @@ if (i) {
     await via('on-demand bytes', /async fn (vod_bytes)\b/, () => get(`/api/iptv/stream/vod/7/mp4?t=${tok('vod', '7')}`))
     await via('series bytes', /async fn (series_bytes)\b/, () => get(`/api/iptv/stream/series/7/mp4?t=${tok('series', '7')}`))
     await via('catch-up bytes', /async fn (catchup_ts)\b/, () => get(`/api/iptv/stream/catchup/7/2026-01-01T00:00:00.000Z/30.ts?t=${tok('catchup', '7|2026-01-01T00:00:00.000Z|30')}`))
-    await via('live bytes', /async fn (live_ts)\b/, async () => { await i.as('member', 'POST', '/api/iptv/stream/live/7/grant', {}); await i.as('member', 'GET', `/api/iptv/stream/live/7.ts?t=${tok('live', '7')}`, null) })
-    await via('live remux by ffmpeg', /fn (\w+)[^;]*?\{(?:(?!\bfn ).)*?Command::new\(&self\.0\.ffmpeg\)/s, async () => {
-      const g = await i.as('member', 'POST', '/api/iptv/stream/live/7/grant?client=avplayer', {})
+    await via('live bytes', /async fn (live_ts)\b/, async (s) => { await s.as('member', 'POST', '/api/iptv/stream/live/7/grant', {}); await s.as('member', 'GET', `/api/iptv/stream/live/7.ts?t=${tok('live', '7')}`, null) }, true)
+    await via('live remux by ffmpeg', /fn (\w+)[^;]*?\{(?:(?!\bfn ).)*?Command::new\(&self\.0\.ffmpeg\)/s, async (s) => {
+      const g = await s.as('member', 'POST', '/api/iptv/stream/live/7/grant?client=avplayer', {})
       let url = null
       try { url = JSON.parse(g.body).url } catch { /* reported as not driven */ }
-      if (url) await i.ask('GET', url, { headers: { authorization: `Bearer ${principal(SUBS.member)}` }, limit: 3000 })
-    })
+      if (url) await s.ask('GET', url, { headers: { authorization: `Bearer ${principal(SUBS.member)}` }, limit: 3000 })
+    }, true)
   })
 }
 
