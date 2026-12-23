@@ -28,7 +28,7 @@ import { EncryptJWT } from 'jose'
 // @ts-expect-error plain ES module without types
 import { launchChromium } from '../shared/browser.mjs'
 import { E2E_ADMIN_SUB, E2E_SESSION_SECRET } from '../../tests/e2e/helpers/session'
-import { RECEIVER_SDK_STUB, RECEIVER_SDK_URL } from './cast-receiver-stub'
+import { RECEIVER_SDK_URL } from './fake-cast'
 
 const ROOT = resolve(import.meta.dirname, '../..')
 const BIN = process.env.EEX_GATEWAY_BIN ?? join(ROOT, 'target/debug/eex-gateway')
@@ -37,6 +37,9 @@ const GATEWAY = `http://127.0.0.1:${PORT}`
 const STREAM_SECRET = 'stream-token-secret-test-placeholder-xxxxxxxxx'
 const RECEIVER = join(ROOT, 'clients/chromecast/receiver')
 const HLS = join(ROOT, 'tests/fixtures/hls-alt-audio')
+
+/** The fake receiver SDK, with nobody on the other end of its port. */
+const SDK = readFileSync(join(import.meta.dirname, 'fake-cast.js'), 'utf-8').replace(/^export /gm, '') + '\ninstallReceiverSdk(window, { post() {}, on() {} })'
 
 let failed = 0
 function check(name: string, got: unknown, want: unknown) {
@@ -185,10 +188,10 @@ async function main() {
         if (r.url().includes('/api/')) sent.push(r.headers())
       })
       await context.route(RECEIVER_SDK_URL, (route: { fulfill(o: object): unknown }) =>
-        route.fulfill({ status: 200, contentType: 'text/javascript', body: RECEIVER_SDK_STUB }),
+        route.fulfill({ status: 200, contentType: 'text/javascript', body: SDK }),
       )
       await page.goto(`${origin}/cast/index.html`)
-      await page.waitForFunction('window.__castStub && window.__castStub.started')
+      await page.waitForFunction('window.__device && window.__device.started')
       check(`[${label}] page origin`, await page.evaluate('location.origin'), origin)
 
       const read = (url: string, method = 'GET') =>
@@ -208,8 +211,8 @@ async function main() {
       const out = (await page.evaluate(
         async ([server, grant]: [string, object]) => {
           const load = { media: { customData: { serverUrl: server, grant, item: { kind: 'movie', id: 42 }, startSecs: 60 } } }
-          const w = window as unknown as { __castStub: { interceptors: { LOAD(l: object): Promise<{ media?: { contentUrl?: string; hlsVideoSegmentFormat?: string } }> } } }
-          const r = await w.__castStub.interceptors.LOAD(load)
+          const w = window as unknown as { __device: { interceptors: { LOAD(l: object): Promise<{ media?: { contentUrl?: string; hlsVideoSegmentFormat?: string } }> } } }
+          const r = await w.__device.interceptors.LOAD(load)
           return { url: r.media?.contentUrl ?? null, format: r.media?.hlsVideoSegmentFormat ?? null }
         },
         [GATEWAY, hls] as [string, object],
