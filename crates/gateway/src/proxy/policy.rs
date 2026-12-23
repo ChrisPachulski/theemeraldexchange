@@ -148,6 +148,13 @@ impl Guarded for MediaRoute {
                 MEMBER
             }
 
+            // Room correction: test sound and measurements, no title in them.
+            // Everyone reads the household's sessions and profiles;
+            // media-core lets the maker or an admin add captures, solve,
+            // verify or delete.
+            ListRoomSessions | CreateRoomSession | RoomSignal | ListRoomProfiles => MEMBER,
+            AddRoomCapture | SolveRoomSession | DeleteRoomSession | DeleteRoomProfile => MEMBER,
+
             // Playing a title, and its dialogue and scene names.
             PlayGrant | ListSubtitles | SubtitleFile | GetChapters => TITLE,
             // The bytes: `<video>` sends no cookie cross-origin, so the grant's

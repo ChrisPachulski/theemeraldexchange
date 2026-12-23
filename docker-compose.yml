@@ -199,6 +199,9 @@ services:
       # Formats the Apple apps may decode on the device: dts,truehd,dolbyVision7.
       # Unset, the server converts them.
       ORIGINAL_DECODERS: "${ORIGINAL_DECODERS:-}"
+      # Room correction: measure a room with a phone and play films through the
+      # result. ROOM_CORRECTION_ENABLED=1 in .env turns it on; unset keeps it off.
+      ROOM_CORRECTION_ENABLED: "${ROOM_CORRECTION_ENABLED:-}"
 
   recommender:
     # The Rust recommender (crates/recommender, bin eex-recommender). Context is

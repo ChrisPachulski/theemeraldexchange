@@ -225,7 +225,7 @@ impl Fixture {
                 "MEDIA_CORE_URL" => self.urls["media-core"].clone(),
                 "MEDIA_TRANSCODER_URL" => self.urls["transcoder"].clone(),
                 "IPTV_SERVICE_URL" => self.urls["iptv"].clone(),
-                "DVR_ENABLED" | "USE_LOCAL_RECOMMENDER" => "1".into(),
+                "DVR_ENABLED" | "USE_LOCAL_RECOMMENDER" | "ROOM_CORRECTION_ENABLED" => "1".into(),
                 "RECOMMENDER_URL" => format!("{third}/rec"),
                 "RECOMMENDER_EVENT_SECRET" => "matrix-recommender-secret-0123456789".into(),
                 "SONARR_URL" => format!("{third}/sonarr"),
@@ -841,7 +841,18 @@ async fn seed_media(path: &str) {
         "INSERT INTO podcasts (id, feed_url, title, added_at, owner_sub) \
          VALUES (1, 'http://127.0.0.1:9/feed', 'theirs', '0', '{OTHER}')"
     ));
-    for t in ["collections", "podcasts"] {
+    // Made far in the future, so that the day a session lives never ends.
+    sql.push(format!(
+        "INSERT INTO room_sessions (id, sub, name, layout, created_at) \
+         VALUES (1, '{OTHER}', 'theirs', '2.0', 4102444800)"
+    ));
+    sql.push(format!(
+        "INSERT INTO room_profiles (id, sub, name, layout, created_at, corrects, report_json, \
+         taps, latency_samples, pairs_json) VALUES (1, '{OTHER}', 'theirs', '2.0', '0', 0, \
+         '{{\"seats\":[],\"curve\":{{\"hz\":[],\"before_db\":[],\"predicted_after_db\":[]}}}}', \
+         1, 0, '[]')"
+    ));
+    for t in ["collections", "podcasts", "room_sessions", "room_profiles"] {
         sql.push(format!(
             "CREATE TRIGGER keep_{t} BEFORE DELETE ON {t} BEGIN SELECT RAISE(IGNORE); END"
         ));
