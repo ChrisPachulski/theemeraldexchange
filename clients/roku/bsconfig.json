@@ -1,0 +1,9 @@
+{
+  "rootDir": ".",
+  "files": ["manifest", "source/**/*", "components/**/*", "images/**/*"],
+  "stagingDir": "out/staging",
+  "outFile": "out/emerald-exchange-roku.zip",
+  "createPackage": false,
+  "retainStagingDir": false,
+  "diagnosticFilters": []
+}

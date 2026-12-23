@@ -1,0 +1,113 @@
+{
+  "description": "API contract conformance vectors for the transcoder's session control routes. Clients reach /api/transcode/session/* through the gateway with the ?t= token from the playback grant. Replayed in-process by `cargo test -p transcoder real_responses_conform`.",
+  "service": "transcoder",
+  "fixture": {
+    "sessions": []
+  },
+  "flows": [
+    {
+      "name": "transcode session control without a live session",
+      "steps": [
+        {
+          "as": "member",
+          "method": "GET",
+          "template": "/health",
+          "path": "/health",
+          "status": 200,
+          "body_contains": {
+            "ok": true,
+            "service": "transcoder",
+            "active": 0
+          }
+        },
+        {
+          "as": "member",
+          "method": "GET",
+          "template": "/version",
+          "path": "/version",
+          "status": 200,
+          "body_contains": {
+            "service": "transcoder"
+          }
+        },
+        {
+          "as": "member",
+          "method": "GET",
+          "template": "/api/transcode/sessions",
+          "path": "/api/transcode/sessions",
+          "status": 200,
+          "body_contains": {
+            "sessions": [],
+            "active": 0
+          }
+        },
+        {
+          "name": "a reaped session answers 404: re-grant playback",
+          "as": "member",
+          "method": "POST",
+          "template": "/api/transcode/session/{id}/heartbeat",
+          "path": "/api/transcode/session/gone/heartbeat",
+          "status": 404,
+          "body_contains": {
+            "error": "no such session"
+          }
+        },
+        {
+          "as": "member",
+          "method": "POST",
+          "template": "/api/transcode/session/{id}/stop",
+          "path": "/api/transcode/session/gone/stop",
+          "status": 200,
+          "name": "stop is idempotent"
+        },
+        {
+          "as": "member",
+          "method": "POST",
+          "template": "/api/transcode/session/{id}/seek",
+          "path": "/api/transcode/session/gone/seek?to=30",
+          "status": 404
+        },
+        {
+          "as": "member",
+          "method": "GET",
+          "template": "/api/transcode/session/{id}/index.m3u8",
+          "path": "/api/transcode/session/gone/index.m3u8",
+          "status": 404
+        },
+        {
+          "as": "member",
+          "method": "GET",
+          "template": "/api/transcode/session/{id}/{segment}",
+          "path": "/api/transcode/session/gone/seg_00000.ts",
+          "status": 404
+        },
+        {
+          "as": "member",
+          "method": "POST",
+          "template": "/api/transcode/warm",
+          "path": "/api/transcode/warm",
+          "body": {
+            "path": " "
+          },
+          "status": 422,
+          "body_contains": {
+            "error": "empty_path"
+          }
+        },
+        {
+          "as": "member",
+          "method": "POST",
+          "template": "/api/transcode/langid",
+          "path": "/api/transcode/langid",
+          "body": {
+            "path": ""
+          },
+          "status": 422,
+          "body_contains": {
+            "error": "empty_path"
+          }
+        }
+      ]
+    }
+  ]
+}

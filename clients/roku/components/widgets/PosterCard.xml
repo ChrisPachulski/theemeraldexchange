@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<!-- Poster tile for RowList / MarkupGrid: art (or a titled slate), progress, caption. -->
+<component name="PosterCard" extends="Group">
+  <interface>
+    <field id="itemContent" type="node" onChange="onContent" />
+    <field id="width" type="float" onChange="onLayout" />
+    <field id="height" type="float" onChange="onLayout" />
+  </interface>
+  <script type="text/brightscript" uri="pkg:/components/widgets/PosterCard.brs" />
+  <children>
+    <Rectangle id="slate" width="240" height="360" color="0x111814FF" />
+    <Label id="slateTitle" translation="[16, 120]" width="208" height="200" wrap="true" maxLines="4" horizAlign="center" color="0x99A19CFF" />
+    <Poster id="art" width="240" height="360" loadDisplayMode="scaleToZoom" loadWidth="240" loadHeight="360" />
+    <Rectangle id="track" translation="[0, 352]" width="240" height="8" color="0x19221CFF" visible="false" />
+    <Rectangle id="fill" translation="[0, 352]" width="0" height="8" color="0x00A55AFF" visible="false" />
+    <Label id="caption" translation="[0, 370]" width="240" color="0xE7EDE9FF" maxLines="1">
+      <Font role="font" uri="font:SmallSystemFontFile" size="24" />
+    </Label>
+    <Label id="sub" translation="[0, 402]" width="240" color="0x99A19CFF" maxLines="1">
+      <Font role="font" uri="font:SmallestSystemFontFile" size="20" />
+    </Label>
+  </children>
+</component>

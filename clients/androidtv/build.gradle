@@ -1,0 +1,5 @@
+// One APK for Android TV (Google TV) and Fire TV on Fire OS. See README.md.
+plugins {
+    // AGP 8.13 is the newest line that runs on Gradle 8.14 (AGP 9 needs Gradle 9).
+    id 'com.android.application' version '8.13.0' apply false
+}

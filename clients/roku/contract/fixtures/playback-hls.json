@@ -1,0 +1,1 @@
+{"delivery":"hls","url":"/api/transcode/session/s9/master.m3u8?t=tok","heartbeatUrl":"/api/transcode/session/s9/heartbeat?t=tok","stopUrl":"/api/transcode/session/s9/stop?t=tok","sessionId":"s9","durationSecs":3480,"subtitle":{"url":"/api/transcode/session/s9/subtitles.vtt?t=tok","language":"eng","forced":false},"trickplayUrl":null}

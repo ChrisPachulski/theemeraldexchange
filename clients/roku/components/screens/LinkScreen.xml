@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<component name="LinkScreen" extends="EEScreen">
+  <script type="text/brightscript" uri="pkg:/source/lib/Urls.brs" />
+  <script type="text/brightscript" uri="pkg:/source/lib/Requests.brs" />
+  <script type="text/brightscript" uri="pkg:/source/lib/Caps.brs" />
+  <script type="text/brightscript" uri="pkg:/source/lib/Resume.brs" />
+  <script type="text/brightscript" uri="pkg:/source/lib/Epg.brs" />
+  <script type="text/brightscript" uri="pkg:/source/lib/LinkFlow.brs" />
+  <script type="text/brightscript" uri="pkg:/source/lib/Mappers.brs" />
+  <script type="text/brightscript" uri="pkg:/source/lib/Subtitles.brs" />
+  <script type="text/brightscript" uri="pkg:/source/lib/DeepLink.brs" />
+  <script type="text/brightscript" uri="pkg:/source/lib/Registry.brs" />
+  <script type="text/brightscript" uri="pkg:/components/lib/SG.brs" />
+  <script type="text/brightscript" uri="pkg:/components/screens/LinkScreen.brs" />
+  <children>
+    <Label id="title" translation="[160, 130]" width="1600" text="Link this Roku" color="0xE7EDE9FF">
+      <Font role="font" uri="font:BoldSystemFontFile" size="64" />
+    </Label>
+    <Label id="step1" translation="[160, 260]" width="1600" color="0x99A19CFF" text="On a phone or computer where you are signed in, open" />
+    <Label id="url" translation="[160, 320]" width="1600" color="0x00A55AFF">
+      <Font role="font" uri="font:BoldSystemFontFile" size="56" />
+    </Label>
+    <Label id="step2" translation="[160, 430]" width="1600" color="0x99A19CFF" text="and enter this code" />
+    <Label id="code" translation="[160, 490]" width="1600" color="0xE7EDE9FF">
+      <Font role="font" uri="font:BoldSystemFontFile" size="150" />
+    </Label>
+    <Label id="status" translation="[160, 720]" width="1500" wrap="true" color="0x99A19CFF" />
+    <ButtonGroup id="buttons" translation="[160, 830]" />
+    <Timer id="pollTimer" repeat="false" duration="2" />
+    <Timer id="tick" repeat="true" duration="1" />
+  </children>
+</component>

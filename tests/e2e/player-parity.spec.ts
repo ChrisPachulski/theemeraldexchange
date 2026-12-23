@@ -149,7 +149,7 @@ test('the countdown auto-advances, and 90 idle minutes pause on "Still watching?
   await expect(page.getByRole('group', { name: 'Up next' })).toBeVisible()
   await page.clock.runFor(12_000)
   await expect(page.getByRole('heading', { name: /S01E02/ })).toBeVisible()
-  expect(grantedIds(grants)).toEqual([101, 102])
+  await expect.poll(() => grantedIds(grants)).toEqual([101, 102])
 
   // 90 minutes with no click or key while playing pauses on the idle gate.
   await expect.poll(() => video(page).evaluate((v: HTMLVideoElement) => v.paused)).toBe(false)

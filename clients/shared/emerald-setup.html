@@ -1,0 +1,99 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>The Emerald Exchange: connect to your server</title>
+<style>
+  html, body { height: 100%; margin: 0; background: #0e1612; color: #e8f1ec;
+    font-family: "Space Grotesk", system-ui, -apple-system, sans-serif; }
+  main { position: absolute; left: 50%; top: 50%; width: 60%; max-width: 900px;
+    -webkit-transform: translate(-50%, -50%); transform: translate(-50%, -50%); }
+  h1 { font-size: 44px; font-weight: 600; margin: 0 0 12px; }
+  p { font-size: 24px; line-height: 1.4; margin: 0 0 28px; color: #a9bdb2; }
+  label { display: block; font-size: 20px; margin-bottom: 10px; color: #a9bdb2; }
+  input, button { font: inherit; font-size: 28px; border-radius: 10px;
+    box-sizing: border-box; outline: none; }
+  input { width: 100%; padding: 16px 20px; background: #16221c; color: #e8f1ec;
+    border: 3px solid #2a3b33; }
+  button { margin-top: 24px; padding: 14px 40px; background: #1f6f4f; color: #fff;
+    border: 3px solid transparent; }
+  input:focus, button:focus { border-color: #5fe3a8; }
+  #status { min-height: 34px; margin-top: 24px; font-size: 22px; color: #f1c77a; }
+</style>
+<script src="emerald-config.js"></script>
+<script src="emerald-platform.js"></script>
+</head>
+<body>
+<main>
+  <h1>Connect to your server</h1>
+  <p>Enter the address of your Emerald Exchange server. Press OK on the field to open the keyboard.</p>
+  <label for="url">Server address</label>
+  <input id="url" type="url" inputmode="url" autocomplete="off" autocapitalize="off"
+         spellcheck="false" placeholder="https://emerald.example">
+  <button id="connect" type="button">Connect</button>
+  <div id="status" role="status" aria-live="polite"></div>
+</main>
+<script>
+(function () {
+  'use strict'
+  var tv = window.EmeraldTV
+  var input = document.getElementById('url')
+  var button = document.getElementById('connect')
+  var status = document.getElementById('status')
+  var unverified = null // the URL a failed check already warned about
+
+  input.value = tv.getServerUrl() || ''
+  input.focus()
+
+  function say(text) { status.textContent = text }
+
+  function finish(url) {
+    tv.setServerUrl(url)
+    window.location.replace('index.html')
+  }
+
+  function connect() {
+    var url = tv.normalizeServerUrl(input.value)
+    if (!url) { say('That is not a valid address. Example: https://emerald.example'); return }
+    if (url === unverified) { finish(url); return }
+    say('Checking ' + url + ' ...')
+    var xhr = new XMLHttpRequest()
+    var done = false
+    function fail() {
+      if (done) return
+      done = true
+      unverified = url
+      say('Could not reach the server from this TV. Check the address, or press Connect again to save it anyway.')
+    }
+    xhr.open('GET', url + '/api/health', true)
+    xhr.timeout = 8000
+    xhr.onload = function () {
+      if (done) return
+      if (xhr.status >= 200 && xhr.status < 300) { done = true; finish(url) } else fail()
+    }
+    xhr.onerror = fail
+    xhr.ontimeout = fail
+    try { xhr.send() } catch (e) { fail() }
+  }
+
+  button.addEventListener('click', connect, false)
+  document.addEventListener('keydown', function (e) {
+    var k = tv.keys
+    if (e.keyCode === k.DOWN && document.activeElement === input) { button.focus(); e.preventDefault() }
+    else if (e.keyCode === k.UP && document.activeElement === button) { input.focus(); e.preventDefault() }
+    else if (e.keyCode === k.ENTER && document.activeElement === button) {
+      // Do not rely on the engine turning OK into a click.
+      connect(); e.preventDefault()
+    } else if (e.keyCode === k.ENTER && document.activeElement === input && input.value) {
+      // OK on a filled field submits; on an empty one the TV opens its keyboard.
+      connect(); e.preventDefault()
+    } else if (e.keyCode === k.BACK) {
+      // Nothing behind the first-run screen: Back leaves the app.
+      e.preventDefault(); tv.exit()
+    }
+  }, false)
+})()
+</script>
+</body>
+</html>
