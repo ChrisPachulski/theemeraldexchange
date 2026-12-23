@@ -14,6 +14,8 @@ pub enum Provider {
     Google,
     Workos,
     Link,
+    /// Username and password ([`crate::local`]).
+    Local,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -67,6 +69,7 @@ impl Provider {
             Provider::Google => "google",
             Provider::Workos => "workos",
             Provider::Link => "link",
+            Provider::Local => "local",
         }
     }
 }

@@ -415,6 +415,7 @@ mod tests {
         let pool = auth::db::open(dir.path().join("s.db").to_str().unwrap())
             .await
             .unwrap();
+        crate::testutil::mark_claimed(&pool).await;
         let st = AppState::new(pool, c);
         let r = send(
             &crate::router(st),
