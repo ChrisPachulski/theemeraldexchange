@@ -2,12 +2,14 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { HlsConfig, Loader, PlaylistLoaderContext } from 'hls.js'
 import {
   alignLiveStart,
+  canStart,
   createLiveCushion,
+  createLiveHold,
   nextCushionMode,
   withEarlyStart,
   withPromptPlaylists,
   CUSHION_BUILD_RATE,
-  CUSHION_URGENT_RATE,
+  HOLD_CHECK_MS,
   PLAYLIST_HOLD_MS,
   PLAYLIST_RETRY_MS,
 } from './liveCushion'
@@ -35,20 +37,91 @@ describe('withEarlyStart', () => {
 describe('nextCushionMode', () => {
   it.each([
     // mode, reserve now, lowest over the window, next
-    ['urgent', 0.9, null, 'urgent'],
-    ['urgent', 1.6, 0.3, 'urgent'],
-    ['urgent', 1.6, 0.6, 'build'],
-    ['urgent', 8, null, 'build'], // a channel that ran for a few seconds
-    ['urgent', 15, null, 'full'], // one with the whole sync window
-    ['build', 8.5, null, 'build'], // just after a segment: proves nothing
-    ['build', 8.5, 6.5, 'build'],
-    ['build', 8.5, 7, 'full'],
-    ['build', 0.4, null, 'urgent'],
+    ['build', 0.1, null, 'build'],
+    ['build', 10, null, 'build'], // just after a segment: proves nothing
+    ['build', 10, 7.5, 'build'],
+    ['build', 10, 8, 'full'],
+    ['build', 15, null, 'full'], // a channel with the whole sync window
     ['full', 4, 4, 'full'],
     ['full', 3.9, 3.9, 'build'],
-    ['full', 0.2, 0.2, 'urgent'],
   ] as const)('%s with %s s held (low %s) becomes %s', (mode, reserve, low, next) => {
     expect(nextCushionMode(mode, reserve, low)).toBe(next)
+  })
+})
+
+describe('canStart', () => {
+  it.each([
+    ['nothing fetched yet', { buffered: 0, ahead: 8, listed: [2, 2, 2, 2], sinceNews: 0 }, false],
+    ['a burst already listed', { buffered: 1, ahead: 3, listed: [1, 1, 1], sinceNews: 0 }, true],
+    ['a full window, a segment fetched', { buffered: 2, ahead: 13, listed: [0.6, 3.7, 2.1, 3.4], sinceNews: 0 }, true],
+    ['the same with too little fetched', { buffered: 0.4, ahead: 13, listed: [0.6, 3.7, 2.1, 3.4], sinceNews: 0 }, false],
+    ['two even segments, the next not yet due', { buffered: 3.1, ahead: 3.1, listed: [2.002, 2.002], sinceNews: 0 }, true],
+    ['one even segment and a part, too early', { buffered: 1.2, ahead: 1.2, listed: [1, 1], sinceNews: 0.7 }, false],
+    ['the same, the next one nearly due', { buffered: 1.2, ahead: 1.2, listed: [1, 1], sinceNews: 0.8 }, true],
+    ['one segment: the next may be long', { buffered: 1, ahead: 1, listed: [1], sinceNews: 3.4 }, false],
+    ['one segment, long enough waited', { buffered: 1, ahead: 1, listed: [1], sinceNews: 3.5 }, true],
+    ['two alike by chance, a frame apart', { buffered: 1.64, ahead: 1.64, listed: [0.84, 0.8], sinceNews: 1 }, false],
+    ['a segment longer than expected', { buffered: 5, ahead: 5, listed: [5], sinceNews: 0.9 }, false],
+    ['a sliver of media, waited out', { buffered: 0.3, ahead: 0.3, listed: [1], sinceNews: 4.2 }, true],
+  ])('%s', (_name, view, want) => {
+    expect(canStart(view)).toBe(want)
+  })
+})
+
+describe('createLiveHold', () => {
+  function setup() {
+    vi.useFakeTimers()
+    const video = {
+      currentTime: 0,
+      playbackRate: 1,
+      preservesPitch: true,
+      paused: true,
+      seeking: false,
+      buffered: ranges(),
+    }
+    const play = vi.fn()
+    let edge: number | undefined
+    const hold = createLiveHold({ video, edge: () => edge, play, now: () => Date.now() })
+    return { video, play, hold, list: (secs: number[], at: number) => ((edge = at), hold.onListed(secs)) }
+  }
+
+  it('plays once, when the next segment is sure to arrive in time', () => {
+    const { video, play, hold, list } = setup()
+    vi.advanceTimersByTime(5000)
+    list([1], 1)
+    video.buffered = ranges([0, 1])
+    vi.advanceTimersByTime(1000)
+    expect(play).not.toHaveBeenCalled()
+    list([1, 1], 2)
+    video.buffered = ranges([0, 2])
+    vi.advanceTimersByTime(HOLD_CHECK_MS)
+    expect(play).toHaveBeenCalledOnce()
+    expect(hold.isHolding()).toBe(false)
+    vi.advanceTimersByTime(10_000)
+    expect(play).toHaveBeenCalledOnce()
+  })
+
+  it('passes a channel that already lists plenty on its first fetched segment', () => {
+    const { video, play, list } = setup()
+    list([2, 3.4, 0.6, 2, 3.7, 2, 1.3], 30)
+    video.currentTime = 15
+    video.buffered = ranges([14.9, 17])
+    vi.advanceTimersByTime(HOLD_CHECK_MS)
+    expect(play).toHaveBeenCalledOnce()
+  })
+
+  it('gives way to a viewer who presses play, and to cleanup', () => {
+    const early = setup()
+    early.video.paused = false
+    vi.advanceTimersByTime(HOLD_CHECK_MS)
+    expect(early.hold.isHolding()).toBe(false)
+    expect(early.play).not.toHaveBeenCalled()
+    const gone = setup()
+    gone.list([2, 2, 2], 6)
+    gone.video.buffered = ranges([0, 6])
+    gone.hold.cleanup()
+    vi.advanceTimersByTime(1000)
+    expect(gone.play).not.toHaveBeenCalled()
   })
 })
 
@@ -85,17 +158,15 @@ function watchFeed(held: number, segment = 1) {
 }
 
 describe('createLiveCushion', () => {
-  it.each([1, 2])('builds a reserve from one %s s segment without a stall, then plays at normal speed', (segment) => {
-    const w = watchFeed(segment, segment)
-    expect(w.video.playbackRate).toBe(CUSHION_URGENT_RATE)
-    expect(w.video.preservesPitch).toBe(true)
-    w.run(10)
+  it.each([1, 2])('builds a reserve from two %s s segments without a stall, never under 0.95x', (segment) => {
+    const w = watchFeed(2 * segment, segment)
     expect(w.video.playbackRate).toBe(CUSHION_BUILD_RATE)
-    expect(w.log.rates.filter((r) => r === CUSHION_URGENT_RATE).length / 4).toBeLessThanOrEqual(5)
-    w.run(80)
+    expect(w.video.preservesPitch).toBe(true)
+    w.run(170)
     expect(w.video.playbackRate).toBe(1)
-    expect(w.reserve()).toBeGreaterThanOrEqual(7)
+    expect(w.reserve()).toBeGreaterThanOrEqual(8)
     expect(w.log.stalled).toBe(0)
+    expect(Math.min(...w.log.rates)).toBe(0.95)
     const settled = w.reserve()
     w.run(60)
     expect(w.video.playbackRate).toBe(1)
@@ -108,9 +179,9 @@ describe('createLiveCushion', () => {
     expect(w.video.playbackRate).toBe(1)
     w.run(12, false)
     expect(w.video.playbackRate).toBe(CUSHION_BUILD_RATE)
-    w.run(60)
+    w.run(120)
     expect(w.video.playbackRate).toBe(1)
-    expect(w.reserve()).toBeGreaterThanOrEqual(7)
+    expect(w.reserve()).toBeGreaterThanOrEqual(8)
   })
 
   it('leaves a paused or seeking player and a speed the viewer picked alone', () => {
@@ -134,7 +205,7 @@ describe('createLiveCushion', () => {
     w.run(10)
     expect(w.video.playbackRate).toBe(CUSHION_BUILD_RATE)
     w.cushion.onInterrupt()
-    w.video.end = w.video.currentTime + 9
+    w.video.end = w.video.currentTime + 10
     w.run(4)
     expect(w.video.playbackRate).toBe(CUSHION_BUILD_RATE)
     w.run(2)
@@ -171,6 +242,7 @@ describe('withPromptPlaylists', () => {
   /** A loader that answers at once with the next of `answers` (the last repeats). */
   function setup(answers: string[], thin = true) {
     vi.useFakeTimers()
+    const listed: number[][] = []
     let asked = 0
     class Fake {
       context = null
@@ -186,6 +258,7 @@ describe('withPromptPlaylists', () => {
     const Prompt = withPromptPlaylists(
       Fake as unknown as new (c: HlsConfig) => Loader<PlaylistLoaderContext>,
       () => thin,
+      (secs) => listed.push(secs),
       () => Date.now(),
     )
     const got: string[] = []
@@ -198,7 +271,7 @@ describe('withPromptPlaylists', () => {
       })
       return loader
     }
-    return { ask, got, asked: () => asked }
+    return { ask, got, listed, asked: () => asked }
   }
 
   it('asks again until the playlist has news', () => {
@@ -208,6 +281,15 @@ describe('withPromptPlaylists', () => {
     expect(s.got).toEqual(['a'])
     vi.advanceTimersByTime(2 * PLAYLIST_RETRY_MS)
     expect(s.got).toEqual(['a', 'b'])
+  })
+
+  it('reports what each new playlist lists', () => {
+    const [one, two] = ['#EXTINF:1.000000,\ns0', '#EXTINF:1.000000,\ns0\n#EXTINF:3.72,\ns1']
+    const s = setup([one, one, two])
+    s.ask()
+    s.ask()
+    vi.advanceTimersByTime(2 * PLAYLIST_RETRY_MS)
+    expect(s.listed).toEqual([[1], [1, 3.72]])
   })
 
   it('hands over an unchanged playlist when the feed has paused', () => {

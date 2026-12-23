@@ -25,7 +25,14 @@ const { FakeHls, hlsInstances } = vi.hoisted(() => {
   type Handler = (...args: unknown[]) => void
   class FakeHls {
     static isSupported = () => true
-    static DefaultConfig = { loader: class {} }
+    // Answers with a playlist of three even segments.
+    static DefaultConfig = {
+      loader: class {
+        load(context: unknown, _config: unknown, callbacks: { onSuccess: Handler }) {
+          callbacks.onSuccess({ data: '#EXTINF:1.0,\n'.repeat(3) }, {}, context)
+        }
+      },
+    }
     static Events = {
       MANIFEST_PARSED: 'hlsManifestParsed',
       FRAG_BUFFERED: 'hlsFragBuffered',
@@ -46,6 +53,7 @@ const { FakeHls, hlsInstances } = vi.hoisted(() => {
     subtitleTrack = -1
     // A parsed manifest's variants; empty until then.
     levels: unknown[] = [{}]
+    latestLevelDetails: { edge: number } | null = null
 
     loadSource = vi.fn()
     attachMedia = vi.fn()
@@ -199,13 +207,30 @@ describe('IptvPlayer (mounted) — live remux start', () => {
     return { hls: hlsInstances[0], video, unmount }
   }
 
-  it('asks for the first segment, plays it slowly, and gives the speed back', async () => {
+  it('asks for the first segment, plays slightly slow, and gives the speed back', async () => {
     const { hls, video, unmount } = await mountLive(remux)
     expect(hls.loadSource).toHaveBeenCalledWith(early)
     video.dispatchEvent(new Event('playing'))
-    expect(video.playbackRate).toBeLessThan(1)
+    expect(video.playbackRate).toBe(0.95)
     unmount()
     expect(video.playbackRate).toBe(1)
+  })
+
+  it('holds autoplay until the reserve is safe', async () => {
+    const play = vi.mocked(HTMLMediaElement.prototype.play)
+    render(<IptvPlayer grant={remux} autoPlay />)
+    await waitFor(() => expect(hlsInstances).toHaveLength(1))
+    const video = screen.getByTestId('iptv-player-video') as HTMLVideoElement
+    await waitFor(() => expect(HTMLMediaElement.prototype.pause).toHaveBeenCalled())
+    play.mockClear()
+    const [hls] = hlsInstances
+    hls.latestLevelDetails = { edge: 3 }
+    Object.defineProperty(video, 'buffered', { value: { length: 1, start: () => 0, end: () => 3 } })
+    await new Promise((done) => setTimeout(done, 150))
+    expect(play).not.toHaveBeenCalled()
+    const Loader = hls.config.pLoader as new (c: unknown) => { load: (...a: unknown[]) => void }
+    new Loader({}).load({ type: 'level' }, {}, { onSuccess: vi.fn() })
+    await waitFor(() => expect(play).toHaveBeenCalledOnce())
   })
 
   it('reloads the same early URL when the source never parsed', async () => {
