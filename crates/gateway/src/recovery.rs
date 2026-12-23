@@ -27,6 +27,25 @@ pub async fn reset_password(db_path: &str, username: Option<&str>) -> Result<Str
     }
 }
 
+/// `passkey-passwords`: after moving from version 0.9, whose passkeys are gone,
+/// a password for every member who signed in with one. Returns the text to
+/// print: one line per member, or nothing when nobody needs one.
+pub async fn passkey_passwords(db_path: &str) -> Result<String, String> {
+    if !Path::new(db_path).is_file() {
+        return Err(format!("no server database at {db_path}"));
+    }
+    let pool = auth::db::open(db_path).await.map_err(|e| e.to_string())?;
+    let given = auth::local::passwords_for_passkey_members(&pool).await;
+    pool.close().await;
+    Ok(given
+        .map_err(|e| e.to_string())?
+        .iter()
+        .map(|(display, name, password)| {
+            format!("{display}: sign in as {name} with password {password}\n")
+        })
+        .collect())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -41,6 +60,7 @@ mod tests {
         // A real but unclaimed server has nobody to reset.
         auth::db::open(p).await.unwrap().close().await;
         assert!(reset_password(p, None).await.is_err());
+        assert_eq!(passkey_passwords(p).await.unwrap(), "");
         assert!(reset_password(p, Some("nobody")).await.is_err());
     }
 }

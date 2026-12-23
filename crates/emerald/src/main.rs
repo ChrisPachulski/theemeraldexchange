@@ -53,6 +53,10 @@ OPTIONS:
     --reset-password [NAME]
                        Give the owner (or the named account) a new password
                        and print it. Works while the server is running.
+    --passkey-passwords
+                       After moving from version 0.9: a password for everyone
+                       who signed in with a passkey. Prints them; people who
+                       have a password already are left alone.
 {IMPORT}    -h, --help         This text.
     -V, --version      The version.
 
@@ -74,6 +78,8 @@ enum Parsed {
     Healthcheck(Option<u16>),
     /// `--reset-password [NAME]` against this data folder.
     ResetPassword(Option<PathBuf>, Option<String>),
+    /// `--passkey-passwords` against this data folder.
+    PasskeyPasswords(Option<PathBuf>),
     /// `--import-plex [PATH]` into this data folder.
     ImportPlex(Option<PathBuf>, gateway::plex_import::Options),
 }
@@ -88,6 +94,7 @@ fn parse_args(argv: impl Iterator<Item = String>) -> Result<Parsed, String> {
     };
     let mut healthcheck = false;
     let mut reset: Option<Option<String>> = None;
+    let mut passkeys = false;
     let mut import = false;
     let mut plex = gateway::plex_import::Options::default();
     let mut argv = argv.peekable();
@@ -139,6 +146,7 @@ fn parse_args(argv: impl Iterator<Item = String>) -> Result<Parsed, String> {
             "--reset-password" => {
                 reset = Some(inline.or_else(|| argv.next_if(|a| !a.starts_with('-'))));
             }
+            "--passkey-passwords" => passkeys = true,
             "--import-plex" => {
                 import = true;
                 plex.path = inline
@@ -158,6 +166,9 @@ fn parse_args(argv: impl Iterator<Item = String>) -> Result<Parsed, String> {
     }
     if healthcheck {
         return Ok(Parsed::Healthcheck(args.port));
+    }
+    if passkeys {
+        return Ok(Parsed::PasskeyPasswords(args.data));
     }
     if let Some(name) = reset {
         return Ok(Parsed::ResetPassword(args.data, name));
@@ -225,8 +236,8 @@ fn main() -> ExitCode {
                 }
             };
         }
-        Ok(Parsed::ResetPassword(data, name)) => {
-            return match reset_password(data.as_deref(), name.as_deref()) {
+        Ok(cmd @ (Parsed::ResetPassword(..) | Parsed::PasskeyPasswords(_))) => {
+            return match passwords(cmd) {
                 Ok(text) => {
                     print!("{text}");
                     ExitCode::SUCCESS
@@ -260,14 +271,23 @@ fn main() -> ExitCode {
     }
 }
 
-fn reset_password(data: Option<&Path>, name: Option<&str>) -> Result<String, String> {
-    let db = env_setup::data_dir(data)?.join("server.db");
+/// The two password commands; both write to server.db and return their text.
+fn passwords(cmd: Parsed) -> Result<String, String> {
+    let (data, name) = match cmd {
+        Parsed::ResetPassword(data, name) => (data, Some(name)),
+        Parsed::PasskeyPasswords(data) => (data, None),
+        _ => unreachable!("main passes only these two"),
+    };
+    let db = env_setup::data_dir(data.as_deref())?.join("server.db");
+    let db = db.to_string_lossy();
     tokio::runtime::Runtime::new()
         .map_err(|e| e.to_string())?
-        .block_on(gateway::recovery::reset_password(
-            &db.to_string_lossy(),
-            name,
-        ))
+        .block_on(async {
+            match name {
+                Some(name) => gateway::recovery::reset_password(&db, name.as_deref()).await,
+                None => gateway::recovery::passkey_passwords(&db).await,
+            }
+        })
 }
 
 fn import_plex(data: Option<&Path>, mut opts: gateway::plex_import::Options) -> Result<(), String> {
