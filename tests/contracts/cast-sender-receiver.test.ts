@@ -435,6 +435,17 @@ describe('a page reload', () => {
     expect(JSON.stringify({ ...localStorage })).not.toMatch(/tok1|https:/)
   })
 
+  it('forgets a cast that ended while no page was open', async () => {
+    const w = world()
+    await casting(w)
+    sessionStorage.clear() // the SDK has no session to resume
+    await reload(w)
+    expect(w.cast.getSnapshot().phase).toBe('off')
+    expect(localStorage.getItem('eex.cast')).not.toBeNull()
+    await tick(16_000)
+    expect(localStorage.getItem('eex.cast')).toBeNull()
+  })
+
   it('lets go of another member\u2019s cast instead of saving it as theirs', async () => {
     const w = world()
     await casting(w)

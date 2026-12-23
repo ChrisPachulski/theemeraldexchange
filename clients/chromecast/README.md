@@ -66,6 +66,8 @@ That tells Google the visitor's address, which your privacy policy may need to s
   "Play here".
 - The page can be reloaded; another tab shows the same cast. The next episode follows by itself, with the
   player's autoplay setting and its "still watching" limit of three.
+- One page of the web client has to stay open for that: it saves the resume point, starts the next episode
+  and replaces an expired stream. With every page closed the TV plays the current title to its end.
 
 ## How playback is authorized in this codebase, and what the receiver does about it
 

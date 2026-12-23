@@ -104,6 +104,8 @@ const SAVE_INTERVAL_MS = 10_000
 const NEAR_SEEK_SECS = 30
 /** As MediaControls: a target this close past the edge is worth waiting for. */
 const EDGE_EPSILON_SECS = 5
+/** How long the SDK gets to find a running session after a page load. */
+const REJOIN_MS = 15_000
 const SETTLED_SECS = 30
 const MEDIA_RETRY_WAITS_MS = [0, 3_000]
 
@@ -758,7 +760,14 @@ export function createCastController(deps: CastDeps) {
      *  this browser was not casting. */
     start: (sub: string) => {
       user = sub
-      if (readRecord()) void prepare()
+      if (!readRecord()) return
+      // The TV may have finished or been switched off while no page was open:
+      // then there is nothing to rejoin, and nothing to load the SDK for again.
+      void prepare().then(async (ok) => {
+        if (!ok) return
+        await sleep(REJOIN_MS)
+        if (!session) writeRecord(null)
+      })
     },
     /** Signed out, or the session ran out. The device plays on (its grant is
      *  its own), but this browser lets go of it: whoever signs in next must
