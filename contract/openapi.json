@@ -2982,14 +2982,8 @@
       "delete": {
         "operationId": "deleteAccountSelf",
         "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {},
-                "x-eex-schema-source": "unspecified"
-              }
-            },
-            "description": "deletion summary"
+          "204": {
+            "description": "Deleted (also when it already was)"
           },
           "401": {
             "content": {
@@ -3013,14 +3007,27 @@
             },
             "description": "Not authenticated"
           },
-          "403": {
+          "409": {
             "content": {
               "application/json": {
-                "schema": {},
-                "x-eex-schema-source": "unspecified"
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "enum": [
+                        "last_admin"
+                      ],
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                },
+                "x-eex-schema-source": "declared"
               }
             },
-            "description": "{error, ...}"
+            "description": "Conflict"
           },
           "500": {
             "content": {
@@ -3032,15 +3039,6 @@
               }
             },
             "description": "Internal error"
-          },
-          "502": {
-            "content": {
-              "application/json": {
-                "schema": {},
-                "x-eex-schema-source": "unspecified"
-              }
-            },
-            "description": "{error, ...}: a sidecar erase failed"
           }
         },
         "security": [
@@ -3057,8 +3055,11 @@
         ],
         "x-eex-auth": "session",
         "x-eex-auth-probed": true,
+        "x-eex-client": [
+          "auth"
+        ],
         "x-eex-service": "gateway",
-        "x-eex-typing": "unspecified",
+        "x-eex-typing": "non-json",
         "x-eex-via": "gateway"
       }
     },
@@ -11472,10 +11473,14 @@
                   "properties": {
                     "ok": {
                       "const": true
+                    },
+                    "released": {
+                      "type": "string"
                     }
                   },
                   "required": [
-                    "ok"
+                    "ok",
+                    "released"
                   ],
                   "type": "object"
                 },
@@ -27841,11 +27846,15 @@
                   "kind": {
                     "type": "string"
                   },
+                  "signal": {
+                    "const": "clicked"
+                  },
                   "tmdbId": {}
                 },
                 "required": [
                   "kind",
-                  "tmdbId"
+                  "tmdbId",
+                  "signal"
                 ],
                 "type": "object"
               },
@@ -27857,14 +27866,21 @@
           "200": {
             "content": {
               "application/json": {
-                "schema": {},
-                "x-eex-schema-source": "unspecified"
+                "schema": {
+                  "properties": {
+                    "ok": {
+                      "const": true
+                    }
+                  },
+                  "required": [
+                    "ok"
+                  ],
+                  "type": "object"
+                },
+                "x-eex-schema-source": "declared"
               }
             },
-            "description": "{ok: true}"
-          },
-          "204": {
-            "description": "Accepted"
+            "description": "OK"
           },
           "400": {
             "content": {
@@ -27937,7 +27953,7 @@
         "x-eex-auth": "session",
         "x-eex-auth-probed": true,
         "x-eex-service": "gateway",
-        "x-eex-typing": "unspecified",
+        "x-eex-typing": "typed",
         "x-eex-via": "gateway"
       }
     },
@@ -39129,14 +39145,14 @@
         "transcoder": 7
       },
       "by_typing": {
-        "non-json": 25,
-        "typed": 99,
-        "unspecified": 93,
+        "non-json": 26,
+        "typed": 100,
+        "unspecified": 91,
         "untyped": 14
       },
-      "in_tv_client_subset": 79,
+      "in_tv_client_subset": 80,
       "tv_client_subset_by_typing": {
-        "non-json": 15,
+        "non-json": 16,
         "typed": 58,
         "unspecified": 2,
         "untyped": 4
@@ -39164,9 +39180,9 @@
           "passed": 45
         },
         "gateway": {
-          "exchanges": 30,
-          "operations_exercised": 19,
-          "passed": 30
+          "exchanges": 32,
+          "operations_exercised": 20,
+          "passed": 32
         },
         "iptv": {
           "exchanges": 36,
@@ -39184,9 +39200,9 @@
           "passed": 10
         }
       },
-      "client_reachable_operations_exercised": 96,
-      "exchanges": 153,
-      "passed": 153
+      "client_reachable_operations_exercised": 97,
+      "exchanges": 155,
+      "passed": 155
     }
   }
 }

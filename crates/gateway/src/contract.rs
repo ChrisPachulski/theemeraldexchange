@@ -485,9 +485,9 @@ fn operations(reg: &mut Reg) -> Vec<Op> {
         session("DELETE", "/api/account/self")
             .tag("account")
             .sum("Delete the caller's account and data")
-            .unspecified(200, "deletion summary")
-            .unspecified(403, "{error, ...}")
-            .unspecified(502, "{error, ...}: a sidecar erase failed"),
+            .client("auth")
+            .empty(204, "Deleted (also when it already was)")
+            .err(409, &["last_admin"]),
         // --- home shelves -------------------------------------------------------
         session("GET", "/api/suggestions/{kind}")
             .tag("home")
@@ -514,9 +514,11 @@ fn operations(reg: &mut Reg) -> Vec<Op> {
         session("POST", "/api/recommender/event")
             .tag("home")
             .sum("Report a click on a suggested title")
-            .body(obj(&[("kind", string()), ("tmdbId", any())]), DECLARED)
-            .unspecified(200, "{ok: true}")
-            .empty(204, "Accepted")
+            .body(
+                obj(&[("kind", string()), ("tmdbId", any()), ("signal", constant(json!("clicked")))]),
+                DECLARED,
+            )
+            .ok(ok_true())
             .json(400, err(), DECLARED)
             .json(413, err(), DECLARED),
         built(admin("GET", "/api/recommender/metrics"), "funnel metrics")
@@ -728,6 +730,9 @@ fn sample(path: &str) -> String {
             "{ext}" => "mp4".to_string(),
             "{*rest}" => "probe".to_string(),
             "{name}" => "abc.jpg".to_string(),
+            // Never a hex code-hash prefix: the invite the POST probe issues
+            // in this throwaway db must not be the one the DELETE revokes.
+            "{prefix}" => "zzzzzzzz".to_string(),
             s if s.starts_with('{') => "7".to_string(),
             s => s.to_string(),
         })

@@ -318,7 +318,7 @@ fn operations(reg: &mut Reg) -> Vec<Op> {
             .sum("Release a stream session (own, or any as admin)")
             .gate("owner-or-admin")
             .client("live")
-            .ok(api_contract::ok_true())
+            .ok(obj(&[("ok", constant(json!(true))), ("released", string())]))
             .json(403, err(), DECLARED)
             .json(404, err(), DECLARED)
             .json(409, obj(&[("error", string()), ("message", string())]), DECLARED),

@@ -15,14 +15,14 @@
       "transcoder": 7
     },
     "by_typing": {
-      "non-json": 25,
-      "typed": 99,
-      "unspecified": 93,
+      "non-json": 26,
+      "typed": 100,
+      "unspecified": 91,
       "untyped": 14
     },
-    "in_tv_client_subset": 79,
+    "in_tv_client_subset": 80,
     "tv_client_subset_by_typing": {
-      "non-json": 15,
+      "non-json": 16,
       "typed": 58,
       "unspecified": 2,
       "untyped": 4
@@ -50,9 +50,9 @@
         "passed": 45
       },
       "gateway": {
-        "exchanges": 30,
-        "operations_exercised": 19,
-        "passed": 30
+        "exchanges": 32,
+        "operations_exercised": 20,
+        "passed": 32
       },
       "iptv": {
         "exchanges": 36,
@@ -70,8 +70,8 @@
         "passed": 10
       }
     },
-    "client_reachable_operations_exercised": 96,
-    "exchanges": 153,
-    "passed": 153
+    "client_reachable_operations_exercised": 97,
+    "exchanges": 155,
+    "passed": 155
   }
 }

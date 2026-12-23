@@ -18,6 +18,25 @@
       "description": "Sign-in, device link/pair, the session, own devices",
       "operations": [
         {
+          "auth": "session",
+          "errors": {
+            "401": "unauthenticated",
+            "409": [
+              "last_admin"
+            ],
+            "500": "Internal error"
+          },
+          "method": "DELETE",
+          "path": "/api/account/self",
+          "responses": {
+            "204": {
+              "empty": true
+            }
+          },
+          "summary": "Delete the caller's account and data",
+          "typing": "non-json"
+        },
+        {
           "auth": "public",
           "errors": {
             "400": [
@@ -2108,10 +2127,14 @@
               "properties": {
                 "ok": {
                   "const": true
+                },
+                "released": {
+                  "type": "string"
                 }
               },
               "required": [
-                "ok"
+                "ok",
+                "released"
               ],
               "type": "object"
             }
@@ -3512,7 +3535,7 @@
       ]
     }
   },
-  "operations_total": 79,
+  "operations_total": 80,
   "schemas": {
     "AuthMode": {
       "description": "The provider an identity signed in with.",

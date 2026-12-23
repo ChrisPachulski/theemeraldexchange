@@ -1,6 +1,8 @@
 {
   "generated_by": "npx tsx contract/tools/conformance.ts client contract/reports/recordings/web-integration.jsonl web-integration",
   "client": "web-integration",
+  "recorded": 86,
+  "no_backend_answered": 0,
   "exchanges": 86,
   "passed": 73,
   "pass_rate": 0.8488,
@@ -25,5 +27,6 @@
       "operation": "GET /api/media/movies",
       "detail": "status 404; declared 200, 401, 500, 502, 504"
     }
-  ]
+  ],
+  "client_side_violations": 0
 }

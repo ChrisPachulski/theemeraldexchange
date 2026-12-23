@@ -2390,10 +2390,14 @@
             "properties": {
               "ok": {
                 "const": true
+              },
+              "released": {
+                "type": "string"
               }
             },
             "required": [
-              "ok"
+              "ok",
+              "released"
             ],
             "type": "object"
           },

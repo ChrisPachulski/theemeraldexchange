@@ -1,12 +1,12 @@
 {
   "generated_by": "npx tsx contract/tools/conformance.ts server",
   "gateway": "target/debug/eex-gateway over HTTP, stub upstreams (tests/e2e/helpers/stubUpstreams.ts)",
-  "exchanges": 360,
-  "passed": 360,
+  "exchanges": 362,
+  "passed": 362,
   "pass_rate": 1,
-  "schema_checked": 326,
+  "schema_checked": 328,
   "by_verdict": {
-    "pass": 360
+    "pass": 362
   },
   "operations_seen": 230,
   "failures": [],

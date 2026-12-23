@@ -411,6 +411,38 @@
           }
         }
       ]
+    },
+    {
+      "name": "click-through signal",
+      "steps": [
+        {
+          "as": "member",
+          "method": "POST",
+          "template": "/api/recommender/event",
+          "path": "/api/recommender/event",
+          "body": {
+            "kind": "movie",
+            "tmdbId": 603,
+            "signal": "clicked"
+          },
+          "status": 200,
+          "body_contains": {
+            "ok": true
+          }
+        },
+        {
+          "as": "member",
+          "method": "POST",
+          "template": "/api/recommender/event",
+          "path": "/api/recommender/event",
+          "body": {
+            "kind": "song",
+            "tmdbId": 603,
+            "signal": "clicked"
+          },
+          "status": 400
+        }
+      ]
     }
   ]
 }

@@ -967,10 +967,10 @@
       "summary": "Delete the caller's account and data",
       "auth": "session",
       "responses": {
-        "200": {
-          "content_type": "application/json",
-          "source": "unspecified",
-          "description": "deletion summary"
+        "204": {
+          "content_type": "",
+          "source": "empty",
+          "description": "Deleted (also when it already was)"
         },
         "401": {
           "content_type": "application/json",
@@ -990,10 +990,23 @@
           },
           "source": "declared"
         },
-        "403": {
+        "409": {
           "content_type": "application/json",
-          "source": "unspecified",
-          "description": "{error, ...}"
+          "schema": {
+            "properties": {
+              "error": {
+                "enum": [
+                  "last_admin"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
         },
         "500": {
           "content_type": "application/json",
@@ -1009,13 +1022,11 @@
             "type": "object"
           },
           "source": "declared"
-        },
-        "502": {
-          "content_type": "application/json",
-          "source": "unspecified",
-          "description": "{error, ...}: a sidecar erase failed"
         }
-      }
+      },
+      "client": [
+        "auth"
+      ]
     },
     {
       "method": "GET",
@@ -5120,11 +5131,15 @@
             "kind": {
               "type": "string"
             },
+            "signal": {
+              "const": "clicked"
+            },
             "tmdbId": {}
           },
           "required": [
             "kind",
-            "tmdbId"
+            "tmdbId",
+            "signal"
           ],
           "type": "object"
         },
@@ -5133,13 +5148,18 @@
       "responses": {
         "200": {
           "content_type": "application/json",
-          "source": "unspecified",
-          "description": "{ok: true}"
-        },
-        "204": {
-          "content_type": "",
-          "source": "empty",
-          "description": "Accepted"
+          "schema": {
+            "properties": {
+              "ok": {
+                "const": true
+              }
+            },
+            "required": [
+              "ok"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
         },
         "400": {
           "content_type": "application/json",

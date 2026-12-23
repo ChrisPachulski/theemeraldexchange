@@ -325,7 +325,12 @@ async function server(): Promise<number> {
 
 function client(file: string, name: string): number {
   const contract = new Contract()
-  const exchanges = readRecording(file)
+  const all = readRecording(file)
+  // A dev-server proxy answering 502 with no JSON body means no backend was
+  // there (the mocked e2e tier leaves some calls unmocked): neither the
+  // client's nor the server's doing, so those are counted apart.
+  const answered = (ex: Exchange) => !(ex.status === 502 && ex.responseBody === undefined)
+  const exchanges = all.filter(answered)
   const r = report(contract, exchanges)
   // The same failure usually repeats per request: group it.
   const grouped = new Map<string, { count: number; first: (typeof r.failures)[number] }>()
@@ -338,7 +343,13 @@ function client(file: string, name: string): number {
   const out = {
     generated_by: `npx tsx contract/tools/conformance.ts client ${file.replace(ROOT + '/', '')} ${name}`,
     client: name,
+    recorded: all.length,
+    no_backend_answered: all.length - exchanges.length,
     ...r,
+    // What the client itself got wrong: a route that does not exist, a
+    // method the route does not serve, a request body off the schema.
+    client_side_violations:
+      (r.by_verdict.no_such_route ?? 0) + (r.by_verdict.wrong_method ?? 0) + (r.by_verdict.request_schema ?? 0),
     failures: [...grouped.values()].map((g) => ({ count: g.count, ...g.first })),
   }
   writeReport(`contract/reports/client-${name}.json`, out)
