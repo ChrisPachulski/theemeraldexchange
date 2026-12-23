@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
+  AGE_PRESETS,
   FILTER_CATEGORIES,
   NOTICE_UNCHECKED,
   anyFilterOn,
@@ -306,5 +307,22 @@ describe('formatCutDuration', () => {
     expect(formatCutDuration(120_000)).toBe('2 min')
     expect(formatCutDuration(130_000)).toBe('2 min 10 s')
     expect(formatCutDuration(3_780_000)).toBe('1 h 3 min')
+  })
+})
+
+describe('AGE_PRESETS', () => {
+  it('cuts what each age should not see, and nothing at 17', () => {
+    const items = FILTER_CATEGORIES.flatMap((c, i) =>
+      [1, 2, 3].map((l) => mark(c, l, (i * 3 + l) * 60_000, (i * 3 + l) * 60_000 + 5_000)),
+    )
+    const cutsPer = (label: string) => {
+      const cuts = buildCutPlan(items, AGE_PRESETS.find((p) => p.label === label)!.filters, HOUR)
+      return FILTER_CATEGORIES.map((c) => cuts.filter((k) => k.categories.includes(c)).length)
+    }
+    // violence, sex, language, flashing: how many of the three levels go.
+    expect(cutsPer('Under 8')).toEqual([3, 3, 3, 0])
+    expect(cutsPer('8 to 12')).toEqual([1, 3, 1, 0])
+    expect(cutsPer('13 to 16')).toEqual([1, 1, 0, 0])
+    expect(cutsPer('17 and over')).toEqual([0, 0, 0, 0])
   })
 })

@@ -115,6 +115,51 @@ describe('InvitesPanel family filters', () => {
     })
   })
 
+  it('fills the rows from an age, editable, keeps flashing, and saves nothing by itself', async () => {
+    mount()
+    await openEditor('Junior', 'Restrictions')
+    const age = (label: string) => fireEvent.click(screen.getByRole('button', { name: label }))
+
+    pick('Flashing lights', 'Skip')
+    age('Under 8')
+    expect(screen.getByRole('button', { name: 'Under 8' })).toHaveAttribute('aria-pressed', 'true')
+    expect(level('Violence')).toHaveValue('1')
+    age('8 to 12')
+    expect(level('Violence')).toHaveValue('3')
+    expect(level('Sex and nudity')).toHaveValue('1')
+    expect(level('Language')).toHaveValue('3')
+    // An edit after the preset is what gets saved.
+    fireEvent.change(level('Violence'), { target: { value: '2' } })
+    expect(screen.getByRole('button', { name: '8 to 12' })).toHaveAttribute('aria-pressed', 'false')
+    expect(mocks.setPolicy).not.toHaveBeenCalled()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+    await waitFor(() => expect(mocks.setPolicy).toHaveBeenCalledTimes(1))
+    expect(mocks.setPolicy.mock.calls[0][1].filters).toEqual({
+      violence: { action: 'skip', minLevel: 2 },
+      sex: { action: 'skip', minLevel: 1 },
+      language: { action: 'mute', minLevel: 3 },
+      flashing: { action: 'skip', minLevel: 3 },
+    })
+  })
+
+  it('17 and over clears everything but flashing', async () => {
+    mocks.listPolicies.mockResolvedValue({
+      'local:kid': {
+        maxContentRating: null,
+        allowedSections: null,
+        kid: false,
+        filters: { violence: { action: 'skip', minLevel: 1 }, flashing: { action: 'skip', minLevel: 2 } },
+      },
+    })
+    mount()
+    await openEditor('Junior', 'Restrictions')
+    fireEvent.click(screen.getByRole('button', { name: '17 and over' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+    await waitFor(() => expect(mocks.setPolicy).toHaveBeenCalledTimes(1))
+    expect(mocks.setPolicy.mock.calls[0][1].filters).toEqual({ flashing: { action: 'skip', minLevel: 2 } })
+  })
+
   it('starts from the stored filters and can switch language from mute to skip', async () => {
     mocks.listPolicies.mockResolvedValue({
       'local:kid': {

@@ -17,6 +17,50 @@ export type CategoryFilter = { action: FilterAction; minLevel: FilterLevel }
 /** Policy.filters. An absent category is off. */
 export type FamilyFilters = Partial<Record<FilterCategory, CategoryFilter>>
 
+/** Starting points by age, for an admin to apply to a person and then edit.
+ *  Nothing is filtered until one is applied and saved. Flashing lights are not
+ *  part of any: that protection is a health setting for anyone, at any age. */
+export const AGE_PRESETS: ReadonlyArray<{ label: string; filters: FamilyFilters }> = [
+  {
+    // No violence, sex, nudity or swearing.
+    label: 'Under 8',
+    filters: {
+      violence: { action: 'skip', minLevel: 1 },
+      sex: { action: 'skip', minLevel: 1 },
+      language: { action: 'mute', minLevel: 1 },
+    },
+  },
+  {
+    // No strong violence, no sex or nudity, no strong swearing.
+    label: '8 to 12',
+    filters: {
+      violence: { action: 'skip', minLevel: 3 },
+      sex: { action: 'skip', minLevel: 1 },
+      language: { action: 'mute', minLevel: 3 },
+    },
+  },
+  {
+    // No graphic violence or explicit sex.
+    label: '13 to 16',
+    filters: { violence: { action: 'skip', minLevel: 3 }, sex: { action: 'skip', minLevel: 3 } },
+  },
+  { label: '17 and over', filters: {} },
+]
+
+/** `current` with an age preset applied: its flashing setting is kept. */
+export function applyAgePreset(current: FamilyFilters, preset: FamilyFilters): FamilyFilters {
+  return { ...preset, ...(current.flashing ? { flashing: current.flashing } : {}) }
+}
+
+/** True when `filters` does exactly what the preset does (flashing aside). */
+export function matchesAgePreset(filters: FamilyFilters, preset: FamilyFilters): boolean {
+  return FILTER_CATEGORIES.every((c) => {
+    if (c === 'flashing') return true
+    const action = filterAction(c, filters[c])
+    return action === filterAction(c, preset[c]) && (action === null || filters[c]?.minLevel === preset[c]?.minLevel)
+  })
+}
+
 /** One row of GET /content-marks `items`. */
 export type ContentMark = {
   id?: number
