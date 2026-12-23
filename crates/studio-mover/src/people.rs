@@ -683,6 +683,245 @@ impl<R: io::Read> Rows<R> {
     }
 }
 
+/// What is fixed about a file while its rows are read.
+#[derive(Clone, Copy)]
+struct RowCtx<'a> {
+    cols: &'a Columns,
+    width: usize,
+    padding: &'a [usize],
+    delim: char,
+    name: &'a str,
+}
+
+/// Outcome of putting a row's fields back under their columns.
+struct Repair {
+    damaged: Option<Code>,
+    name_unreadable: bool,
+    not_moved: bool,
+}
+
+/// Put a row's fields back under their columns: padding, a field split by
+/// an unquoted delimiter, a row split by an unquoted line break. Used by
+/// the evidence pass and the main pass alike, so that both read the same
+/// cells.
+fn repair_row<R: io::Read>(
+    rec: &mut Record,
+    rows: &mut Rows<R>,
+    cx: &RowCtx<'_>,
+    rep: &mut MoveReport,
+    trailing: &mut u64,
+) -> io::Result<Repair> {
+    let RowCtx {
+        cols,
+        width,
+        padding,
+        delim,
+        name,
+    } = *cx;
+    let mut damaged: Option<Code> = None;
+    let mut name_unreadable = false;
+    // Field count repairs.
+    if rec.fields.len() > width {
+        // A file that pads its rows with empty fields (decided from
+        // the file as a whole): the padding comes off first.
+        let n = rec.fields.len();
+        let habit = padding.iter().rev().copied().find(|&k| {
+            n >= width + k && rec.fields[n - k..].iter().all(|f| clean_cell(f).is_empty())
+        });
+        if let Some(k) = habit {
+            let trim_faults = if n - k == width {
+                faults_beside_email(cols, &rec.fields[..width])
+            } else {
+                0
+            };
+            // If the padded reading leaves typed columns holding
+            // values that cannot be theirs, the row may instead be
+            // one whose extra fields come from an unquoted
+            // delimiter; that is looked at below.
+            let rejoinable = trim_faults > 0
+                && (0..width).any(|i| {
+                    rejoin_at(rec, i, n - width, delim).is_some_and(|f| plausible(cols, &f))
+                });
+            // One odd value in a padded row is an odd value. Several,
+            // or one together with another possible reading, and the
+            // row is not trusted.
+            if !rejoinable || trim_faults == 1 {
+                rec.fields.truncate(n - k);
+                rec.quoted.truncate(n - k);
+                *trailing += 1;
+                if trim_faults >= 2 || rejoinable {
+                    damaged = Some(Code::RowMisaligned);
+                    rep.add(
+                        Entity::Row,
+                        Code::RowMisaligned,
+                        None,
+                        Some(name),
+                        Some(rec.line_start),
+                        None,
+                        "",
+                    );
+                }
+            }
+        }
+    }
+    if rec.fields.len() > width {
+        // Every reading of the row that keeps the typed columns
+        // valid: "the extra fields are empty padding" and "one field
+        // held unquoted delimiters" at each possible position.
+        let extra = rec.fields.len() - width;
+        let mut cands: Vec<(bool, Vec<String>)> = Vec::new();
+        if rec.fields[width..].iter().all(|f| clean_cell(f).is_empty()) {
+            let f: Vec<String> = rec.fields[..width].to_vec();
+            if plausible(cols, &f) {
+                cands.push((true, f));
+            }
+        }
+        for i in 0..width {
+            if let Some(f) = rejoin_at(rec, i, extra, delim)
+                && plausible(cols, &f)
+            {
+                cands.push((false, f));
+            }
+        }
+        let same = |set: &[Col]| {
+            set.iter().all(|c| {
+                let get = |f: &[String]| match cols.get(*c as usize, f) {
+                    Cell::Val(v) => Some(v.to_string()),
+                    _ => None,
+                };
+                let first = get(&cands[0].1);
+                cands.iter().all(|cand| get(&cand.1) == first)
+            })
+        };
+        if !cands.is_empty() && same(&AGREE) {
+            if !same(&[Col::FirstName, Col::LastName, Col::Name]) {
+                name_unreadable = true;
+            }
+            let (padding, f) = cands.swap_remove(0);
+            rec.fields = f;
+            if padding && !name_unreadable {
+                *trailing += 1;
+            } else {
+                rep.add(
+                    Entity::Row,
+                    Code::RowFieldsRejoined,
+                    None,
+                    Some(name),
+                    Some(rec.line_start),
+                    None,
+                    if name_unreadable {
+                        "the split field is a name or other free text; names left empty"
+                    } else {
+                        ""
+                    },
+                );
+            }
+        } else if !cands.is_empty() && same(&[Col::Email]) {
+            // Several readings, one email address: the member is
+            // kept by that address, everything else the row says is
+            // set aside and flagged.
+            let differing: Vec<Col> = AGREE
+                .iter()
+                .chain([Col::FirstName, Col::LastName, Col::Name].iter())
+                .copied()
+                .filter(|c| !same(&[*c]))
+                .collect();
+            let (_, mut f) = cands.swap_remove(0);
+            for c in differing {
+                for &i in &cols.idx[c as usize] {
+                    if let Some(cell) = f.get_mut(i) {
+                        cell.clear();
+                    }
+                }
+            }
+            rec.fields = f;
+            damaged = Some(Code::RowAmbiguous);
+            rep.add(
+                Entity::Row,
+                Code::RowAmbiguous,
+                None,
+                Some(name),
+                Some(rec.line_start),
+                None,
+                "",
+            );
+        } else {
+            rep.add(
+                Entity::Row,
+                Code::RowTooManyFields,
+                None,
+                Some(name),
+                Some(rec.line_start),
+                None,
+                format!("{} fields, header has {width}", rec.fields.len()),
+            );
+            return Ok(Repair {
+                damaged,
+                name_unreadable,
+                not_moved: true,
+            });
+        }
+    } else if rec.fields.len() < width {
+        let n = rec.fields.len();
+        let mut joined = false;
+        if n >= 2
+            && !rec.no_final_newline
+            && let Some(next) = rows.peek()?
+            && next.fields.len() >= 2
+            && (n + next.fields.len() - 1 == width
+                || padding
+                    .iter()
+                    .any(|k| n + next.fields.len() - 1 == width + k))
+        {
+            let mut f = rec.fields.clone();
+            let last = f.len() - 1;
+            f[last] = format!("{}\n{}", f[last], next.fields[0]);
+            f.extend_from_slice(&next.fields[1..]);
+            // The file's habitual padding, at the end of the second line.
+            let padded = f.len() > width && f[width..].iter().all(|x| clean_cell(x).is_empty());
+            if padded {
+                f.truncate(width);
+            }
+            if f.len() == width && plausible(cols, &f) {
+                let next = rows.next()?.unwrap_or_default();
+                rec.fields = f;
+                rec.line_end = next.line_end;
+                rec.no_final_newline = next.no_final_newline;
+                rec.last_field_closed = next.last_field_closed;
+                rec.stray_quote |= next.stray_quote;
+                rec.non_utf8 |= next.non_utf8;
+                joined = true;
+                rep.add(
+                    Entity::Row,
+                    Code::RowLinesRejoined,
+                    None,
+                    Some(name),
+                    Some(rec.line_start),
+                    None,
+                    "",
+                );
+            }
+        }
+        if !joined {
+            damaged = Some(Code::RowTooFewFields);
+            rep.add(
+                Entity::Row,
+                Code::RowTooFewFields,
+                None,
+                Some(name),
+                Some(rec.line_start),
+                None,
+                format!("{n} fields, header has {width}"),
+            );
+        }
+    }
+    Ok(Repair {
+        damaged,
+        name_unreadable,
+        not_moved: false,
+    })
+}
+
 fn delim_name(d: u8) -> String {
     match d {
         b',' => "comma".into(),
@@ -767,6 +1006,67 @@ impl People {
             .map(|(k, _)| k)
             .collect();
         Ok((ev, systematic))
+    }
+
+    /// Day/month evidence of a customers file, from every date cell of
+    /// every row the main pass will accept, read the way it will read it.
+    fn customers_evidence(
+        bundle: &dyn Bundle,
+        name: &str,
+        padding: &[usize],
+    ) -> io::Result<OrderEvidence> {
+        let mut ev = OrderEvidence::default();
+        let rd = CsvReader::new(bundle.open(name)?, &customers_header_score)?;
+        let mut rows = Rows { rd, peeked: None };
+        let (Some(mut header), _, _) = find_header(&mut rows.rd, &customers_header_ok)? else {
+            return Ok(ev);
+        };
+        let width = header_width(&header.fields);
+        header.fields.truncate(width);
+        rows.rd.set_expected(width);
+        let cols = Columns::new(
+            &header.fields,
+            &|h| customers_col(h).map(|c| c as usize),
+            &|h| !VAGUE.contains(&norm_header(h).as_str()),
+        );
+        if !cols.has(Col::Email as usize) {
+            return Ok(ev);
+        }
+        let header_norm: Vec<String> = header.fields.iter().map(|h| norm_header(h)).collect();
+        let cx = RowCtx {
+            cols: &cols,
+            width,
+            padding,
+            delim: rows.rd.delimiter() as char,
+            name,
+        };
+        let mut silent = MoveReport {
+            quiet: true,
+            ..Default::default()
+        };
+        let mut trailing = 0u64;
+        while let Some(mut rec) = rows.next()? {
+            if rec.fields.len() == width
+                && rec
+                    .fields
+                    .iter()
+                    .zip(&header_norm)
+                    .all(|(f, h)| norm_header(f) == *h)
+            {
+                continue;
+            }
+            if repair_row(&mut rec, &mut rows, &cx, &mut silent, &mut trailing)?.not_moved {
+                continue;
+            }
+            for c in DATE_COLS {
+                for &i in &cols.idx[c as usize] {
+                    if let Some(p) = rec.fields.get(i).and_then(|f| parse_ts(f).ok()) {
+                        ev.add(&p);
+                    }
+                }
+            }
+        }
+        Ok(ev)
     }
 
     /// Read a transactions file.
@@ -931,7 +1231,7 @@ impl People {
         catalog: &mut Catalog,
         rep: &mut MoveReport,
     ) -> io::Result<()> {
-        let (ev, padding) = Self::evidence(
+        let (_, padding) = Self::evidence(
             bundle,
             name,
             &customers_header_score,
@@ -944,6 +1244,9 @@ impl People {
             },
             &customers_header_ok,
         )?;
+        // Day/month evidence comes from exactly the cells the main pass will
+        // read: the same header, the same row repairs.
+        let ev = Self::customers_evidence(bundle, name, &padding)?;
         let order = ev.decide();
         let rd = CsvReader::new(bundle.open(name)?, &customers_header_score)?;
         let mut rows = Rows { rd, peeked: None };
@@ -1108,6 +1411,13 @@ impl People {
         let mut repeated_headers = 0u64;
         let mut naive_dates = 0u64;
         let mut degraded_created = 0u64;
+        let cx = RowCtx {
+            cols: &cols,
+            width,
+            padding: &padding,
+            delim,
+            name,
+        };
         while let Some(mut rec) = rows.next()? {
             // A repeated header row.
             if rec.fields.len() == width
@@ -1123,203 +1433,14 @@ impl People {
             fr.rows += 1;
             self.t_members.input += 1;
             self.t_ent.input_rows += 1;
-            let mut damaged: Option<Code> = None;
-            let mut name_unreadable = false;
-            // Field count repairs.
-            if rec.fields.len() > width {
-                // A file that pads its rows with empty fields (decided from
-                // the file as a whole): the padding comes off first.
-                let n = rec.fields.len();
-                let habit = padding.iter().rev().copied().find(|&k| {
-                    n >= width + k && rec.fields[n - k..].iter().all(|f| clean_cell(f).is_empty())
-                });
-                if let Some(k) = habit {
-                    let trim_faults = if n - k == width {
-                        faults_beside_email(&cols, &rec.fields[..width])
-                    } else {
-                        0
-                    };
-                    // If the padded reading leaves typed columns holding
-                    // values that cannot be theirs, the row may instead be
-                    // one whose extra fields come from an unquoted
-                    // delimiter; that is looked at below.
-                    let rejoinable = trim_faults > 0
-                        && (0..width).any(|i| {
-                            rejoin_at(&rec, i, n - width, delim)
-                                .is_some_and(|f| plausible(&cols, &f))
-                        });
-                    // One odd value in a padded row is an odd value. Several,
-                    // or one together with another possible reading, and the
-                    // row is not trusted.
-                    if !rejoinable || trim_faults == 1 {
-                        rec.fields.truncate(n - k);
-                        rec.quoted.truncate(n - k);
-                        trailing += 1;
-                        if trim_faults >= 2 || rejoinable {
-                            damaged = Some(Code::RowMisaligned);
-                            rep.add(
-                                Entity::Row,
-                                Code::RowMisaligned,
-                                None,
-                                Some(name),
-                                Some(rec.line_start),
-                                None,
-                                "",
-                            );
-                        }
-                    }
-                }
+            let fix = repair_row(&mut rec, &mut rows, &cx, rep, &mut trailing)?;
+            if fix.not_moved {
+                self.t_members.not_moved += 1;
+                self.t_ent.not_moved += 1;
+                continue;
             }
-            if rec.fields.len() > width {
-                // Every reading of the row that keeps the typed columns
-                // valid: "the extra fields are empty padding" and "one field
-                // held unquoted delimiters" at each possible position.
-                let extra = rec.fields.len() - width;
-                let mut cands: Vec<(bool, Vec<String>)> = Vec::new();
-                if rec.fields[width..].iter().all(|f| clean_cell(f).is_empty()) {
-                    let f: Vec<String> = rec.fields[..width].to_vec();
-                    if plausible(&cols, &f) {
-                        cands.push((true, f));
-                    }
-                }
-                for i in 0..width {
-                    if let Some(f) = rejoin_at(&rec, i, extra, delim)
-                        && plausible(&cols, &f)
-                    {
-                        cands.push((false, f));
-                    }
-                }
-                let same = |set: &[Col]| {
-                    set.iter().all(|c| {
-                        let get = |f: &[String]| match cols.get(*c as usize, f) {
-                            Cell::Val(v) => Some(v.to_string()),
-                            _ => None,
-                        };
-                        let first = get(&cands[0].1);
-                        cands.iter().all(|cand| get(&cand.1) == first)
-                    })
-                };
-                if !cands.is_empty() && same(&AGREE) {
-                    if !same(&[Col::FirstName, Col::LastName, Col::Name]) {
-                        name_unreadable = true;
-                    }
-                    let (padding, f) = cands.swap_remove(0);
-                    rec.fields = f;
-                    if padding && !name_unreadable {
-                        trailing += 1;
-                    } else {
-                        rep.add(
-                            Entity::Row,
-                            Code::RowFieldsRejoined,
-                            None,
-                            Some(name),
-                            Some(rec.line_start),
-                            None,
-                            if name_unreadable {
-                                "the split field is a name or other free text; names left empty"
-                            } else {
-                                ""
-                            },
-                        );
-                    }
-                } else if !cands.is_empty() && same(&[Col::Email]) {
-                    // Several readings, one email address: the member is
-                    // kept by that address, everything else the row says is
-                    // set aside and flagged.
-                    let differing: Vec<Col> = AGREE
-                        .iter()
-                        .chain([Col::FirstName, Col::LastName, Col::Name].iter())
-                        .copied()
-                        .filter(|c| !same(&[*c]))
-                        .collect();
-                    let (_, mut f) = cands.swap_remove(0);
-                    for c in differing {
-                        for &i in &cols.idx[c as usize] {
-                            if let Some(cell) = f.get_mut(i) {
-                                cell.clear();
-                            }
-                        }
-                    }
-                    rec.fields = f;
-                    damaged = Some(Code::RowAmbiguous);
-                    rep.add(
-                        Entity::Row,
-                        Code::RowAmbiguous,
-                        None,
-                        Some(name),
-                        Some(rec.line_start),
-                        None,
-                        "",
-                    );
-                } else {
-                    self.t_members.not_moved += 1;
-                    self.t_ent.not_moved += 1;
-                    rep.add(
-                        Entity::Row,
-                        Code::RowTooManyFields,
-                        None,
-                        Some(name),
-                        Some(rec.line_start),
-                        None,
-                        format!("{} fields, header has {width}", rec.fields.len()),
-                    );
-                    continue;
-                }
-            } else if rec.fields.len() < width {
-                let n = rec.fields.len();
-                let mut joined = false;
-                if n >= 2
-                    && !rec.no_final_newline
-                    && let Some(next) = rows.peek()?
-                    && next.fields.len() >= 2
-                    && (n + next.fields.len() - 1 == width
-                        || padding
-                            .iter()
-                            .any(|k| n + next.fields.len() - 1 == width + k))
-                {
-                    let mut f = rec.fields.clone();
-                    let last = f.len() - 1;
-                    f[last] = format!("{}\n{}", f[last], next.fields[0]);
-                    f.extend_from_slice(&next.fields[1..]);
-                    // The file's habitual padding, at the end of the second line.
-                    let padded =
-                        f.len() > width && f[width..].iter().all(|x| clean_cell(x).is_empty());
-                    if padded {
-                        f.truncate(width);
-                    }
-                    if f.len() == width && plausible(&cols, &f) {
-                        let next = rows.next()?.unwrap_or_default();
-                        rec.fields = f;
-                        rec.line_end = next.line_end;
-                        rec.no_final_newline = next.no_final_newline;
-                        rec.last_field_closed = next.last_field_closed;
-                        rec.stray_quote |= next.stray_quote;
-                        rec.non_utf8 |= next.non_utf8;
-                        joined = true;
-                        rep.add(
-                            Entity::Row,
-                            Code::RowLinesRejoined,
-                            None,
-                            Some(name),
-                            Some(rec.line_start),
-                            None,
-                            "",
-                        );
-                    }
-                }
-                if !joined {
-                    damaged = Some(Code::RowTooFewFields);
-                    rep.add(
-                        Entity::Row,
-                        Code::RowTooFewFields,
-                        None,
-                        Some(name),
-                        Some(rec.line_start),
-                        None,
-                        format!("{n} fields, header has {width}"),
-                    );
-                }
-            }
+            let mut damaged = fix.damaged;
+            let name_unreadable = fix.name_unreadable;
             if rec.stray_quote || rec.unterminated {
                 damaged = Some(Code::RowStrayQuote);
                 rep.add(

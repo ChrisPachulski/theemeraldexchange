@@ -283,6 +283,9 @@ pub struct MoveReport {
     pub by_code: BTreeMap<String, u64>,
     /// Every repair, merge, flag and refusal.
     pub entries: Vec<Entry>,
+    /// When set, `add` records nothing (used for look-ahead passes).
+    #[serde(skip)]
+    pub quiet: bool,
 }
 
 impl MoveReport {
@@ -298,6 +301,9 @@ impl MoveReport {
         source_ref: Option<&str>,
         detail: impl Into<String>,
     ) {
+        if self.quiet {
+            return;
+        }
         let outcome = code.outcome();
         let key = match reason {
             Some(r) => format!("{}:{}", code.slug(), r),

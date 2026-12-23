@@ -1737,17 +1737,27 @@ pub fn generate(cfg: &GenConfig) -> Generated {
 
     // ---- derive expectations ----
     // Day/month order as the file as a whole settles it.
+    // The mover takes its evidence from every row it accepts. Rows with a
+    // stray quote or disagreeing column copies are always read; rows split
+    // by an unquoted delimiter or line break are read when they can be put
+    // back together. So there are two possible decisions: without and with
+    // the rows of the second kind.
     let mut ev = OrderEvidence::default();
-    for w in rows.iter().filter(|w| w.structural == 0 && !w.tail_damage) {
+    let mut ev_all = OrderEvidence::default();
+    for w in rows.iter().filter(|w| !w.tail_damage) {
         for col in [C_EVENT, C_CREATED, C_EXP] {
             if !dropped.contains(&col)
                 && let Ok(p) = dates::parse_ts(&w.cells[col])
             {
-                ev.add(&p);
+                if !matches!(w.structural, 1 | 2) {
+                    ev.add(&p);
+                }
+                ev_all.add(&p);
             }
         }
     }
     let order = ev.decide();
+    let order_all = ev_all.decide();
     let products_by_name_ok = has_products_json && !dropped.contains(&C_PNAME);
     let is_clean = |w: &Row| !w.email_dead && w.structural == 0 && !w.tail_damage;
     let mut sub_rows: Vec<Vec<usize>> = vec![Vec::new(); truth.subs.len()];
@@ -1793,6 +1803,7 @@ pub fn generate(cfg: &GenConfig) -> Generated {
             };
             continue;
         }
+        let mut date_uncertain = false;
         let mut must =
             clean.iter().any(|w| w.must) || clean.iter().any(|w| w.exp_raw != clean[0].exp_raw);
         if dropped.contains(&C_STATUS) {
@@ -1823,16 +1834,21 @@ pub fn generate(cfg: &GenConfig) -> Generated {
             } else {
                 w.cells[C_EXP].as_str()
             };
-            let usable = if dropped.contains(&C_EXP) {
-                false
-            } else if cell.is_empty() {
-                s.date.is_none()
-            } else {
-                matches!(dates::resolve(cell, order, cust_tz), Resolved::Exact(_))
+            let usable_under = |o: OrderDecision| {
+                if dropped.contains(&C_EXP) {
+                    false
+                } else if cell.is_empty() {
+                    s.date.is_none()
+                } else {
+                    matches!(dates::resolve(cell, o, cust_tz), Resolved::Exact(_))
+                }
             };
-            if !usable {
+            let (u1, u2) = (usable_under(order), usable_under(order_all));
+            if !(u1 && u2) {
                 if s.kind == "subscription" && tx_good[si] && !must {
                     // recoverable from the transactions file
+                } else if u1 != u2 {
+                    date_uncertain = true;
                 } else {
                     must = true;
                 }
@@ -1846,8 +1862,10 @@ pub fn generate(cfg: &GenConfig) -> Generated {
         }
         s.expect = if must {
             Expect::MustFlag
-        } else if sub_damaged[si] {
-            // A second, unreadable row for the same member and product.
+        } else if sub_damaged[si] || date_uncertain {
+            // A second, unreadable row for the same member and product; or
+            // a date whose reading depends on whether a damaged row elsewhere
+            // in the file could be repaired.
             Expect::Either
         } else {
             Expect::Exact
