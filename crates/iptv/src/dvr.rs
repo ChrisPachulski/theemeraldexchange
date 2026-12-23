@@ -781,7 +781,7 @@ pub(crate) async fn delete_route(
         && let Some(path) = rec.file_path
     {
         // Best-effort: a stranded file is a leak, not a delete failure.
-        let _ = tokio::fs::remove_file(path).await;
+        let _ = tokio::fs::remove_file(recorded_file(&s.config, &path)).await;
     }
     Ok(json_ok(&json!({ "status": outcome })))
 }
@@ -849,7 +849,18 @@ pub(crate) async fn play_route(
         return error(StatusCode::NOT_FOUND, "not_ready").into_response();
     };
     let range = headers.get(header::RANGE).and_then(|h| h.to_str().ok());
-    serve_file(&path, range).await
+    serve_file(&recorded_file(&s.config, &path), range).await
+}
+
+/// Where a recording is now. Its row holds the path of the day it was made;
+/// v0.9.0 stored one relative to another container's folder. The file name is
+/// the recording's id, so the same name in today's folder is the same file.
+fn recorded_file(config: &Config, stored: &str) -> PathBuf {
+    let stored = std::path::Path::new(stored);
+    match stored.file_name() {
+        Some(name) if !stored.exists() => std::path::Path::new(&config.dvr_dir).join(name),
+        _ => stored.to_path_buf(),
+    }
 }
 
 /// The play route's byte-range rule (shared with the trailer route): None
@@ -881,7 +892,7 @@ fn parse_range(h: Option<&str>, size: u64) -> Option<Result<(u64, u64), ()>> {
     Some(Ok((start as u64, end as u64)))
 }
 
-async fn serve_file(path: &str, range: Option<&str>) -> Response {
+async fn serve_file(path: &std::path::Path, range: Option<&str>) -> Response {
     let missing = || error(StatusCode::NOT_FOUND, "file_missing").into_response();
     let Ok(mut file) = tokio::fs::File::open(path).await else {
         return missing();

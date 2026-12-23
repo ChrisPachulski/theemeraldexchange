@@ -1247,6 +1247,27 @@ async fn delete_of_an_in_flight_recording_stops_ffmpeg_and_removes_the_partial()
     assert!(!a.state.streams.tracker.has(&record_session_id(&row.id)));
 }
 
+/// v0.9.0 stored `data/recordings/<id>.ts`, relative to a folder that is gone.
+#[tokio::test]
+async fn a_recording_from_before_a_move_is_found_by_its_name() {
+    let a = app().await;
+    let (id, file) = a.completed(1000).await;
+    let old = format!(
+        "data/recordings/{}",
+        file.file_name().unwrap().to_str().unwrap()
+    );
+    mark_status(&a.pool, &id, "completed", Some(&old), None, Utc::now())
+        .await
+        .unwrap();
+    let play = a
+        .admin(Method::GET, &format!("/api/dvr/recordings/{id}/play"), "")
+        .await;
+    assert_eq!(play.status, StatusCode::OK);
+    a.admin(Method::DELETE, &format!("/api/dvr/recordings/{id}"), "")
+        .await;
+    assert!(!file.exists());
+}
+
 #[tokio::test]
 async fn delete_of_a_completed_recording_removes_the_file() {
     let a = app().await;
