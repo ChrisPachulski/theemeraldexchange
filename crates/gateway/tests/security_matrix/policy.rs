@@ -88,6 +88,12 @@ impl Row {
         self.ok = ok;
         self
     }
+    /// A route on another branch: its row may arrive before it does.
+    fn may_be_absent(mut self) -> Row {
+        self.optional = true;
+        self
+    }
+
     fn body(mut self, body: Value) -> Row {
         self.body = Some(body);
         self
@@ -378,11 +384,22 @@ pub fn rows() -> Vec<Row> {
         row(
             Edge,
             "POST",
+            "/api/auth/device/link/inspect",
+            Member,
+            "a signed-in member sees what a link code would sign in",
+        )
+        // Lands with the device-link approval screen; drop this once it has.
+        .may_be_absent()
+        .body(json!({"code": "{code}"})),
+        row(
+            Edge,
+            "POST",
             "/api/auth/device/link/claim",
             Member,
             "a signed-in member approves a device as themselves",
         )
-        .body(json!({"code": "{code}"})),
+        // Typed off the device: from an unknown network one tap is not enough.
+        .body(json!({"code": "{code}", "typed": true})),
         row(
             Edge,
             "POST",
