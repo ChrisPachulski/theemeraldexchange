@@ -97,8 +97,14 @@ class FlashEvent:
 class FlashDetector:
     """Streaming detector: push every frame in order, then finish()."""
 
-    def __init__(self, fps: float, cell_px: float = 16.0):
+    def __init__(self, fps: float, cell_px: float = 16.0, tight: bool = False):
+        """tight: bound each episode by the first and last flash transitions that
+        make up the failure (v2). Otherwise it covers the whole one-second
+        counting windows, up to a second too wide on each side (v1)."""
         self.fps = float(fps)
+        self.tight = tight
+        # tripped frame -> [(earlier frame, how many of the tripping cells changed then)]
+        self._changes: dict[int, list[tuple[int, int]]] = {}
         self.window = max(1, int(round(self.fps)))         # frames in one second
         self.block_w = int(np.ceil(BLOCK_W / cell_px))
         self.block_h = int(np.ceil(BLOCK_H / cell_px))
@@ -179,7 +185,7 @@ class FlashDetector:
         self._rring[slot] = rtrans
 
         level, kind, share = 0, 0, 0.0
-        for bit, count in ((1, self._count), (2, self._rcount)):
+        for bit, count, ring in ((1, self._count, self._ring), (2, self._rcount, self._rring)):
             peak = int(count.max())
             if peak < self.near_transitions:
                 continue
@@ -194,12 +200,42 @@ class FlashDetector:
             if lv:
                 kind |= bit
                 share = max(share, (fail_area if lv == 3 else near_area) / self.area_limit)
+                if self.tight:
+                    cells = count >= (self.fail_transitions if lv == 3 else self.near_transitions)
+                    per_slot = ring[:, cells].sum(axis=1)
+                    self._changes.setdefault(self._n, []).extend(
+                        (self._n - (self._n - int(s)) % self.window, int(per_slot[s]))
+                        for s in np.flatnonzero(per_slot))
             level = max(level, lv)
         self._levels.append(level)
         self._kinds.append(kind)
         self._shares.append(share)
         self._rates.append(max(int(self._count.max()), int(self._rcount.max())) / 2.0)
         self._n += 1
+
+    def _tight_bounds(self, frames: Sequence[int]) -> tuple[int, int]:
+        """First and last transition frames behind a run of tripped frames.
+
+        Cells that trip because of the flash also change now and then from
+        ordinary motion around it, so frames where fewer than a quarter as many
+        cells change as in the busiest frame do not set the edges. Tripped
+        frames whose whole one-second window lies outside those edges are a
+        smaller flash of their own and extend them.
+        """
+        area: dict[int, int] = {}
+        for n in frames:
+            for f, count in self._changes[n]:
+                area[f] = max(area.get(f, 0), count)
+        peak = max(area.values())
+        main = [f for f, count in area.items() if 4 * count >= peak]
+        first, last = min(main), max(main)
+        before = [n for n in frames if n < first]
+        after = [n for n in frames if n - self.window + 1 > last]
+        if before:
+            first = min(first, self._tight_bounds(before)[0])
+        if after:
+            last = max(last, self._tight_bounds(after)[1])
+        return first, last
 
     def finish(self) -> list[FlashEvent]:
         """Episodes at level 2 or 3, unpadded: each covers the one-second
@@ -221,10 +257,14 @@ class FlashDetector:
         for g in groups:
             a, b = g[0], g[-1]
             sel = slice(a, b + 1)
+            start_ms, end_ms = max(0, int(round((a + 1) * ms - 1000.0))), int(round((b + 1) * ms))
+            if self.tight:
+                first, last = self._tight_bounds(g)
+                start_ms, end_ms = int(round(first * ms)), int(round(last * ms))
             kinds = int(np.bitwise_or.reduce(np.asarray(self._kinds[sel], dtype=np.int8)))
             events.append(FlashEvent(
-                start_ms=max(0, int(round((a + 1) * ms - 1000.0))),
-                end_ms=int(round((b + 1) * ms)),
+                start_ms=start_ms,
+                end_ms=end_ms,
                 level=int(levels[sel].max()),
                 general=bool(kinds & 1),
                 red=bool(kinds & 2),

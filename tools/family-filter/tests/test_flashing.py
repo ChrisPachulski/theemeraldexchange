@@ -117,6 +117,64 @@ class RedFlashTest(unittest.TestCase):
         self.assertTrue(all(not e.red for e in ev))
 
 
+def run_tight(frames, fps):
+    det = flashing.FlashDetector(fps, tight=True)
+    for f in frames:
+        det.push(f)
+    return det.finish()
+
+
+class TightBoundsTest(unittest.TestCase):
+    """v2: an episode runs from its first to its last flash transition."""
+
+    def strobe(self, fps, hz, start, end, total, moving=False):
+        frames = helpers.solid(int(total * fps), 64, 36, GREY)
+        if moving:                      # a bright bar sweeping over the picture all the time
+            for i in range(len(frames)):
+                frames[i, :, (i * 2) % 60:(i * 2) % 60 + 4] = WHITE
+        a, b = int(start * fps), int(end * fps)
+        frames[a:b] = helpers.alternate(end - start, fps, hz, BLACK, WHITE)[:b - a]
+        return frames
+
+    def test_mark_covers_the_strobe_and_overshoots_by_padding_at_most(self):
+        for fps, hz, moving in ((24, 5, False), (24, 5, True), (30, 10, False), (25, 4, True), (60, 7, False)):
+            with self.subTest(fps=fps, hz=hz, moving=moving):
+                ev = run_tight(self.strobe(fps, hz, 3, 5, 10, moving), fps)
+                self.assertEqual([e.level for e in ev], [3])
+                m = flashing.events_to_marks(ev, [], 10000, pad_ms=250)[0]
+                frame = 1000 / fps
+                self.assertLessEqual(m["start_ms"], 3000)
+                self.assertGreaterEqual(m["start_ms"], 3000 - 250 - frame)
+                self.assertGreaterEqual(m["end_ms"], 5000)
+                self.assertLessEqual(m["end_ms"], 5000 + 250 + frame)
+
+    def test_with_shot_cuts_the_overshoot_stays_within_the_snap_distance(self):
+        ev = run_tight(self.strobe(24, 5, 3, 5, 10), 24)
+        m = flashing.events_to_marks(ev, [3000, 5042], 10000)[0]
+        self.assertEqual((m["start_ms"], m["end_ms"]), (3000, 5042))
+        m = flashing.events_to_marks(ev, [2400, 5700], 10000)[0]
+        self.assertGreaterEqual(m["start_ms"], 3000 - 250 - 500)
+        self.assertLessEqual(m["end_ms"], 5042 + 250 + 500)
+
+    def test_a_smaller_flash_after_a_big_one_stays_covered(self):
+        frames = self.strobe(30, 5, 2, 4, 12)
+        small = helpers.alternate(4, 30, 5, BLACK, WHITE, region=(20, 10, 34, 24), base=GREY)
+        frames[120:240] = small                         # 4.0 .. 8.0 s, about 8 % of the picture
+        ev = run_tight(frames, 30)
+        self.assertLessEqual(ev[0].start_ms, 2100)
+        self.assertGreaterEqual(ev[-1].end_ms, 7850)
+        self.assertLessEqual(ev[-1].end_ms, 8100)
+
+    def test_same_levels_as_v1_and_never_wider(self):
+        for hz in (2, 3, 4, 10):
+            frames = self.strobe(30, hz, 3, 5, 10)
+            v1, v2 = run(frames), run_tight(frames, 30)
+            self.assertEqual([e.level for e in v1], [e.level for e in v2])
+            for a, b in zip(v1, v2):
+                self.assertGreaterEqual(b.start_ms, a.start_ms)
+                self.assertLessEqual(b.end_ms, a.end_ms)
+
+
 class MarksTest(unittest.TestCase):
     def test_padding_and_snapping(self):
         ev = [flashing.FlashEvent(10000, 12000, 3, True, False, 4.0, 10.0)]
