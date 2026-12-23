@@ -1398,19 +1398,16 @@ fn allowed_host(host: &str, allowed: &[String]) -> bool {
         Some((h, port)) if !port.is_empty() && port.bytes().all(|b| b.is_ascii_digit()) => h,
         _ => lower.as_str(),
     };
-    // Only the characters a host can hold: "evil.test#.<allowed>" also ends
+    // Only the characters a name can hold: "evil.test#.<allowed>" also ends
     // with an allowed name, but a URL built from it points at evil.test.
-    if !hostname
+    let name = hostname
         .bytes()
-        .all(|b| b.is_ascii_alphanumeric() || b".-_[]:".contains(&b))
-    {
-        return false;
-    }
+        .all(|b| b.is_ascii_alphanumeric() || b".-_".contains(&b));
     allowed.iter().any(|origin| {
         reqwest::Url::parse(origin)
             .ok()
             .and_then(|u| u.host_str().map(str::to_ascii_lowercase))
-            .is_some_and(|o| hostname == o || hostname.ends_with(&format!(".{o}")))
+            .is_some_and(|o| hostname == o || (name && hostname.ends_with(&format!(".{o}"))))
     })
 }
 

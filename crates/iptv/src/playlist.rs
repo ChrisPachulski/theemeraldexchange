@@ -330,19 +330,16 @@ pub fn is_allowed_public_host(host: &str, allowed_origins: &[String]) -> bool {
         }
         _ => &lower,
     };
-    // Only the characters a host can hold: "evil.test#.<allowed>" also ends
+    // Only the characters a name can hold: "evil.test#.<allowed>" also ends
     // with an allowed name, but a URL built from it points at evil.test.
-    if !hostname
+    let name = hostname
         .bytes()
-        .all(|b| b.is_ascii_alphanumeric() || b".-_[]:".contains(&b))
-    {
-        return false;
-    }
+        .all(|b| b.is_ascii_alphanumeric() || b".-_".contains(&b));
     allowed_origins.iter().any(|origin| {
         Url::parse(origin)
             .ok()
             .and_then(|u| u.host_str().map(str::to_lowercase))
-            .is_some_and(|o| hostname == o || hostname.ends_with(&format!(".{o}")))
+            .is_some_and(|o| hostname == o || (name && hostname.ends_with(&format!(".{o}"))))
     })
 }
 
@@ -397,6 +394,7 @@ mod tests {
             "evil.test#.tv.example.test",
             "evil.test?.tv.example.test",
             "a@tv.example.test",
+            "evil.test:8.tv.example.test",
             "é.tv.example.test",
         ] {
             assert!(!is_allowed_public_host(host, &allowed), "{host}");
