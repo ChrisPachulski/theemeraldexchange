@@ -9,8 +9,7 @@
 use api_contract::part::auth::{INTERNAL, INTERNAL_OPEN};
 use api_contract::schema::source::DECLARED;
 use api_contract::{
-    Op, Part, Reg, RouteEntry, any, arr, boolean, constant, int, nullable, obj, ok_true, op,
-    string,
+    Op, Part, Reg, RouteEntry, any, arr, boolean, constant, int, nullable, obj, ok_true, op, string,
 };
 use serde_json::{Value, json};
 
@@ -101,7 +100,6 @@ fn operations(reg: &mut Reg) -> Vec<Op> {
             .sum("Pre-compute a file's keyframe index (media-core only; the gateway refuses this path)")
             .body(obj(&[("path", string())]), DECLARED)
             .empty(202, "Warm started")
-            
             .json(403, err(), DECLARED)
             .json(422, err(), DECLARED),
         tc("POST", "/langid")
@@ -109,7 +107,6 @@ fn operations(reg: &mut Reg) -> Vec<Op> {
             .sum("Identify the spoken language of a file's audio (media-core's language gate)")
             .body(obj(&[("path", string())]), DECLARED)
             .unspecified(200, "the language-id result")
-            
             .json(403, err(), DECLARED)
             .json(422, err(), DECLARED)
             .json(503, err(), DECLARED),

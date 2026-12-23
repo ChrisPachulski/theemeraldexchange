@@ -52,7 +52,11 @@ fn mc(method: &str, path: &str) -> Op {
 fn with_id(o: Op, name: &str) -> Op {
     o.path_param(name, int())
         .json(404, api_contract::part::generic_error(), DECLARED)
-        .binary(400, "text/plain", "axum path rejection: the id is not an integer")
+        .binary(
+            400,
+            "text/plain",
+            "axum path rejection: the id is not an integer",
+        )
 }
 
 fn list_query(o: Op) -> Op {
@@ -65,8 +69,16 @@ fn page(rows: Value) -> Value {
 
 fn json_body(o: Op, schema: Value) -> Op {
     o.body(schema, DERIVED)
-        .binary(415, "text/plain", "axum Json rejection: missing application/json")
-        .binary(422, "text/plain", "axum Json rejection: the body does not deserialize")
+        .binary(
+            415,
+            "text/plain",
+            "axum Json rejection: missing application/json",
+        )
+        .binary(
+            422,
+            "text/plain",
+            "axum Json rejection: the body does not deserialize",
+        )
         .json(400, api_contract::part::generic_error(), DECLARED)
 }
 
@@ -138,7 +150,11 @@ fn operations(reg: &mut Reg) -> Vec<Op> {
     );
     let subtitle_entry = reg.def(
         "SubtitleSidecar",
-        obj(&[("language", string()), ("source", string()), ("url", string())]),
+        obj(&[
+            ("language", string()),
+            ("source", string()),
+            ("url", string()),
+        ]),
     );
     let play_decision = reg.def(
         "PlayDecision",
@@ -381,40 +397,150 @@ fn operations(reg: &mut Reg) -> Vec<Op> {
     // --- the long tail: documented, bodies not typed yet -----------------------
     let tail: &[(&str, &str, &str, &str)] = &[
         ("GET", "/music/artists", "music", "Music artists"),
-        ("GET", "/music/albums", "music", "Albums (optionally one artist's)"),
-        ("GET", "/music/tracks", "music", "Tracks (optionally one album's)"),
+        (
+            "GET",
+            "/music/albums",
+            "music",
+            "Albums (optionally one artist's)",
+        ),
+        (
+            "GET",
+            "/music/tracks",
+            "music",
+            "Tracks (optionally one album's)",
+        ),
         ("GET", "/playlists", "playlists", "The member's playlists"),
         ("POST", "/playlists", "playlists", "Create a playlist"),
-        ("GET", "/playlists/{id}", "playlists", "One playlist with its items"),
+        (
+            "GET",
+            "/playlists/{id}",
+            "playlists",
+            "One playlist with its items",
+        ),
         ("PUT", "/playlists/{id}", "playlists", "Rename a playlist"),
-        ("DELETE", "/playlists/{id}", "playlists", "Delete a playlist"),
-        ("POST", "/playlists/{id}/items", "playlists", "Append an item"),
-        ("PUT", "/playlists/{id}/items", "playlists", "Reorder the items"),
-        ("DELETE", "/playlists/{id}/items", "playlists", "Remove an item"),
-        ("GET", "/collections", "collections", "The household's collections"),
+        (
+            "DELETE",
+            "/playlists/{id}",
+            "playlists",
+            "Delete a playlist",
+        ),
+        (
+            "POST",
+            "/playlists/{id}/items",
+            "playlists",
+            "Append an item",
+        ),
+        (
+            "PUT",
+            "/playlists/{id}/items",
+            "playlists",
+            "Reorder the items",
+        ),
+        (
+            "DELETE",
+            "/playlists/{id}/items",
+            "playlists",
+            "Remove an item",
+        ),
+        (
+            "GET",
+            "/collections",
+            "collections",
+            "The household's collections",
+        ),
         ("POST", "/collections", "collections", "Create a collection"),
-        ("GET", "/collections/{id}", "collections", "One collection with its items"),
-        ("PUT", "/collections/{id}", "collections", "Rename a collection (maker or admin)"),
-        ("DELETE", "/collections/{id}", "collections", "Delete a collection (maker or admin)"),
-        ("POST", "/collections/{id}/items", "collections", "Add a title"),
-        ("DELETE", "/collections/{id}/items", "collections", "Remove a title"),
+        (
+            "GET",
+            "/collections/{id}",
+            "collections",
+            "One collection with its items",
+        ),
+        (
+            "PUT",
+            "/collections/{id}",
+            "collections",
+            "Rename a collection (maker or admin)",
+        ),
+        (
+            "DELETE",
+            "/collections/{id}",
+            "collections",
+            "Delete a collection (maker or admin)",
+        ),
+        (
+            "POST",
+            "/collections/{id}/items",
+            "collections",
+            "Add a title",
+        ),
+        (
+            "DELETE",
+            "/collections/{id}/items",
+            "collections",
+            "Remove a title",
+        ),
         ("GET", "/photos", "photos", "Photos, paged"),
         ("GET", "/audiobooks", "audiobooks", "Audiobooks, paged"),
-        ("GET", "/audiobooks/{id}", "audiobooks", "One audiobook with its chapters"),
-        ("GET", "/youtube/channels", "youtube", "YouTube channel names, most recent upload first"),
-        ("GET", "/youtube/videos", "youtube", "YouTube videos, newest first"),
+        (
+            "GET",
+            "/audiobooks/{id}",
+            "audiobooks",
+            "One audiobook with its chapters",
+        ),
+        (
+            "GET",
+            "/youtube/channels",
+            "youtube",
+            "YouTube channel names, most recent upload first",
+        ),
+        (
+            "GET",
+            "/youtube/videos",
+            "youtube",
+            "YouTube videos, newest first",
+        ),
         ("GET", "/podcasts", "podcasts", "Subscribed podcasts"),
         ("POST", "/podcasts", "podcasts", "Subscribe to a feed"),
         ("DELETE", "/podcasts/{id}", "podcasts", "Unsubscribe"),
-        ("POST", "/podcasts/{id}/refresh", "podcasts", "Refetch a feed"),
-        ("GET", "/podcasts/{id}/episodes", "podcasts", "A podcast's episodes"),
+        (
+            "POST",
+            "/podcasts/{id}/refresh",
+            "podcasts",
+            "Refetch a feed",
+        ),
+        (
+            "GET",
+            "/podcasts/{id}/episodes",
+            "podcasts",
+            "A podcast's episodes",
+        ),
         ("POST", "/scan", "admin", "Start a library scan (admin)"),
         ("GET", "/scan/status", "admin", "Whether a scan is running"),
-        ("POST", "/refresh/{kind}/{id}", "admin", "Refetch one title's metadata (admin)"),
-        ("GET", "/match/{kind}/{id}/candidates", "admin", "TMDB match candidates for a title (admin)"),
-        ("POST", "/match/{kind}/{id}", "admin", "Fix a title's TMDB match (admin)"),
+        (
+            "POST",
+            "/refresh/{kind}/{id}",
+            "admin",
+            "Refetch one title's metadata (admin)",
+        ),
+        (
+            "GET",
+            "/match/{kind}/{id}/candidates",
+            "admin",
+            "TMDB match candidates for a title (admin)",
+        ),
+        (
+            "POST",
+            "/match/{kind}/{id}",
+            "admin",
+            "Fix a title's TMDB match (admin)",
+        ),
         ("GET", "/duplicates", "admin", "Duplicate files (admin)"),
-        ("GET", "/language-checks", "admin", "Audio-language gate results (admin)"),
+        (
+            "GET",
+            "/language-checks",
+            "admin",
+            "Audio-language gate results (admin)",
+        ),
     ];
     ops.extend(
         tail.iter()
@@ -485,7 +611,8 @@ async fn real_responses_conform_to_the_contract() {
     .unwrap()
     .last_insert_rowid();
     for n in 1..=2_i64 {
-        let file = seed_media_file(&state, &format!("/library/tv/Contract Show/S01E0{n}.mkv")).await;
+        let file =
+            seed_media_file(&state, &format!("/library/tv/Contract Show/S01E0{n}.mkv")).await;
         sqlx::query(
             "UPDATE media_files SET audio_tracks_json = ?, subtitle_tracks_json = ? WHERE id = ?",
         )

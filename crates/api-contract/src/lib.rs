@@ -6,6 +6,7 @@
 //!    from the handlers' serde types (or declared next to a `json!` body),
 //! 3. drives the router in-process and checks real responses against those
 //!    schemas ([`part::Part::check_exchange`]),
+//!
 //! and writes the result as contract/parts/<service>.json. The `eex-contract`
 //! binary ([`assemble`]) joins the parts into the OpenAPI 3.1 document.
 //!

@@ -426,11 +426,19 @@ impl Part {
             }
             for (status, body) in &o.responses {
                 if let Some(s) = &body.schema {
-                    self.check_refs(s, &format!("{} {} {status}", o.method, o.path), &mut problems);
+                    self.check_refs(
+                        s,
+                        &format!("{} {} {status}", o.method, o.path),
+                        &mut problems,
+                    );
                 }
             }
             if let Some(s) = o.request.as_ref().and_then(|b| b.schema.as_ref()) {
-                self.check_refs(s, &format!("{} {} request", o.method, o.path), &mut problems);
+                self.check_refs(
+                    s,
+                    &format!("{} {} request", o.method, o.path),
+                    &mut problems,
+                );
             }
         }
         for key in served.difference(&documented) {

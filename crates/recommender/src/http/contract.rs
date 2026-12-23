@@ -14,10 +14,9 @@ pub(crate) async fn routes() -> Vec<RouteEntry> {
     let dir = tempfile::tempdir().unwrap();
     let db = dir.path().join("exchange.db").display().to_string();
     let pairs = [("RECOMMENDER_DB_PATH".to_string(), db)];
-    let config = Config::from_lookup(move |k| {
-        pairs.iter().find(|(n, _)| n == k).map(|(_, v)| v.clone())
-    })
-    .unwrap();
+    let config =
+        Config::from_lookup(move |k| pairs.iter().find(|(n, _)| n == k).map(|(_, v)| v.clone()))
+            .unwrap();
     let pool = crate::db::open(&config.db_path).await.unwrap();
     api_contract::walk(&router(AppState {
         pool,
@@ -37,7 +36,10 @@ fn event(path: &str, summary: &str, ok: Value) -> Op {
         .sum(summary)
         .auth(SHARED_SECRET)
         .gate("internal-principal")
-        .body_untyped("application/json", "validated field by field (422 lists the violations)")
+        .body_untyped(
+            "application/json",
+            "validated field by field (422 lists the violations)",
+        )
         .json(200, ok, DECLARED)
         .json(401, detail(), DECLARED)
         .json(403, detail(), DECLARED)
@@ -66,10 +68,23 @@ fn operations(_reg: &mut Reg) -> Vec<Op> {
             .json(403, detail(), DECLARED)
             .json(422, detail(), DECLARED)
             .json(503, detail(), DECLARED),
-        event("/score", "Score candidates for a member", obj(&[])).unspecified(200, "ranked items with timings"),
-        event("/events/feedback", "Record a like/dislike/watched/clicked signal", ok.clone()),
-        event("/events/feedback/clear", "Clear a member's signal on a title", ok.clone()),
-        event("/events/shown", "Record titles shown to a member", count.clone()),
+        event("/score", "Score candidates for a member", obj(&[]))
+            .unspecified(200, "ranked items with timings"),
+        event(
+            "/events/feedback",
+            "Record a like/dislike/watched/clicked signal",
+            ok.clone(),
+        ),
+        event(
+            "/events/feedback/clear",
+            "Clear a member's signal on a title",
+            ok.clone(),
+        ),
+        event(
+            "/events/shown",
+            "Record titles shown to a member",
+            count.clone(),
+        ),
         event("/events/impressions", "Record ranked impressions", count),
         event("/events/rejection", "Record a household veto", ok.clone()),
         event("/events/rejection/clear", "Clear a household veto", ok),

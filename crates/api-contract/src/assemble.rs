@@ -103,7 +103,8 @@ pub fn assemble() -> Result<Assembled, String> {
 
     // Every route the gateway registers resolves to an operation.
     let own: BTreeSet<(String, String)> = gateway.operations.iter().map(Op::key).collect();
-    let auth_ops: BTreeSet<(String, String)> = parts["auth"].operations.iter().map(Op::key).collect();
+    let auth_ops: BTreeSet<(String, String)> =
+        parts["auth"].operations.iter().map(Op::key).collect();
     for key in pairs(&gateway.routes) {
         if !own.contains(&key) && !auth_ops.contains(&key) {
             problems.push(format!(
@@ -125,7 +126,12 @@ pub fn assemble() -> Result<Assembled, String> {
     let mut public = Vec::new();
     for o in &gateway.operations {
         if o.forward.is_none() {
-            public.push(("gateway".to_string(), "gateway".to_string(), o.clone(), None));
+            public.push((
+                "gateway".to_string(),
+                "gateway".to_string(),
+                o.clone(),
+                None,
+            ));
         }
     }
     for o in &parts["auth"].operations {
@@ -202,7 +208,9 @@ pub fn assemble() -> Result<Assembled, String> {
         let token_ok = match &gate {
             Some(g) => {
                 let f = g.forward.as_ref().expect("forward");
-                f.token_prefixes.iter().any(|p| o.path.starts_with(p.as_str()))
+                f.token_prefixes
+                    .iter()
+                    .any(|p| o.path.starts_with(p.as_str()))
                     && (g.auth == auth::STREAM_TOKEN_OR_SESSION || !f.token_prefixes.is_empty())
                     && (o.auth == auth::STREAM_TOKEN_OR_SESSION
                         || g.path.contains("{*")
@@ -212,7 +220,9 @@ pub fn assemble() -> Result<Assembled, String> {
         };
         if class == auth::SESSION && token_ok {
             let dvr_or_wild = gate.as_ref().is_none_or(|g| {
-                g.auth == auth::STREAM_TOKEN_OR_SESSION || o.path.contains("/stream/") || o.path.contains("/session/")
+                g.auth == auth::STREAM_TOKEN_OR_SESSION
+                    || o.path.contains("/stream/")
+                    || o.path.contains("/session/")
             });
             if dvr_or_wild {
                 class = auth::STREAM_TOKEN_OR_SESSION.to_string();
@@ -374,7 +384,10 @@ fn body_content(b: &Body) -> Option<Value> {
             media.insert("schema".into(), s.clone());
         }
         (None, source::BINARY) => {
-            media.insert("schema".into(), json!({ "type": "string", "format": "binary" }));
+            media.insert(
+                "schema".into(),
+                json!({ "type": "string", "format": "binary" }),
+            );
         }
         (None, _) => {
             media.insert("schema".into(), json!({}));
@@ -399,7 +412,10 @@ fn security(class: &str) -> Value {
 
 fn operation(o: &Op, class: &str, gates: &[String], service: &str, via: &str) -> Value {
     let mut out = Map::new();
-    out.insert("operationId".into(), json!(operation_id(&o.method, &o.path)));
+    out.insert(
+        "operationId".into(),
+        json!(operation_id(&o.method, &o.path)),
+    );
     out.insert("tags".into(), json!([o.tag]));
     out.insert("summary".into(), json!(o.summary));
     if !o.params.is_empty() {
@@ -418,7 +434,10 @@ fn operation(o: &Op, class: &str, gates: &[String], service: &str, via: &str) ->
         if !b.description.is_empty() {
             rb.insert("description".into(), json!(b.description));
         }
-        rb.insert("content".into(), body_content(b).unwrap_or_else(|| json!({})));
+        rb.insert(
+            "content".into(),
+            body_content(b).unwrap_or_else(|| json!({})),
+        );
         out.insert("requestBody".into(), Value::Object(rb));
     }
     let mut responses = Map::new();
@@ -540,7 +559,11 @@ pub fn openapi(a: &Assembled) -> Value {
         let entry = internal
             .entry(service.clone())
             .or_insert_with(|| Value::Object(Map::new()));
-        let method = if o.method == "ANY" { "x-any" } else { &o.method };
+        let method = if o.method == "ANY" {
+            "x-any"
+        } else {
+            &o.method
+        };
         insert_op(
             entry.as_object_mut().expect("service paths"),
             &o.path,
@@ -647,14 +670,26 @@ fn collect_refs(v: &Value, out: &mut BTreeSet<String>) {
 pub fn tv_subset(a: &Assembled) -> Value {
     const GROUPS: [(&str, &str); 12] = [
         ("bootstrap", "Server discovery and feature flags"),
-        ("auth", "Sign-in, device link/pair, the session, own devices"),
-        ("home", "Home shelves: continue watching, next up, watchlist, suggestions"),
+        (
+            "auth",
+            "Sign-in, device link/pair, the session, own devices",
+        ),
+        (
+            "home",
+            "Home shelves: continue watching, next up, watchlist, suggestions",
+        ),
         ("library", "Browse movies, shows and episodes; artwork"),
         ("search", "Search the library and the guide"),
-        ("playback", "Start playback, stream, transcode session control, markers, chapters"),
+        (
+            "playback",
+            "Start playback, stream, transcode session control, markers, chapters",
+        ),
         ("progress", "Report and read playback progress (resume)"),
         ("tracks", "Subtitle and audio tracks"),
-        ("live", "Live TV channels, favorites, tune (grant + stream), sessions"),
+        (
+            "live",
+            "Live TV channels, favorites, tune (grant + stream), sessions",
+        ),
         ("epg", "Programme guide"),
         ("dvr", "Recordings"),
         ("requests", "Add titles through Radarr/Sonarr"),
@@ -663,7 +698,11 @@ pub fn tv_subset(a: &Assembled) -> Value {
     let mut refs = BTreeSet::new();
     for (group, description) in GROUPS {
         let mut ops = Vec::new();
-        for p in a.public.iter().filter(|p| p.op.client.iter().any(|g| g == group)) {
+        for p in a
+            .public
+            .iter()
+            .filter(|p| p.op.client.iter().any(|g| g == group))
+        {
             let o = &p.op;
             let mut responses = Map::new();
             let mut errors = Map::new();
@@ -673,7 +712,10 @@ pub fn tv_subset(a: &Assembled) -> Value {
                     let codes = b
                         .schema
                         .as_ref()
-                        .and_then(|s| s.pointer("/properties/error/enum").or(s.pointer("/properties/error/const")))
+                        .and_then(|s| {
+                            s.pointer("/properties/error/enum")
+                                .or(s.pointer("/properties/error/const"))
+                        })
                         .cloned()
                         .unwrap_or_else(|| json!(status_text(status)));
                     errors.insert(status.clone(), codes);
@@ -790,16 +832,24 @@ mod tests {
         let a = assemble().unwrap_or_else(|e| panic!("{e}"));
         for (rel, content) in [
             ("contract/openapi.json", crate::pretty(&openapi(&a))),
-            ("contract/tv-client-subset.json", crate::pretty(&tv_subset(&a))),
+            (
+                "contract/tv-client-subset.json",
+                crate::pretty(&tv_subset(&a)),
+            ),
             ("contract/summary.json", crate::pretty(&summary(&a))),
         ] {
-            let committed = std::fs::read_to_string(crate::repo_root().join(rel)).unwrap_or_default();
+            let committed =
+                std::fs::read_to_string(crate::repo_root().join(rel)).unwrap_or_default();
             assert!(
                 committed == content,
                 "{rel} is stale. Regenerate with scripts/contract.sh update"
             );
         }
-        assert!(a.public.iter().all(|p| p.probe.is_some() || !p.op.condition.is_empty()));
+        assert!(
+            a.public
+                .iter()
+                .all(|p| p.probe.is_some() || !p.op.condition.is_empty())
+        );
     }
 
     #[test]
@@ -807,13 +857,22 @@ mod tests {
         let mut part = Part::load("transcoder").unwrap();
         part.operations.pop();
         let err = part.check_coverage(&Default::default()).unwrap_err();
-        assert!(err.contains("route registered without a contract entry"), "{err}");
+        assert!(
+            err.contains("route registered without a contract entry"),
+            "{err}"
+        );
     }
 
     #[test]
     fn template_matching_prefers_the_specific_route() {
-        assert!(matches("/api/iptv/{*rest}", "/api/iptv/stream/live/{id}/grant"));
-        assert!(matches("/api/iptv/stream/{*rest}", "/api/iptv/stream/live/{id}/grant"));
+        assert!(matches(
+            "/api/iptv/{*rest}",
+            "/api/iptv/stream/live/{id}/grant"
+        ));
+        assert!(matches(
+            "/api/iptv/stream/{*rest}",
+            "/api/iptv/stream/live/{id}/grant"
+        ));
         assert!(!matches("/api/dvr/recordings", "/api/dvr/recordings/{id}"));
         assert!(specificity("/api/iptv/stream/{*rest}") < specificity("/api/iptv/{*rest}"));
         assert!(specificity("/api/iptv/playlist.m3u") < specificity("/api/iptv/{*rest}"));

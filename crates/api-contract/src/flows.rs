@@ -152,7 +152,11 @@ impl<'a> FlowRun<'a> {
             "{} / {} {}",
             self.flow.name,
             step.method,
-            if step.name.is_empty() { &step.path } else { &step.name }
+            if step.name.is_empty() {
+                &step.path
+            } else {
+                &step.name
+            }
         );
         let body = json_body(&reply.content_type, &reply.bytes);
         let mut failures = Vec::new();
@@ -198,11 +202,7 @@ impl<'a> FlowRun<'a> {
 }
 
 /// Send `out` through an axum router with the given extra headers.
-pub async fn send(
-    app: &axum::Router,
-    out: &Outgoing,
-    headers: &[(String, String)],
-) -> Reply {
+pub async fn send(app: &axum::Router, out: &Outgoing, headers: &[(String, String)]) -> Reply {
     use tower::ServiceExt;
     let mut req = axum::http::Request::builder()
         .method(out.method.as_str())

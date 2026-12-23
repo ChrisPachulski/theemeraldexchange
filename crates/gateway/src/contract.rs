@@ -10,13 +10,11 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use api_contract::part::auth::{
-    ADMIN, PUBLIC, SESSION, STREAM_TOKEN, STREAM_TOKEN_OR_SESSION,
-};
+use api_contract::part::auth::{ADMIN, PUBLIC, SESSION, STREAM_TOKEN, STREAM_TOKEN_OR_SESSION};
 use api_contract::schema::source::{DECLARED, DERIVED};
 use api_contract::{
-    Op, Part, Reg, RouteEntry, any, boolean, constant, enum_str, int, map_of, nullable, num,
-    obj, ok_true, op, string,
+    Op, Part, Reg, RouteEntry, any, boolean, constant, enum_str, int, map_of, nullable, num, obj,
+    ok_true, op, string,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -58,7 +56,10 @@ fn err() -> Value {
 }
 
 fn unauthenticated() -> Value {
-    obj(&[("error", constant(json!("unauthenticated"))), ("reason?", string())])
+    obj(&[
+        ("error", constant(json!("unauthenticated"))),
+        ("reason?", string()),
+    ])
 }
 
 fn session(method: &str, path: &str) -> Op {
@@ -82,7 +83,11 @@ fn relay(o: Op, upstream: &str) -> Op {
     o.untyped(200, &format!("{upstream}'s JSON, relayed as-is"))
         .untyped(400, &format!("{upstream}'s own refusal, relayed"))
         .untyped(404, &format!("{upstream}'s own not-found, relayed"))
-        .json(403, obj(&[("error", string()), ("reason?", string())]), DECLARED)
+        .json(
+            403,
+            obj(&[("error", string()), ("reason?", string())]),
+            DECLARED,
+        )
         .unspecified(502, "upstream failure envelope")
         .json(503, err(), DECLARED)
 }
@@ -91,7 +96,11 @@ fn relay(o: Op, upstream: &str) -> Op {
 fn built(o: Op, what: &str) -> Op {
     o.unspecified(200, what)
         .unspecified(400, "{error, ...}")
-        .json(403, obj(&[("error", string()), ("reason?", string())]), DECLARED)
+        .json(
+            403,
+            obj(&[("error", string()), ("reason?", string())]),
+            DECLARED,
+        )
         .json(404, err(), DECLARED)
         .unspecified(409, "{error, ...}")
         .json(429, err(), DECLARED)
@@ -129,15 +138,24 @@ fn arr_ops(app: &str, reg_ops: &mut Vec<Op>) {
     reg_ops.push(
         built(session("POST", &p(&format!("/{item}"))), "the added title")
             .tag(tag)
-            .sum(&format!("Add a title to {name} and run the size-capped grab"))
+            .sum(&format!(
+                "Add a title to {name} and run the size-capped grab"
+            ))
             .gate("section:arr")
             .gate("rate-limited")
             .client("requests")
-            .body_untyped("application/json", &format!("{name}'s add body; non-admin bodies are rebuilt server-side"))
+            .body_untyped(
+                "application/json",
+                &format!("{name}'s add body; non-admin bodies are rebuilt server-side"),
+            )
             .unspecified(201, "the added title"),
     );
     for (method, tail, sum) in [
-        ("POST", "/queue/clear-stuck".to_string(), "Remove queue entries stuck on import"),
+        (
+            "POST",
+            "/queue/clear-stuck".to_string(),
+            "Remove queue entries stuck on import",
+        ),
         ("POST", "/command".to_string(), "Run an allowlisted command"),
         ("GET", "/release".to_string(), "Interactive release search"),
         ("POST", "/release".to_string(), "Grab a hand-picked release"),
@@ -152,9 +170,12 @@ fn arr_ops(app: &str, reg_ops: &mut Vec<Op>) {
         );
     }
     reg_ops.push(
-        built(admin("GET", &p(&format!("/history/{item}"))), "grab history rows")
-            .tag(tag)
-            .sum(&format!("{name}: newest-first grab history (admin)")),
+        built(
+            admin("GET", &p(&format!("/history/{item}"))),
+            "grab history rows",
+        )
+        .tag(tag)
+        .sum(&format!("{name}: newest-first grab history (admin)")),
     );
 }
 
@@ -374,9 +395,24 @@ fn operations(reg: &mut Reg) -> Vec<Op> {
         ("GET", "/api/dvr/recordings", SESSION, "List recordings"),
         ("POST", "/api/dvr/recordings", ADMIN, "Schedule a recording"),
         ("GET", "/api/dvr/recordings/{id}", SESSION, "One recording"),
-        ("DELETE", "/api/dvr/recordings/{id}", ADMIN, "Cancel or delete a recording"),
-        ("POST", "/api/dvr/recordings/{id}/grant", SESSION, "Playback URL for a completed recording"),
-        ("GET", "/api/dvr/recordings/{id}/play", STREAM_TOKEN_OR_SESSION, "Recording bytes"),
+        (
+            "DELETE",
+            "/api/dvr/recordings/{id}",
+            ADMIN,
+            "Cancel or delete a recording",
+        ),
+        (
+            "POST",
+            "/api/dvr/recordings/{id}/grant",
+            SESSION,
+            "Playback URL for a completed recording",
+        ),
+        (
+            "GET",
+            "/api/dvr/recordings/{id}/play",
+            STREAM_TOKEN_OR_SESSION,
+            "Recording bytes",
+        ),
     ] {
         ops.push(
             op(method, path)
@@ -606,26 +642,35 @@ fn operations(reg: &mut Reg) -> Vec<Op> {
         ("DELETE", "/{nzo}", "Delete a queue item"),
     ] {
         ops.push(
-            built(admin(method, &format!("/api/sab/api/queue{tail}")), "SABnzbd's answer")
-                .tag("downloads")
-                .sum(&format!("{sum} (admin)"))
-                .gate("section:downloads")
-                .gate("rate-limited"),
+            built(
+                admin(method, &format!("/api/sab/api/queue{tail}")),
+                "SABnzbd's answer",
+            )
+            .tag("downloads")
+            .sum(&format!("{sum} (admin)"))
+            .gate("section:downloads")
+            .gate("rate-limited"),
         );
     }
     arr_ops("radarr", &mut ops);
     arr_ops("sonarr", &mut ops);
     ops.extend([
-        built(admin("POST", "/api/radarr/api/v3/movie/{id}/upgrade"), "upgrade outcome")
-            .tag("radarr")
-            .sum("Radarr: run a capped upgrade search (admin)"),
+        built(
+            admin("POST", "/api/radarr/api/v3/movie/{id}/upgrade"),
+            "upgrade outcome",
+        )
+        .tag("radarr")
+        .sum("Radarr: run a capped upgrade search (admin)"),
         relay(session("GET", "/api/sonarr/api/v3/episode"), "Sonarr")
             .tag("sonarr")
             .sum("A series' episodes, forwarded")
             .q("seriesId", int()),
-        built(admin("PUT", "/api/sonarr/api/v3/episode/monitor"), "monitor outcome")
-            .tag("sonarr")
-            .sum("Sonarr: toggle monitoring on episodes (admin)"),
+        built(
+            admin("PUT", "/api/sonarr/api/v3/episode/monitor"),
+            "monitor outcome",
+        )
+        .tag("sonarr")
+        .sum("Sonarr: toggle monitoring on episodes (admin)"),
         built(
             admin("POST", "/api/sonarr/api/v3/series/{id}/seasons/{n}/monitor"),
             "monitor outcome",
@@ -635,16 +680,28 @@ fn operations(reg: &mut Reg) -> Vec<Op> {
     ]);
     // --- TMDB-backed metadata ------------------------------------------------
     for (path, sum) in [
-        ("/api/tmdb/stills", "Episode stills, ratings and directors for a season"),
+        (
+            "/api/tmdb/stills",
+            "Episode stills, ratings and directors for a season",
+        ),
         ("/api/tmdb/credits", "Cast and crew of a title"),
-        ("/api/tmdb/person/{person_id}", "A person's bio and filmography"),
-        ("/api/tmdb/person/{person_id}/credits", "A person's filmography"),
+        (
+            "/api/tmdb/person/{person_id}",
+            "A person's bio and filmography",
+        ),
+        (
+            "/api/tmdb/person/{person_id}/credits",
+            "A person's filmography",
+        ),
         ("/api/tmdb/trending/{kind}", "This week's trending titles"),
         ("/api/tmdb/videos", "Trailers and extras of a title"),
         ("/api/tmdb/related", "Titles like this one"),
         ("/api/tmdb/reviews", "Reviews of a title"),
         ("/api/tmdb/art", "Backdrop and logo artwork of a title"),
-        ("/api/tmdb/trailer", "Resolve a YouTube trailer to a playable URL"),
+        (
+            "/api/tmdb/trailer",
+            "Resolve a YouTube trailer to a playable URL",
+        ),
     ] {
         ops.push(
             built(session("GET", path), "a gateway projection of TMDB data")
@@ -667,12 +724,28 @@ fn operations(reg: &mut Reg) -> Vec<Op> {
     );
     // --- watch together --------------------------------------------------------
     for (method, path, sum) in [
-        ("GET", "/api/syncplay/groups", "Active watch-together groups"),
-        ("POST", "/api/syncplay/groups", "Create a group pinned to one title"),
-        ("GET", "/api/syncplay/groups/{id}", "Poll a group's shared transport state (members only)"),
+        (
+            "GET",
+            "/api/syncplay/groups",
+            "Active watch-together groups",
+        ),
+        (
+            "POST",
+            "/api/syncplay/groups",
+            "Create a group pinned to one title",
+        ),
+        (
+            "GET",
+            "/api/syncplay/groups/{id}",
+            "Poll a group's shared transport state (members only)",
+        ),
         ("POST", "/api/syncplay/groups/{id}/join", "Join a group"),
         ("POST", "/api/syncplay/groups/{id}/leave", "Leave a group"),
-        ("POST", "/api/syncplay/groups/{id}/command", "Play, pause or seek the group (members only)"),
+        (
+            "POST",
+            "/api/syncplay/groups/{id}/command",
+            "Play, pause or seek the group (members only)",
+        ),
     ] {
         ops.push(
             built(session(method, path), "group snapshot(s)")
@@ -745,7 +818,11 @@ fn derive(p: &Probe) -> (String, Vec<String>) {
     let token = p.anonymous.status == 401
         && matches!(
             p.anonymous.error.as_str(),
-            "invalid_token" | "missing_token" | "invalid_signature" | "malformed_token" | "bad_token"
+            "invalid_token"
+                | "missing_token"
+                | "invalid_signature"
+                | "malformed_token"
+                | "bad_token"
         );
     let auth = if !denied(&p.anonymous) {
         PUBLIC
@@ -788,7 +865,10 @@ async fn auth_classes_are_what_the_gates_enforce() {
         ("SONARR_API_KEY", "k".to_string()),
         ("SAB_URL", format!("{}/sab", fake.url)),
         ("SAB_API_KEY", "k".to_string()),
-        ("MEDIA_DB_PATH", dir.path().join("media.db").to_str().unwrap().to_string()),
+        (
+            "MEDIA_DB_PATH",
+            dir.path().join("media.db").to_str().unwrap().to_string(),
+        ),
     ];
     let mut env: Vec<(&str, &str)> = urls.iter().map(|(k, v)| (*k, v.as_str())).collect();
     env.extend_from_slice(FULL);
@@ -799,14 +879,20 @@ async fn auth_classes_are_what_the_gates_enforce() {
     let capped = testutil::member(&st, CAROL, "carol", "user").await;
     let app = crate::app::api_routes(&st);
     for (sub, policy) in [
-        (BOB, json!({ "allowedSections": { "live": false, "downloads": false, "arr": false } })),
+        (
+            BOB,
+            json!({ "allowedSections": { "live": false, "downloads": false, "arr": false } }),
+        ),
         (CAROL, json!({ "maxContentRating": "G" })),
     ] {
         let res = testutil::send(
             &app,
             testutil::json_req(
                 "PUT",
-                &format!("/api/users/{}/policy", crate::proxy::encode_uri_component(sub)),
+                &format!(
+                    "/api/users/{}/policy",
+                    crate::proxy::encode_uri_component(sub)
+                ),
                 Some(&admin),
                 Some(&policy),
             ),
@@ -841,17 +927,23 @@ async fn auth_classes_are_what_the_gates_enforce() {
             if reachable && o.method != "ANY" {
                 targets
                     .entry((o.path.clone(), o.method.clone()))
-                    .or_insert_with(String::new);
+                    .or_default();
             }
         }
     }
 
     let mut probes = Vec::new();
-    for ((path, method), _) in &targets {
+    for (path, method) in targets.keys() {
         // Logging out or deleting the account would end the probe actors.
         let concrete = sample(path);
         let mut seen = Vec::new();
-        for cookie in [None, Some(&member), Some(&admin), Some(&restricted), Some(&capped)] {
+        for cookie in [
+            None,
+            Some(&member),
+            Some(&admin),
+            Some(&restricted),
+            Some(&capped),
+        ] {
             let destructive = matches!(
                 (method.as_str(), path.as_str()),
                 ("DELETE", "/api/account/self")
@@ -862,7 +954,10 @@ async fn auth_classes_are_what_the_gates_enforce() {
             // Destructive routes are probed with an empty body on an id that
             // names nobody, and the account erase only anonymously.
             if destructive && path == "/api/account/self" && cookie.is_some() {
-                seen.push(Seen { status: 0, error: "not_probed".into() });
+                seen.push(Seen {
+                    status: 0,
+                    error: "not_probed".into(),
+                });
                 continue;
             }
             let body = (method != "GET" && method != "DELETE").then(|| json!({}));
@@ -875,7 +970,10 @@ async fn auth_classes_are_what_the_gates_enforce() {
                 .ok()
                 .and_then(|v| v.get("error").and_then(Value::as_str).map(str::to_string))
                 .unwrap_or_default();
-            seen.push(Seen { status: res.status.as_u16(), error });
+            seen.push(Seen {
+                status: res.status.as_u16(),
+                error,
+            });
         }
         let mut probe = Probe {
             method: method.clone(),
@@ -924,9 +1022,10 @@ async fn auth_classes_are_what_the_gates_enforce() {
         mismatches.len(),
         mismatches.join("\n  ")
     );
-    if let Err(e) =
-        api_contract::check_or_update("contract/parts/gateway-probes.json", &api_contract::pretty(&probes))
-    {
+    if let Err(e) = api_contract::check_or_update(
+        "contract/parts/gateway-probes.json",
+        &api_contract::pretty(&probes),
+    ) {
         panic!("{e}");
     }
 }
@@ -958,14 +1057,22 @@ async fn real_responses_conform_to_the_contract() {
                 "streamUrl": "/api/media/stream/movie/7",
             }),
         ),
-        Route::json("POST", "/mc/api/media/play/movie/404/grant", 404, json!({ "error": "not found" })),
+        Route::json(
+            "POST",
+            "/mc/api/media/play/movie/404/grant",
+            404,
+            json!({ "error": "not found" }),
+        ),
     ]);
     let dir = tempfile::tempdir().unwrap();
     let urls = [
         ("MEDIA_CORE_URL", format!("{}/mc", fake.url)),
         ("MEDIA_TRANSCODER_URL", format!("{}/tc", fake.url)),
         ("IPTV_SERVICE_URL", format!("{}/iptv", fake.url)),
-        ("MEDIA_DB_PATH", dir.path().join("media.db").to_str().unwrap().to_string()),
+        (
+            "MEDIA_DB_PATH",
+            dir.path().join("media.db").to_str().unwrap().to_string(),
+        ),
     ];
     let mut env: Vec<(&str, &str)> = urls.iter().map(|(k, v)| (*k, v.as_str())).collect();
     env.extend_from_slice(FULL);

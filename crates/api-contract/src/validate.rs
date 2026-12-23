@@ -78,7 +78,10 @@ fn check(
                 .filter_map(Value::as_str)
                 .any(|ty| type_matches(value, ty)) =>
         {
-            errors.push(format!("{at}: expected one of {types:?}, got {}", kind(value)));
+            errors.push(format!(
+                "{at}: expected one of {types:?}, got {}",
+                kind(value)
+            ));
             return;
         }
         _ => {}
@@ -201,7 +204,10 @@ mod tests {
         let has = |needle: &str| errs.iter().any(|e| e.contains(needle));
         assert!(has("$.items[0].id: -1 is below minimum 0"), "{errs:?}");
         assert!(has("$.items[0].kind"), "{errs:?}");
-        assert!(has("$.items[1]: missing required property `id`"), "{errs:?}");
+        assert!(
+            has("$.items[1]: missing required property `id`"),
+            "{errs:?}"
+        );
         assert!(has("$.items[1].title: expected one of"), "{errs:?}");
         assert!(has("$.next: matches 0 of 2 anyOf"), "{errs:?}");
         assert!(has("$.more: no value is allowed here"), "{errs:?}");

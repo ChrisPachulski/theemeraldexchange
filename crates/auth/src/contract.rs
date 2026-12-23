@@ -26,7 +26,10 @@ pub(crate) async fn routes() -> Vec<RouteEntry> {
 fn session(o: Op) -> Op {
     o.auth(SESSION).json(
         401,
-        obj(&[("error", constant(json!("unauthenticated"))), ("reason?", string())]),
+        obj(&[
+            ("error", constant(json!("unauthenticated"))),
+            ("reason?", string()),
+        ]),
         DECLARED,
     )
 }
@@ -76,7 +79,10 @@ fn operations(reg: &mut Reg) -> Vec<Op> {
             ),
         ]),
     );
-    let pending = reg.def("PairingPending", obj(&[("status", constant(json!("pending")))]));
+    let pending = reg.def(
+        "PairingPending",
+        obj(&[("status", constant(json!("pending")))]),
+    );
     let cookie_user = reg.def(
         "CookieSignInAuthorized",
         obj(&[
@@ -114,7 +120,10 @@ fn operations(reg: &mut Reg) -> Vec<Op> {
         obj(&fields)
     };
     let rename_body = obj(&[("device_name", string())]);
-    let invalid_body = obj(&[("error", constant(json!("invalid_body"))), ("message", string())]);
+    let invalid_body = obj(&[
+        ("error", constant(json!("invalid_body"))),
+        ("message", string()),
+    ]);
 
     let identity_signin = |path: &str, provider: &str| {
         signin(op("POST", path))
@@ -157,7 +166,10 @@ fn operations(reg: &mut Reg) -> Vec<Op> {
             .json(200, obj(&[("user", session_user)]), DERIVED)
             .json(
                 401,
-                obj(&[("error", constant(json!("unauthenticated"))), ("reason?", string())]),
+                obj(&[
+                    ("error", constant(json!("unauthenticated"))),
+                    ("reason?", string()),
+                ]),
                 DECLARED,
             ),
         op("POST", "/api/auth/logout")
@@ -195,7 +207,10 @@ fn operations(reg: &mut Reg) -> Vec<Op> {
             .tag("auth")
             .sum("Poll a Plex PIN; on success set the session cookie")
             .body(
-                obj(&[("pinId", api_contract::one_of(vec![int(), string()])), ("invite_code?", string())]),
+                obj(&[
+                    ("pinId", api_contract::one_of(vec![int(), string()])),
+                    ("invite_code?", string()),
+                ]),
                 DECLARED,
             )
             .json(
@@ -247,7 +262,11 @@ fn operations(reg: &mut Reg) -> Vec<Op> {
             .auth(PUBLIC)
             .q("code?", string())
             .q("state?", string())
-            .binary(302, "", "Redirect to the SPA (with ?auth_error= on refusal)")
+            .binary(
+                302,
+                "",
+                "Redirect to the SPA (with ?auth_error= on refusal)",
+            )
             .err(503, &["workos_not_configured"]),
         signin(op("POST", "/api/auth/workos/email/start"))
             .tag("auth")
@@ -260,7 +279,11 @@ fn operations(reg: &mut Reg) -> Vec<Op> {
             .tag("auth")
             .sum("Verify the email code and set the session cookie")
             .body(
-                obj(&[("email", string()), ("code", string()), ("invite_code?", string())]),
+                obj(&[
+                    ("email", string()),
+                    ("code", string()),
+                    ("invite_code?", string()),
+                ]),
                 DECLARED,
             )
             .ok(obj(&[(
@@ -285,8 +308,19 @@ fn operations(reg: &mut Reg) -> Vec<Op> {
                 obj(&[("code_challenge", string()), ("redirect_uri?", string())]),
                 DECLARED,
             )
-            .ok(obj(&[("url", string()), ("state", string()), ("redirect_uri", string())]))
-            .err(400, &["invalid_code_challenge", "invalid_body", "invalid_redirect_uri"])
+            .ok(obj(&[
+                ("url", string()),
+                ("state", string()),
+                ("redirect_uri", string()),
+            ]))
+            .err(
+                400,
+                &[
+                    "invalid_code_challenge",
+                    "invalid_body",
+                    "invalid_redirect_uri",
+                ],
+            )
             .err(503, &["workos_not_configured"]),
         signin(op("POST", "/api/auth/workos/native"))
             .tag("auth")
@@ -303,7 +337,10 @@ fn operations(reg: &mut Reg) -> Vec<Op> {
                 DECLARED,
             )
             .json(200, device_authorized.clone(), DECLARED)
-            .err(400, &["invalid_request", "missing_device_fields", "invalid_body"])
+            .err(
+                400,
+                &["invalid_request", "missing_device_fields", "invalid_body"],
+            )
             .json(401, api_contract::part::generic_error(), DECLARED)
             .json(403, denied.clone(), DECLARED)
             .err(503, &["workos_not_configured", "workos_unavailable"]),
@@ -329,7 +366,10 @@ fn operations(reg: &mut Reg) -> Vec<Op> {
             .tag("device-link")
             .sum("The device polls its code; once claimed, receives its device Bearer")
             .client("auth")
-            .body(obj(&[("code", string()), ("device_id", string())]), DECLARED)
+            .body(
+                obj(&[("code", string()), ("device_id", string())]),
+                DECLARED,
+            )
             .json(
                 200,
                 api_contract::one_of(vec![
@@ -348,7 +388,10 @@ fn operations(reg: &mut Reg) -> Vec<Op> {
         session(op("DELETE", "/api/devices/self"))
             .tag("devices")
             .sum("Revoke every device of the caller")
-            .ok(obj(&[("ok", constant(json!(true))), ("revoked_count", int())])),
+            .ok(obj(&[
+                ("ok", constant(json!(true))),
+                ("revoked_count", int()),
+            ])),
         session(op("DELETE", "/api/devices/self/{jti}"))
             .tag("devices")
             .sum("Revoke one of the caller's devices")
@@ -439,8 +482,22 @@ const ADMIN_SUB: &str = "local:01JE2E000000000000000ADMNN";
 async fn real_responses_conform_to_the_contract() {
     let part = part().await;
     let (_db, state) = testutil::state().await;
-    testutil::add_named_member(&state.pool, MEMBER, Some("Contract Member"), "user", "local").await;
-    testutil::add_named_member(&state.pool, ADMIN_SUB, Some("Contract Admin"), "admin", "local").await;
+    testutil::add_named_member(
+        &state.pool,
+        MEMBER,
+        Some("Contract Member"),
+        "user",
+        "local",
+    )
+    .await;
+    testutil::add_named_member(
+        &state.pool,
+        ADMIN_SUB,
+        Some("Contract Admin"),
+        "admin",
+        "local",
+    )
+    .await;
     let member = testutil::cookie(&state, MEMBER, "Contract Member", crate::Role::User);
     let admin = testutil::cookie(&state, ADMIN_SUB, "Contract Admin", crate::Role::Admin);
     let app = crate::router(state);

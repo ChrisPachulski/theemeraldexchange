@@ -13,8 +13,7 @@ use std::sync::Arc;
 use api_contract::part::auth::{INTERNAL, INTERNAL_OPEN, STREAM_TOKEN, STREAM_TOKEN_OR_SESSION};
 use api_contract::schema::source::{DECLARED, DERIVED};
 use api_contract::{
-    Op, Part, Reg, RouteEntry, any, arr, constant, enum_str, int, nullable, num, obj, op,
-    string,
+    Op, Part, Reg, RouteEntry, any, arr, constant, enum_str, int, nullable, num, obj, op, string,
 };
 use serde_json::{Value, json};
 
@@ -83,7 +82,10 @@ fn bytes(path: &str, summary: &str, content_type: &str) -> Op {
         .json(400, err(), DECLARED)
         .json(404, err(), DECLARED)
         .json(502, err(), DECLARED)
-        .unspecified(503, "source unavailable: {ok:false, reason, available_alternatives}")
+        .unspecified(
+            503,
+            "source unavailable: {ok:false, reason, available_alternatives}",
+        )
         .json(500, err(), DECLARED)
 }
 
@@ -513,11 +515,28 @@ async fn real_responses_conform_to_the_contract() {
         "INSERT INTO categories (kind, category_id, name, parent_id) VALUES ('live', 10, 'News', NULL)",
     )
     .await;
-    channel(&pool, 42, 1, "BBC One", Some("http://img/bbc.png"), Some("bbc1.uk"), 10).await;
+    channel(
+        &pool,
+        42,
+        1,
+        "BBC One",
+        Some("http://img/bbc.png"),
+        Some("bbc1.uk"),
+        10,
+    )
+    .await;
     channel(&pool, 43, 2, "BBC Two", None, Some("bbc2.uk"), 10).await;
     let now = Utc::now();
     let at = |mins: i64| iso(now + chrono::Duration::minutes(mins));
-    prog(&pool, "bbc1.uk", &at(-30), &at(30), "Contract News", Some("Headlines")).await;
+    prog(
+        &pool,
+        "bbc1.uk",
+        &at(-30),
+        &at(30),
+        "Contract News",
+        Some("Headlines"),
+    )
+    .await;
     prog(&pool, "bbc1.uk", &at(30), &at(90), "Contract Weather", None).await;
     prog(&pool, "bbc2.uk", &at(-10), &at(50), "Contract Quiz", None).await;
     let app = router(state);

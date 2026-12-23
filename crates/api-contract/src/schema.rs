@@ -52,7 +52,10 @@ impl Reg {
     /// Name a declared schema and return its `$ref`.
     pub fn def(&mut self, name: &str, schema: Value) -> Value {
         if let Some(prev) = self.declared.get(name) {
-            assert_eq!(prev, &schema, "schema {name} declared twice with different bodies");
+            assert_eq!(
+                prev, &schema,
+                "schema {name} declared twice with different bodies"
+            );
         }
         self.declared.insert(name.to_string(), schema);
         json!({ "$ref": format!("#/components/schemas/{name}") })

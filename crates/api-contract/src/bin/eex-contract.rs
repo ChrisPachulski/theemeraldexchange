@@ -18,9 +18,18 @@ fn main() {
         }
     };
     let files = [
-        ("contract/openapi.json", api_contract::pretty(&openapi(&assembled))),
-        ("contract/tv-client-subset.json", api_contract::pretty(&tv_subset(&assembled))),
-        ("contract/summary.json", api_contract::pretty(&summary(&assembled))),
+        (
+            "contract/openapi.json",
+            api_contract::pretty(&openapi(&assembled)),
+        ),
+        (
+            "contract/tv-client-subset.json",
+            api_contract::pretty(&tv_subset(&assembled)),
+        ),
+        (
+            "contract/summary.json",
+            api_contract::pretty(&summary(&assembled)),
+        ),
     ];
     let mut stale = Vec::new();
     for (rel, content) in &files {
