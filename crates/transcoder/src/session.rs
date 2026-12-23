@@ -214,9 +214,6 @@ struct Session {
     /// Highest main-pipeline segment a client has fetched. A damage repair
     /// never replaces a segment at or below it.
     max_served_segment: Option<u64>,
-    /// The current child printed a source-damage line on stderr (see
-    /// [`crate::args::is_damage_stderr_line`]).
-    damage_seen: bool,
     /// The source has been seen to be damaged and the session's plan was
     /// switched from a stream copy to a re-encode (see
     /// [`SessionManager::begin_damage_repair`]); set once.
@@ -721,6 +718,19 @@ fn crash_resume_secs(spawn_secs: u64, prev_number: u64, next_number: u64) -> u64
     spawn_secs + next_number.saturating_sub(prev_number) * u64::from(crate::args::HLS_SEGMENT_SECS)
 }
 
+/// One session's stderr state (see `SessionManager::stderr_watch`).
+#[derive(Default)]
+struct StderrWatch {
+    /// The reader of the current child's stderr; finishes at its EOF.
+    reader: Option<tokio::task::JoinHandle<()>>,
+    /// A damage line was printed (by this or an earlier child).
+    damage: bool,
+}
+
+/// How long the supervisor waits for a dead child's stderr to be read to the
+/// end before it decides whether the child died of the source.
+const STDERR_DRAIN_TIMEOUT: Duration = Duration::from_millis(500);
+
 /// What a damage repair does to the on-disk playlist (see
 /// [`SessionManager::begin_damage_repair`]).
 #[derive(Debug, PartialEq)]
@@ -877,6 +887,11 @@ pub struct SessionManager {
     /// trick-play thumbs, alt audio). stop() aborts them: dropping a task's
     /// future drops its Child, and kill_on_drop kills the ffmpeg.
     sidecar_tasks: Arc<std::sync::Mutex<HashMap<SessionId, Vec<tokio::task::AbortHandle>>>>,
+    /// What each session's CURRENT ffmpeg child said on stderr about the
+    /// source: the reader task, and whether it saw a damage line. Kept here
+    /// rather than on the session because a child can print and die before
+    /// its session is in the map. See [`SessionManager::begin_damage_repair`].
+    stderr_watch: Arc<std::sync::Mutex<HashMap<SessionId, StderrWatch>>>,
     /// Sessions with a backfill seek in flight: AVPlayer asks for several
     /// segments at once, and each must not start its own respawn.
     backfilling: Arc<Mutex<std::collections::HashSet<SessionId>>>,
@@ -905,6 +920,7 @@ impl SessionManager {
             warming: Arc::new(Mutex::new(std::collections::HashSet::new())),
             hot_dirs: Arc::new(Mutex::new(std::collections::VecDeque::new())),
             sidecar_tasks: Arc::new(std::sync::Mutex::new(HashMap::new())),
+            stderr_watch: Arc::new(std::sync::Mutex::new(HashMap::new())),
             backfilling: Arc::new(Mutex::new(std::collections::HashSet::new())),
         }
     }
@@ -1187,8 +1203,8 @@ impl SessionManager {
 
         if let Some(stderr) = child.stderr.take() {
             let id = session_id.to_string();
-            let sessions = self.sessions.clone();
-            tokio::spawn(async move {
+            let watch = self.stderr_watch.clone();
+            let reader = tokio::spawn(async move {
                 use tokio::io::{AsyncBufReadExt, BufReader};
                 let mut lines = BufReader::new(stderr).lines();
                 while let Ok(Some(line)) = lines.next_line().await {
@@ -1198,13 +1214,22 @@ impl SessionManager {
                     }
                     // Remembered for the supervisor: a child that dies after
                     // this died of the source, not of its arguments.
-                    if crate::args::is_damage_stderr_line(trimmed)
-                        && let Some(s) = sessions.lock().await.get_mut(&id)
-                    {
-                        s.damage_seen = true;
+                    if crate::args::is_damage_stderr_line(trimmed) {
+                        watch
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .entry(id.clone())
+                            .or_default()
+                            .damage = true;
                     }
                 }
             });
+            self.stderr_watch
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .entry(session_id.to_string())
+                .or_default()
+                .reader = Some(reader);
         }
         Ok(child)
     }
@@ -1583,7 +1608,6 @@ impl SessionManager {
             requested_start_secs: opts.start_secs,
             crash_junctions: Vec::new(),
             max_served_segment: None,
-            damage_seen: false,
             tolerant: false,
             repair_resume_secs: None,
             on_grid: grid.is_some(),
@@ -1782,7 +1806,25 @@ impl SessionManager {
             .push(task.abort_handle());
     }
 
+    /// Wait (bounded) until the stderr of `id`'s child that just exited has
+    /// been read to its end, so "did it print a damage line" is final.
+    async fn drain_stderr(&self, id: &str) {
+        let reader = self
+            .stderr_watch
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get_mut(id)
+            .and_then(|w| w.reader.take());
+        if let Some(reader) = reader {
+            let _ = tokio::time::timeout(STDERR_DRAIN_TIMEOUT, reader).await;
+        }
+    }
+
     fn abort_sidecars(&self, session_id: &str) {
+        self.stderr_watch
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(session_id);
         let tasks = self
             .sidecar_tasks
             .lock()
@@ -2490,24 +2532,32 @@ impl SessionManager {
     /// session re-encodes video and audio and the output is clean. A healthy
     /// title never gets here and keeps its pure stream copy.
     ///
-    /// Damage is taken from the child itself: exit status
-    /// [`crate::args::FFMPEG_EXIT_INVALID_DATA`], or a stderr line
-    /// [`crate::args::is_damage_stderr_line`] recognises. Only a finite
+    /// Damage is taken from the child itself: a stderr line
+    /// [`crate::args::is_damage_stderr_line`] recognises, or exit status
+    /// [`crate::args::FFMPEG_EXIT_INVALID_DATA`]. The stderr line is what
+    /// works everywhere: ffmpeg 5.1 (Debian bookworm, production) exits 1 for
+    /// every error and only 6.x exits 183. Only a finite
     /// stream copy into MPEG-TS is repaired (an fMP4 playlist cannot change
     /// to MPEG-TS segments mid-way); everything else keeps the plain crash
     /// respawn.
     ///
-    /// Called when the exit is seen, BEFORE the restart backoff, so a client
-    /// polling the playlist meanwhile does not read `#EXT-X-ENDLIST` and take
-    /// the film for finished; and again from the respawn, for a stderr line
-    /// that was read after the exit. The second call is a no-op.
+    /// Called when the exit is seen (after the child's stderr has been read
+    /// to its end), BEFORE the restart backoff, so a client polling the
+    /// playlist meanwhile does not read `#EXT-X-ENDLIST` and take the film
+    /// for finished; and again from the respawn, as a no-op safety net.
     async fn begin_damage_repair(&self, id: &str, exit_code: Option<i32>) -> bool {
+        let damage_line = self
+            .stderr_watch
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(id)
+            .is_some_and(|w| w.damage);
         let (dir, current_first, start_secs, max_served) = {
             let guard = self.sessions.lock().await;
             let Some(s) = guard.get(id) else {
                 return false;
             };
-            let damaged = s.damage_seen || exit_code == Some(crate::args::FFMPEG_EXIT_INVALID_DATA);
+            let damaged = damage_line || exit_code == Some(crate::args::FFMPEG_EXIT_INVALID_DATA);
             let ts_copy = matches!(
                 &s.plan,
                 TranscodePlan::Transcode {
@@ -2553,7 +2603,6 @@ impl SessionManager {
             return false;
         };
         s.tolerant = true;
-        s.damage_seen = false;
         s.repair_resume_secs = Some(start_secs + cut.kept_secs);
         // The re-encoded segments are cut every HLS_SEGMENT_SECS, not at the
         // source's keyframes: serve the on-disk playlist from here on.
@@ -2802,6 +2851,7 @@ impl SessionManager {
                                     let code = status.as_ref().ok().and_then(|st| st.code());
                                     tracing::warn!(session = %id, ?code, "ffmpeg exited unexpectedly");
                                     // Before the backoff: see begin_damage_repair.
+                                    this.drain_stderr(&id).await;
                                     this.begin_damage_repair(&id, code).await;
                                     last_run = spawned_at.elapsed();
                                     ChildSlot::Crashed
@@ -3921,6 +3971,15 @@ mod tests {
     /// segments, the last truncated, ENDLIST, the stderr line, exit 183);
     /// every later run records its argv in `args2.txt` and stays up.
     fn write_damage_stub(dir: &std::path::Path) -> PathBuf {
+        // ffmpeg 6.1: the muxer's line, exit 183 (AVERROR_INVALIDDATA).
+        write_damage_stub_as(
+            dir,
+            "[mpegts @ 0x1] Error applying bitstream filters to an output packet for stream #0: Invalid data found when processing input",
+            183,
+        )
+    }
+
+    fn write_damage_stub_as(dir: &std::path::Path, stderr_line: &str, exit: i32) -> PathBuf {
         let path = dir.join("ffmpeg_damage_stub.sh");
         let script = "#!/bin/sh\n\
             for a in \"$@\"; do last=\"$a\"; done\n\
@@ -3936,8 +3995,10 @@ mod tests {
             printf '#EXTM3U\\n#EXT-X-PLAYLIST-TYPE:EVENT\\n#EXTINF:2.000000,\\nseg_00000.ts\\n#EXTINF:2.000000,\\nseg_00001.ts\\n#EXTINF:2.000000,\\nseg_00002.ts\\n#EXTINF:1.107000,\\nseg_00003.ts\\n#EXT-X-ENDLIST\\n' > \"$last\"\n\
             if [ -f \"$d/../hold\" ]; then while [ -f \"$d/../hold\" ]; do sleep 0.02; done; fi\n\
             touch \"$d/ran_once\"\n\
-            echo '[mpegts @ 0x1] Error applying bitstream filters to an output packet for stream #0: Invalid data found when processing input' >&2\n\
-            exit 183\n";
+            echo 'STDERR_LINE' >&2\n\
+            exit EXIT_CODE\n"
+            .replace("STDERR_LINE", stderr_line)
+            .replace("EXIT_CODE", &exit.to_string());
         let mut f = std::fs::File::create(&path).unwrap();
         f.write_all(script.as_bytes()).unwrap();
         f.sync_all().unwrap();
@@ -4024,6 +4085,32 @@ mod tests {
         assert_eq!(mgr.limiter.active(), (1, 1));
         mgr.stop(&id).await;
         assert_eq!(mgr.limiter.active(), (0, 0));
+    }
+
+    #[tokio::test]
+    async fn damage_is_recognised_when_ffmpeg_5_1_exits_1() {
+        // ffmpeg 5.1.9 (Debian bookworm, what production runs) exits 1 on the
+        // rig's damaged fixtures, not 183, and ends with this line. Without
+        // the stderr check the repair would never run there.
+        let tmp = tempfile::tempdir().unwrap();
+        let stub = write_damage_stub_as(
+            tmp.path(),
+            "av_interleaved_write_frame(): Invalid data found when processing input",
+            1,
+        );
+        let mgr = manager_with_stub(&tmp, stub);
+        let id = mgr.start(h264_remux_opts("/lib/a.mkv")).await.unwrap();
+        let dir = session_dir(&mgr, &id).await;
+        let args = wait_for_args(&dir.join("args2.txt"), |a| a.iter().any(|s| s == "-i"))
+            .await
+            .join("\n");
+        assert!(args.contains("-ss\n4\n"), "{args}");
+        assert!(args.contains("-c:v\nh264_videotoolbox\n"), "{args}");
+        assert!(args.contains("-c:a\naac\n"), "{args}");
+        let playlist = std::fs::read_to_string(dir.join("index.m3u8")).unwrap();
+        assert!(playlist.ends_with("seg_00001.ts\n"), "{playlist}");
+        mgr.stop(&id).await;
+        assert!(mgr.stderr_watch.lock().unwrap().is_empty());
     }
 
     #[tokio::test]

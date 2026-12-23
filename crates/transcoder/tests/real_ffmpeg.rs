@@ -545,12 +545,14 @@ fn damaged_packets_are_survived_by_the_repair_plan() {
     let (_, copy) = run(&plan_of(VideoOp::Copy, AudioOp::Copy), "copy");
     if !copy.status.success() {
         let stderr = String::from_utf8_lossy(&copy.stderr);
-        assert_eq!(
-            copy.status.code(),
-            Some(FFMPEG_EXIT_INVALID_DATA),
-            "{stderr}"
-        );
+        // The stderr line on every version; the exit status is 183 on
+        // ffmpeg 6.x and plain 1 on 5.1.
         assert!(stderr.lines().any(is_damage_stderr_line), "{stderr}");
+        assert!(
+            matches!(copy.status.code(), Some(1) | Some(FFMPEG_EXIT_INVALID_DATA)),
+            "exit {:?}: {stderr}",
+            copy.status.code()
+        );
     }
 
     // The plan begin_damage_repair switches the session to.

@@ -220,7 +220,9 @@ pub fn is_damage_stderr_line(line: &str) -> bool {
 }
 
 /// ffmpeg's exit status for `AVERROR_INVALIDDATA` (its low byte): how a
-/// copy-remux child that died on a damaged packet exits.
+/// copy-remux child that died on a damaged packet exits on ffmpeg 6.x.
+/// ffmpeg 5.1 exits 1 for every error, so the stderr line
+/// ([`is_damage_stderr_line`]) is the signal that works on both.
 pub const FFMPEG_EXIT_INVALID_DATA: i32 = 183;
 
 /// Everything [`ffmpeg_args_for`] needs to assemble one ffmpeg invocation.
@@ -1740,8 +1742,11 @@ mod tests {
 
     #[test]
     fn damage_is_recognised_from_ffmpeg_stderr() {
-        // Lines captured from ffmpeg 6.1 on the rig's corrupt fixtures.
+        // Lines captured from ffmpeg 6.1.1 and 5.1.9 on the rig's corrupt
+        // fixtures. 5.1 prints the muxer's line too, then the last one, and
+        // exits 1 instead of 183.
         for line in [
+            "av_interleaved_write_frame(): Invalid data found when processing input",
             "[mpegts @ 0x56431312ef00] Error applying bitstream filters to an output packet for stream #0: Invalid data found when processing input",
             "[aost#0:1/copy @ 0x56431312e880] Error submitting a packet to the muxer: Invalid data found when processing input",
         ] {
