@@ -153,6 +153,8 @@ impl Guarded for MediaRoute {
             // The bytes: `<video>` sends no cookie cross-origin, so the grant's
             // token stands in.
             StreamFile => policy(Access::TokenOrMember).cap(Cap::Title),
+            // Its dialogue, for a `<track>` beside those bytes: the same rule.
+            StreamSubtitles | StreamSubtitleTrack => policy(Access::TokenOrMember).cap(Cap::Title),
             // Whether a transcription is running.
             SubtitleJobStatus => MEMBER,
 
@@ -165,7 +167,7 @@ impl Guarded for MediaRoute {
             // reports that name files on the server.
             TriggerScan | ScanStatus | RefreshTitle => ADMIN,
             MatchCandidates | FixMatch => ADMIN,
-            ListDuplicates | ListLanguageChecks | ListSecondReading => ADMIN,
+            ListDuplicates | ListLanguageChecks | ListSecondReading | SubtitleCoverage => ADMIN,
             DownloadSubtitle | TranscribeSubtitle => ADMIN,
             PutMarker | DeleteMarker => ADMIN,
         }
@@ -182,8 +184,10 @@ impl Guarded for TranscodeRoute {
             Health | Version => SERVER_ONLY,
             // media-core's calls. Each takes a file path and trusts it.
             Grant | Warm | LangId => SERVER_ONLY,
+            SubtitlesPrepare | SubtitlesTracks | SubtitlesTrack => SERVER_ONLY,
             // One session's HLS. The title's cap was applied when the session
             // was granted, and the transcoder binds a session to its owner.
+            SessionSubtitles | SessionSubtitleTrack => policy(Access::TokenOrMember),
             SessionManifest | SessionSegment | SessionHeartbeat | SessionSeek | SessionStop => {
                 policy(Access::TokenOrMember)
             }

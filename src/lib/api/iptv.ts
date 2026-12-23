@@ -104,9 +104,6 @@ export type StreamGrant = {
   /** Live remux only: the engine may answer with a single segment, so the
    *  player asks for it and holds the picture itself. */
   earlyStart?: boolean
-  /** Optional sidecar subtitle (local-media transcode path only) rendered as a
-   *  `<track>`. Live/IPTV grants leave it unset. `url` is absolute + token-bearing. */
-  subtitle?: { url: string; language: string | null; forced: boolean } | null
 }
 
 export type SessionKind = 'live' | 'vod' | 'series' | 'catchup' | 'remux'

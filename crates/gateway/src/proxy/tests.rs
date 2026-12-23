@@ -555,6 +555,77 @@ async fn playback_with_slow_probe(slow_path: Option<&str>) -> Vec<super::fake::C
     fake.settle().await
 }
 
+// Subtitles never stand between a viewer and a direct-play grant: it says
+// where to ask for the tracks, and asks nothing itself.
+#[tokio::test]
+async fn a_direct_play_grant_looks_up_no_subtitles() {
+    let fake = Fake::start(SECRET).await;
+    fake.set_routes(vec![Route::json(
+        "POST",
+        "/mc/api/media/play/movie/7/grant",
+        200,
+        json!({ "directPlay": true, "file": { "duration_secs": 60 } }),
+    )]);
+    let dir = tempfile::tempdir().unwrap();
+    let st = state(&fake, &dir, &[]).await;
+    let cookie = member(&st, ADMIN, "admin", "admin").await;
+    let r = send(
+        &crate::router(st),
+        json_req(
+            "POST",
+            "/api/media/playback/movie/7",
+            Some(&cookie),
+            Some(&json!({})),
+        ),
+    )
+    .await;
+    assert_eq!(r.status, 200, "{}", r.body);
+    let grant: Value = serde_json::from_str(&r.body).unwrap();
+    assert_eq!(grant["subtitles"], json!([]));
+    assert!(
+        grant["subtitlesUrl"]
+            .as_str()
+            .unwrap()
+            .starts_with("/api/media/stream/movie/7/subtitles?t=")
+    );
+    assert_eq!(fake.settle().await.len(), 1, "only the capability grant");
+}
+
+#[test]
+fn a_subtitle_list_is_rebuilt_and_tokened() {
+    use super::media::tokened_subtitle_list;
+    let listed = json!({
+        "subtitles": [
+            { "key": "emb-2", "url": "/a/emb-2.vtt", "language": "eng", "forced": true,
+              "source": "embedded", "path": "/lib/secret.mkv" },
+            { "key": "gen-1", "url": "/a/gen-1.vtt?v=1", "source": "generated", "shifted": true },
+            { "key": "emb 3", "url": "/a/x.vtt" },
+            { "key": "emb-4", "url": "//evil.example/x.vtt" },
+            { "key": "emb-5", "url": "relative.vtt" },
+        ],
+        "pending": true,
+    });
+
+    let out: Value =
+        serde_json::from_str(&tokened_subtitle_list(listed.to_string().as_bytes(), "TOK").unwrap())
+            .unwrap();
+
+    assert_eq!(
+        out,
+        json!({
+            "subtitles": [
+                { "key": "emb-2", "url": "/a/emb-2.vtt?t=TOK", "language": "eng", "title": null,
+                  "forced": true, "sdh": false, "source": "embedded", "shifted": false },
+                { "key": "gen-1", "url": "/a/gen-1.vtt?v=1&t=TOK", "language": null, "title": null,
+                  "forced": false, "sdh": false, "source": "generated", "shifted": true },
+            ],
+            "pending": true,
+        })
+    );
+    assert!(tokened_subtitle_list(b"[]", "TOK").is_none());
+    assert!(tokened_subtitle_list(b"{\"subtitles\":null}", "TOK").is_none());
+}
+
 #[tokio::test]
 async fn the_readiness_poll_is_bounded_by_wall_clock() {
     let calls = playback_with_slow_probe(None).await;

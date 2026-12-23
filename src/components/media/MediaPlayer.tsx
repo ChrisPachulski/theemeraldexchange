@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type Ref } from 'react'
-import IptvPlayer from '../player/IptvPlayer'
+import IptvPlayer, { type SidecarSubtitle } from '../player/IptvPlayer'
 import { MediaControls, type EpisodeNav } from './MediaControls'
+import { useSubtitles, type SubtitleMenu } from './useSubtitles'
 import { episodeCode } from './EpisodePicker'
 import type { StreamGrant } from '../../lib/api/iptv'
 import {
@@ -96,6 +97,10 @@ export type MediaPlayerViewProps = {
   onVideoElement?: (video: HTMLVideoElement | null) => void
   markers?: ReadonlyArray<MediaMarker>
   chapters?: ReadonlyArray<MediaChapter>
+  /** The subtitle menu, the chosen track, and what the engine says is playing. */
+  subtitles?: SubtitleMenu
+  subtitle?: SidecarSubtitle | null
+  onAudioLanguage?: (language: string | null) => void
   episodeNav?: EpisodeNav | null
   /** "Up next" card over the credits: the next episode and seconds left. */
   upNext?: { episode: MediaEpisode; secondsLeft: number } | null
@@ -153,6 +158,9 @@ export function MediaPlayerView({
   onVideoElement,
   markers,
   chapters,
+  subtitles,
+  subtitle,
+  onAudioLanguage,
   episodeNav,
   upNext,
   onUpNextPlay,
@@ -221,6 +229,8 @@ export function MediaPlayerView({
             vodHls
             nativeControls={false}
             preferredAudioLanguage={prefs.audioLanguage || undefined}
+            subtitle={subtitle}
+            onAudioLanguage={onAudioLanguage}
             onVideoElement={onVideoElement}
             onSeekableEndUpdate={setSeekableEndSecs}
             onPositionUpdate={onPositionUpdate}
@@ -239,6 +249,7 @@ export function MediaPlayerView({
               // Apple hides Skip while a binge overlay is up.
               markers={upNext || stillWatching ? undefined : markers}
               chapters={chapters}
+              subtitles={subtitles}
               episodeNav={episodeNav}
               trickplayUrl={trickplayUrl}
             />
@@ -639,10 +650,7 @@ export function MediaPlayer({
   // Stable StreamGrant reference: a new object each render would make
   // IptvPlayer tear down and rebuild its (HLS) engine on every render.
   const streamGrant = useMemo<StreamGrant | null>(
-    () =>
-      grant
-        ? { url: grant.url, delivery: grant.delivery, subtitle: grant.subtitle ?? null }
-        : null,
+    () => (grant ? { url: grant.url, delivery: grant.delivery } : null),
     [grant],
   )
 
@@ -770,15 +778,25 @@ export function MediaPlayer({
     ? hlsPinnedDurationSecs({
         delivery: grant.delivery,
         grantDurationSecs: grant.durationSecs ?? null,
-        startPositionSecs: effectiveStartSecs ?? 0,
+        startPositionSecs: grant.startSecs ?? effectiveStartSecs ?? 0,
       })
     : null
 
   // Where the session's media 0 sits in title time, for the control bar's
-  // absolute display. Only HLS sessions are offset (-ss); progressive serves
+  // absolute display and for the subtitles, which are timed on the title. The
+  // server's word first: it starts at the segment before the offset asked for.
+  // Only HLS sessions are offset (-ss); progressive serves
   // the whole file, its element timeline is already absolute.
   const sessionOffsetSecs =
-    grant?.delivery === 'hls' ? Math.max(0, effectiveStartSecs ?? 0) : 0
+    grant?.delivery === 'hls' ? Math.max(0, grant.startSecs ?? effectiveStartSecs ?? 0) : 0
+
+  const { menu: subtitles, subtitle, onAudioLanguage } = useSubtitles({
+    grant,
+    titleKey: `${kind}-${id}`,
+    showId: queue?.episodes.find((e) => e.id === id)?.showId ?? null,
+    video: videoEl,
+    offsetSecs: sessionOffsetSecs,
+  })
 
   return (
     <MediaPlayerView
@@ -805,6 +823,9 @@ export function MediaPlayer({
       onVideoElement={setVideoEl}
       markers={markers}
       chapters={chapters}
+      subtitles={subtitles}
+      subtitle={subtitle}
+      onAudioLanguage={onAudioLanguage}
       episodeNav={episodeNav}
       upNext={upNextSecs != null && nextEpisode ? { episode: nextEpisode, secondsLeft: upNextSecs } : null}
       onUpNextPlay={() => nextEpisode && pickEpisode(nextEpisode)}

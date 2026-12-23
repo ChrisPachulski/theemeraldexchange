@@ -92,9 +92,10 @@ use self::podcasts::{
 use self::refresh::refresh_title;
 use self::scan::{scan_status, trigger_scan};
 use self::second_reading::list_second_reading;
-use self::stream::{play_grant, stream_file};
+use self::stream::{play_grant, stream_file, stream_subtitle_track, stream_subtitles};
 use self::subtitles::{
-    download_subtitle, list_subtitles, subtitle_file, subtitle_job_status, transcribe_subtitle,
+    download_subtitle, list_subtitles, subtitle_coverage, subtitle_file, subtitle_job_status,
+    transcribe_subtitle,
 };
 use self::themes::show_theme;
 use self::watch::{
@@ -193,6 +194,7 @@ fn handler(id: MediaRoute, m: MethodFilter) -> MethodRouter<AppState> {
         MediaRoute::RefreshPodcast => on(m, refresh_podcast_route),
         MediaRoute::ListPodcastEpisodes => on(m, list_podcast_episodes),
         MediaRoute::SubtitleJobStatus => on(m, subtitle_job_status),
+        MediaRoute::SubtitleCoverage => on(m, subtitle_coverage),
         MediaRoute::ListSubtitles => on(m, list_subtitles),
         MediaRoute::SubtitleFile => on(m, subtitle_file),
         MediaRoute::DownloadSubtitle => on(m, download_subtitle),
@@ -210,6 +212,8 @@ fn handler(id: MediaRoute, m: MethodFilter) -> MethodRouter<AppState> {
         MediaRoute::ListLanguageChecks => on(m, list_language_checks),
         MediaRoute::ListSecondReading => on(m, list_second_reading),
         MediaRoute::StreamFile => on(m, stream_file),
+        MediaRoute::StreamSubtitles => on(m, stream_subtitles),
+        MediaRoute::StreamSubtitleTrack => on(m, stream_subtitle_track),
     }
 }
 
