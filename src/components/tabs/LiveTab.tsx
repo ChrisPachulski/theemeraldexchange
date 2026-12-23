@@ -38,6 +38,10 @@ import { ConnectionsWidget } from '../iptv/ConnectionsWidget'
 import { LibrarySearchResults } from '../iptv/LibrarySearchResults'
 import { LivePlayerModal, type LivePlaying } from '../iptv/LivePlayerModal'
 import { warmChannel } from '../iptv/warmChannel'
+import { AntennaMark } from '../iptv/AntennaMark'
+import { TunerBusyModal } from '../iptv/TunerBusyModal'
+import { tunerBusyFromError, type TunerBusyPayload } from '../iptv/tunerBusy'
+import { channelNumber, isAntenna } from '../../lib/channelNumber'
 import { ProgrammeResults } from '../iptv/ProgrammeResults'
 import { RecordingsPanel } from '../iptv/RecordingsPanel'
 import {
@@ -104,6 +108,10 @@ export default function LiveTab() {
   const [playing, setPlaying] = useState<LivePlaying | null>(null)
   const [guideFor, setGuideFor] = useState<(GuideChannel & { untilIso?: string; selectedStart?: string }) | null>(null)
   const [concurrencyError, setConcurrencyError] = useState<ConcurrencyLimitPayload | null>(null)
+  const [tunerBusy, setTunerBusy] = useState<{
+    channel: { stream_id: number; name: string }
+    payload: TunerBusyPayload
+  } | null>(null)
   const [playError, setPlayError] = useState<PlayFailure | null>(null)
   const [pendingPlay, setPendingPlay] = useState<(() => Promise<void>) | null>(null)
   const [exportMsg, setExportMsg] = useState<string | null>(null)
@@ -236,7 +244,11 @@ export default function LiveTab() {
     }
     try {
       await attempt()
+      setTunerBusy(null)
     } catch (err) {
+      const busy = tunerBusyFromError(err)
+      if (busy) return setTunerBusy({ channel: stream, payload: busy })
+      setTunerBusy(null)
       const payload = concurrencyPayloadFromError(err)
       if (payload) {
         setConcurrencyError(payload)
@@ -429,7 +441,8 @@ export default function LiveTab() {
                 : <div className="iptv-channel-card__icon iptv-channel-card__icon--placeholder" aria-hidden />}
               <div className="iptv-channel-card__body">
                 <div className="iptv-channel-card__meta">
-                  <span className="iptv-channel-card__num">{c.num || ''}</span>
+                  {isAntenna(c) && <AntennaMark />}
+                  <span className="iptv-channel-card__num">{channelNumber(c)}</span>
                   <span className="iptv-channel-card__name">{c.name}</span>
                 </div>
                 <div className="iptv-channel-card__epg" id={`channel-epg-${itemId}`}>
@@ -635,6 +648,16 @@ export default function LiveTab() {
             // A recording has no IPTV history row (history is channels and VOD).
             if (!playing.recording) reportPosition(positionSecs, durationSecs, false)
           }}
+        />
+      )}
+
+      {tunerBusy && (
+        <TunerBusyModal
+          payload={tunerBusy.payload}
+          channelName={tunerBusy.channel.name}
+          retrying={tuning}
+          onRetry={() => void playChannel(tunerBusy.channel)}
+          onClose={() => setTunerBusy(null)}
         />
       )}
 

@@ -1,0 +1,576 @@
+//! Recording from a tuner, against the software tuner (`crates/softtuner`)
+//! with real ffmpeg. The tuner replays a generated broadcast in real time,
+//! one stream per tuner, and logs what it really put on each socket.
+//!
+//! What each test reports ("made-up broadcast, software tuner"):
+//! - `window`: the seconds the recording was scheduled for;
+//! - `carried`: seconds the tuner's log says it sent the channel, untouched,
+//!   to the recorder's connections;
+//! - `on_disk`: seconds of picture in the played-back recording, counted
+//!   from its contents (distinct video frames; the tuner's timestamps never
+//!   repeat, so a frame recorded twice counts once);
+//! - `gaps`: each jump in the recording's own timestamps;
+//! - `carried_not_on_disk` = carried - on_disk: signal that reached the
+//!   recorder's socket and is not in the file;
+//! - `window_not_on_disk` = window - on_disk: everything missing, whatever
+//!   the cause (tuner fault, service down, reconnects).
+
+use super::real::{Service, boot_service};
+use super::*;
+use softtuner::{Fault, FaultPlan, Kind as FaultKind};
+use tokio::time::Instant;
+
+const FPS: f64 = 30000.0 / 1001.0;
+
+/// One short broadcast file per channel, made once per test binary.
+fn broadcast(n: usize) -> PathBuf {
+    static DIR: std::sync::OnceLock<tempfile::TempDir> = std::sync::OnceLock::new();
+    static MADE: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+    let dir = DIR.get_or_init(|| tempfile::tempdir().unwrap());
+    let mut made = MADE.lock().unwrap();
+    while made.len() <= n {
+        let k = made.len();
+        let file = dir.path().join(format!("ch{k}.ts"));
+        // 600 frames at 29.97 (20.02 s): MPEG-2 + AC-3, constant-rate mux.
+        let ok = std::process::Command::new("ffmpeg")
+            .args("-hide_banner -loglevel error -nostdin -y -f lavfi -i".split(' '))
+            .arg(format!(
+                "testsrc2=size=320x180:rate=30000/1001,hue=h={}",
+                k * 90
+            ))
+            .args(
+                "-f lavfi -i sine=frequency=440:sample_rate=48000 -frames:v 600 -shortest"
+                    .split(' '),
+            )
+            .args("-c:v mpeg2video -g 15 -bf 0 -b:v 1200k -maxrate 1200k -bufsize 600k".split(' '))
+            .args("-c:a ac3 -b:a 192k -muxrate 2000k -f mpegts".split(' '))
+            .arg(&file)
+            .status()
+            .expect("ffmpeg on PATH")
+            .success();
+        assert!(ok, "broadcast {k} generated");
+        made.push(file);
+    }
+    made[n].clone()
+}
+
+struct Air {
+    tuner: softtuner::Handle,
+    db: tempfile::TempDir,
+    rec_dir: String,
+}
+
+/// A software tuner with `tuners` tuners carrying `channels` (guide numbers),
+/// and the fault plan it runs from its start.
+async fn air(tuners: usize, channels: &[&str], faults: Vec<Fault>) -> Air {
+    let cfg = softtuner::Config {
+        channels: channels
+            .iter()
+            .enumerate()
+            .map(|(n, g)| softtuner::Channel::new(g, &format!("TEST-{g}"), broadcast(n)))
+            .collect(),
+        tuner_count: tuners,
+        discovery_port: None,
+        faults: FaultPlan { seed: 7, faults },
+        ..Default::default()
+    };
+    let tuner = softtuner::Tuner::start(cfg).await.unwrap();
+    let db = tempfile::tempdir().unwrap();
+    let rec_dir = db.path().join("rec").to_string_lossy().into_owned();
+    Air { tuner, db, rec_dir }
+}
+
+impl Air {
+    fn host(&self) -> String {
+        self.tuner
+            .http_base()
+            .trim_start_matches("http://")
+            .to_string()
+    }
+
+    /// Boot the service; the first boot registers the tuner as an admin
+    /// adding it by host would.
+    async fn boot(&self) -> Service {
+        let host = self.host();
+        let svc = boot_service(
+            self.db.path(),
+            &self.rec_dir,
+            &[
+                ("HDHOMERUN_HOSTS", host.as_str()),
+                ("HDHOMERUN_DISCOVER", "0"),
+                // No provider at all: antenna only.
+                ("XTREAM_HOST", ""),
+                ("XTREAM_USERNAME", ""),
+                ("XTREAM_PASSWORD", ""),
+            ],
+        )
+        .await;
+        let (tuners, pool) = (svc.state.streams.tuners.clone(), svc.pool.clone());
+        svc.rt()
+            .spawn(async move {
+                tuners
+                    .add_host(&pool, &host, "configured")
+                    .await
+                    .map(|_| ())
+            })
+            .await
+            .unwrap()
+            .unwrap();
+        svc
+    }
+
+    /// The stream id the service gave guide number `guide`.
+    async fn channel(&self, svc: &Service, guide: &str) -> i64 {
+        sqlx::query_scalar("SELECT stream_id FROM tuner_lineup WHERE guide_number = ?")
+            .bind(guide)
+            .fetch_one(&svc.pool)
+            .await
+            .unwrap()
+    }
+
+    /// A recording of `guide` from `from` to `to` seconds from now.
+    async fn record(
+        &self,
+        svc: &Service,
+        guide: &str,
+        from: i64,
+        to: i64,
+        priority: i64,
+    ) -> Recording {
+        let now = Utc::now();
+        let input = NewRecording {
+            channel_stream_id: self.channel(svc, guide).await as f64,
+            channel_name: format!("TEST-{guide}"),
+            title: format!("On {guide}"),
+            start_utc: iso(now + chrono::TimeDelta::seconds(from)),
+            stop_utc: iso(now + chrono::TimeDelta::seconds(to)),
+            pad_start_secs: Some(0),
+            pad_stop_secs: Some(0),
+            extend_secs: Some(0),
+            priority,
+            ..NewRecording::default()
+        };
+        let rec = schedule(&svc.pool, &input, now).await.unwrap();
+        svc.state.dvr.as_ref().unwrap().wake();
+        rec
+    }
+
+    fn dir(&self, id: &str) -> PathBuf {
+        PathBuf::from(&self.rec_dir).join(id)
+    }
+
+    async fn recording(&self, id: &str, bytes: u64) {
+        let start = Instant::now();
+        loop {
+            let have: u64 = journal::list_parts(&self.dir(id))
+                .iter()
+                .map(|p| p.bytes)
+                .sum();
+            if have >= bytes {
+                return;
+            }
+            assert!(
+                start.elapsed() < Duration::from_secs(25),
+                "only {have} bytes"
+            );
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+}
+
+struct Measured {
+    window: f64,
+    carried: f64,
+    on_disk: f64,
+    gaps: Vec<f64>,
+}
+
+impl Measured {
+    fn carried_not_on_disk(&self) -> f64 {
+        self.carried - self.on_disk
+    }
+    fn window_not_on_disk(&self) -> f64 {
+        self.window - self.on_disk
+    }
+    fn longest_gap(&self) -> f64 {
+        self.gaps.iter().copied().fold(0.0, f64::max)
+    }
+}
+
+/// The video timestamps (90 kHz) in a recording's played-back bytes.
+async fn video_pts(dir: &std::path::Path, bytes: &[u8]) -> Vec<i64> {
+    let file = dir.join("played.ts");
+    std::fs::write(&file, bytes).unwrap();
+    let out = tokio::process::Command::new("ffprobe")
+        .args("-v error -select_streams v:0 -show_entries packet=pts -of csv=p=0".split(' '))
+        .arg(&file)
+        .output()
+        .await
+        .unwrap();
+    let mut pts: Vec<i64> = String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .filter_map(|l| l.trim().trim_end_matches(',').parse().ok())
+        .collect();
+    pts.sort_unstable();
+    pts.dedup();
+    pts
+}
+
+/// Measure a finished recording against the tuner's log.
+async fn measure(air: &Air, svc: &Service, name: &str, row: &Recording, guide: &str) -> Measured {
+    let (status, body) = svc.play(&row.id, None).await;
+    assert_eq!(status, StatusCode::OK, "{name}");
+    let pts = video_pts(air.db.path(), &body).await;
+    let frame = 90_000.0 / FPS;
+    let gaps: Vec<f64> = pts
+        .windows(2)
+        .map(|w| (w[1] - w[0]) as f64)
+        .filter(|d| *d > 1.5 * frame)
+        .map(|d| (d - frame) / 90_000.0)
+        .collect();
+    let (start, stop) = row.hard().unwrap();
+    // What the tuner sent, untouched, on this channel to anyone (only the
+    // recorder connects in these tests), inside the window.
+    let sent: Vec<softtuner::Interval> = air
+        .tuner
+        .ground_truth()
+        .intervals()
+        .into_iter()
+        .filter(|i| i.channel == guide)
+        .map(|mut i| {
+            i.start_unix_ms = i.start_unix_ms.max(start as u64);
+            i.end_unix_ms = i.end_unix_ms.min(stop as u64).max(i.start_unix_ms);
+            i
+        })
+        .collect();
+    let m = Measured {
+        window: (stop - start) as f64 / 1000.0,
+        carried: softtuner::truth::covered_millis(&sent, guide, softtuner::State::Carried) as f64
+            / 1000.0,
+        on_disk: pts.len() as f64 / FPS,
+        gaps,
+    };
+    println!(
+        "MEASURED antenna {name}: window={:.2}s carried={:.2}s on_disk={:.2}s gaps={:?} \
+         carried_not_on_disk={:.2}s window_not_on_disk={:.2}s | row: captured={:?} gap={:?} partial={} parts={}",
+        m.window,
+        m.carried,
+        m.on_disk,
+        m.gaps
+            .iter()
+            .map(|g| (g * 100.0).round() / 100.0)
+            .collect::<Vec<_>>(),
+        m.carried_not_on_disk(),
+        m.window_not_on_disk(),
+        row.captured_secs,
+        row.gap_secs,
+        row.partial,
+        journal::list_parts(&air.dir(&row.id))
+            .iter()
+            .filter(|p| p.bytes > 0)
+            .count(),
+    );
+    m
+}
+
+fn fault(kind: FaultKind, at: f64, f: impl FnOnce(&mut Fault)) -> Fault {
+    let mut fault = Fault::new(kind, at);
+    f(&mut fault);
+    fault
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_tuner_channel_is_recorded_from_the_tuner_holding_one_of_its_tuners() {
+    let air = air(2, &["5.1"], vec![]).await;
+    let svc = air.boot().await;
+    let rec = air.record(&svc, "5.1", 0, 12, 0).await;
+    air.recording(&rec.id, 100_000).await;
+    // It dials the device's own stream URL, holds a Record lease on the
+    // device for it, and is not counted as a provider connection.
+    let pool = &svc.state.streams.tuners.leases;
+    let lease = pool
+        .lease_of(&format!("record:{}", rec.id))
+        .expect("a lease");
+    assert_eq!(lease.purpose, crate::tuner::Purpose::Record);
+    assert_eq!(lease.channel, rec.channel_stream_id);
+    assert_eq!(pool.in_use(&lease.device_id), 1);
+    assert_eq!(svc.state.streams.live.remux.live_upstream_count(), 0);
+    let busy = air.tuner.tuners();
+    assert_eq!(
+        busy.iter().filter(|t| t.is_some()).count(),
+        1,
+        "one tuner in use"
+    );
+    let row = svc.completed(&rec.id).await;
+    let m = measure(&air, &svc, "clean", &row, "5.1").await;
+    assert!(m.gaps.is_empty(), "{:?}", m.gaps);
+    assert!(
+        m.carried_not_on_disk() < 1.5,
+        "{:.2}",
+        m.carried_not_on_disk()
+    );
+    assert!(m.on_disk > 9.0);
+    // The tuner is given back.
+    assert!(pool.lease_of(&format!("record:{}", rec.id)).is_none());
+    let start = Instant::now();
+    while air.tuner.tuners().iter().any(Option::is_some) {
+        assert!(start.elapsed() < Duration::from_secs(5), "tuner still held");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn antenna_killed_ffmpeg() {
+    let air = air(2, &["5.1"], vec![]).await;
+    let svc = air.boot().await;
+    let rec = air.record(&svc, "5.1", 0, 20, 0).await;
+    air.recording(&rec.id, 100_000).await;
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    let pid = journal::read(&air.dir(&rec.id))
+        .iter()
+        .rev()
+        .find_map(|e| match e {
+            journal::Event::Start { pid, .. } => Some(*pid as i32),
+            _ => None,
+        })
+        .unwrap();
+    kill(pid, libc::SIGKILL);
+    let row = svc.completed(&rec.id).await;
+    let m = measure(&air, &svc, "killed ffmpeg", &row, "5.1").await;
+    assert_eq!(m.gaps.len(), 1, "{:?}", m.gaps);
+    assert!(m.longest_gap() < 3.0);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn antenna_killed_service() {
+    let air = air(2, &["5.1"], vec![]).await;
+    let svc = air.boot().await;
+    let rec = air.record(&svc, "5.1", 0, 20, 0).await;
+    air.recording(&rec.id, 100_000).await;
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    svc.crash();
+    let svc = air.boot().await;
+    let row = svc.completed(&rec.id).await;
+    let m = measure(&air, &svc, "killed service", &row, "5.1").await;
+    assert_eq!(m.gaps.len(), 1, "{:?}", m.gaps);
+    assert!(m.longest_gap() < 4.0);
+}
+
+/// The network to the tuner is gone for 6 s: streams are reset, new
+/// connections are accepted and never answered.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn antenna_network_pull() {
+    let pull = fault(FaultKind::NetworkPull, 9.0, |f| f.duration = Some(6.0));
+    let air = air(2, &["5.1"], vec![pull]).await;
+    let svc = air.boot().await;
+    let rec = air.record(&svc, "5.1", 0, 26, 0).await;
+    let row = svc.completed(&rec.id).await;
+    let m = measure(&air, &svc, "network pull 6s", &row, "5.1").await;
+    assert!(m.longest_gap() >= 5.5, "{:?}", m.gaps);
+    assert!(
+        m.longest_gap() < 6.0 + 7.0,
+        "back soon after the network: {:?}",
+        m.gaps
+    );
+    assert!(row.partial);
+}
+
+/// The tuner's stream goes silent for 8 s with the socket open.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn antenna_stall() {
+    let stall = fault(FaultKind::Stall, 9.0, |f| f.duration = Some(8.0));
+    let air = air(2, &["5.1"], vec![stall]).await;
+    let svc = air.boot().await;
+    let rec = air.record(&svc, "5.1", 0, 28, 0).await;
+    let row = svc.completed(&rec.id).await;
+    let m = measure(&air, &svc, "stall 8s", &row, "5.1").await;
+    assert!(m.longest_gap() >= 5.0, "{:?}", m.gaps);
+    assert!(m.longest_gap() < 8.0 + 3.0, "{:?}", m.gaps);
+    assert!(
+        m.carried_not_on_disk() < 3.0,
+        "{:.2}",
+        m.carried_not_on_disk()
+    );
+}
+
+/// Every tune takes 4 s to lock: nothing at all for that long after connecting.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn antenna_slow_lock() {
+    let lock = fault(FaultKind::SlowLock, 0.0, |f| {
+        f.clock = softtuner::Clock::Stream;
+        f.delay_ms = Some(4000);
+    });
+    let air = air(2, &["5.1"], vec![lock]).await;
+    let svc = air.boot().await;
+    let rec = air.record(&svc, "5.1", 0, 16, 0).await;
+    let row = svc.completed(&rec.id).await;
+    let m = measure(&air, &svc, "slow lock 4s", &row, "5.1").await;
+    // One connection, kept: a slow lock is not a stall to redial through.
+    assert_eq!(journal::list_parts(&air.dir(&rec.id)).len(), 1);
+    assert!(m.gaps.is_empty(), "{:?}", m.gaps);
+    assert!(
+        m.carried_not_on_disk() < 1.5,
+        "{:.2}",
+        m.carried_not_on_disk()
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn antenna_two_overlapping_recordings_on_two_tuners() {
+    let air = air(2, &["5.1", "7.1"], vec![]).await;
+    let svc = air.boot().await;
+    let a = air.record(&svc, "5.1", 0, 14, 0).await;
+    let b = air.record(&svc, "7.1", 3, 17, 0).await;
+    let (ra, rb) = (svc.completed(&a.id).await, svc.completed(&b.id).await);
+    let ma = measure(&air, &svc, "overlap A (5.1)", &ra, "5.1").await;
+    let mb = measure(&air, &svc, "overlap B (7.1)", &rb, "7.1").await;
+    for m in [&ma, &mb] {
+        assert!(m.gaps.is_empty(), "{:?}", m.gaps);
+        assert!(m.carried_not_on_disk() < 1.5);
+        assert!(m.on_disk > 11.0);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn antenna_one_tuner_two_recordings_the_higher_priority_records() {
+    let air = air(1, &["5.1", "7.1"], vec![]).await;
+    let svc = air.boot().await;
+    // The winner first: scheduled the other way round, a tick between the
+    // two could start the low one and then take the tuner from it.
+    let high = air.record(&svc, "7.1", 0, 12, 5).await;
+    let low = air.record(&svc, "5.1", 0, 12, 0).await;
+    let done = svc.completed(&high.id).await;
+    let m = measure(&air, &svc, "one tuner, high priority", &done, "7.1").await;
+    assert!(m.gaps.is_empty() && m.on_disk > 9.0, "{:?}", m.gaps);
+    // The other never had a tuner: missed, and it says to whom.
+    let start = Instant::now();
+    let lost = loop {
+        let row = svc.row(&low.id).await;
+        if row.status != "scheduled" {
+            break row;
+        }
+        assert!(start.elapsed() < Duration::from_secs(10));
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    };
+    assert_eq!(lost.status, "missed");
+    assert_eq!(
+        lost.error,
+        Some(format!("conflict: no_tuner, lost to {}", high.id))
+    );
+    let sent_to_low = air
+        .tuner
+        .ground_truth()
+        .millis("5.1", softtuner::State::Carried);
+    println!(
+        "MEASURED antenna one tuner, low priority: window=12.00s carried=0.00s on_disk=0.00s \
+         (never tuned: {sent_to_low} ms sent on 5.1) window_not_on_disk=12.00s"
+    );
+    assert_eq!(sent_to_low, 0);
+}
+
+/// A viewer previewing on the only tuner gives it up for a recording.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn antenna_a_preview_gives_its_tuner_to_a_recording() {
+    let air = air(1, &["5.1"], vec![]).await;
+    let svc = air.boot().await;
+    let channel = air.channel(&svc, "5.1").await;
+    let pool = svc.state.streams.tuners.leases.clone();
+    let device = svc.state.streams.tuners.load(&svc.pool).await.unwrap()[0]
+        .device_id
+        .clone();
+    let preview = pool
+        .try_lease(
+            &device,
+            channel,
+            crate::tuner::Purpose::Preview,
+            "live:preview",
+        )
+        .unwrap();
+    let rec = air.record(&svc, "5.1", 0, 10, 0).await;
+    air.recording(&rec.id, 100_000).await;
+    assert_eq!(
+        pool.leases(Some(&device))
+            .iter()
+            .map(|l| l.purpose)
+            .collect::<Vec<_>>(),
+        [crate::tuner::Purpose::Record]
+    );
+    drop(preview);
+    let row = svc.completed(&rec.id).await;
+    measure(&air, &svc, "preview pre-empted", &row, "5.1").await;
+}
+
+/// Two programmes back to back on one channel with one tuner. `handover`
+/// off is the stop-and-redial this replaced, kept to measure the difference.
+async fn back_to_back(handover: bool) -> (f64, Vec<f64>, f64) {
+    let air = air(1, &["5.1"], vec![]).await;
+    let svc = air.boot().await;
+    if !handover {
+        svc.state.dvr.as_ref().unwrap().without_handover();
+    }
+    let a = air.record(&svc, "5.1", 0, 10, 0).await;
+    let b = air.record(&svc, "5.1", 10, 20, 0).await;
+    let (ra, rb) = (svc.completed(&a.id).await, svc.completed(&b.id).await);
+    assert_eq!(air.tuner.tuners().len(), 1);
+    let name = if handover { "handover" } else { "stop+redial" };
+    let ma = measure(&air, &svc, &format!("back-to-back A ({name})"), &ra, "5.1").await;
+    let mb = measure(&air, &svc, &format!("back-to-back B ({name})"), &rb, "5.1").await;
+    assert!(
+        ma.gaps.is_empty() && mb.gaps.is_empty(),
+        "{:?} {:?}",
+        ma.gaps,
+        mb.gaps
+    );
+    // The two recordings together, by their own timestamps.
+    let mut pts = video_pts(air.db.path(), &svc.play(&a.id, None).await.1).await;
+    let first_len = pts.len();
+    let second = video_pts(air.db.path(), &svc.play(&b.id, None).await.1).await;
+    let overlap = second
+        .iter()
+        .filter(|p| pts.binary_search(p).is_ok())
+        .count();
+    pts.extend(second);
+    pts.sort_unstable();
+    pts.dedup();
+    let frame = 90_000.0 / FPS;
+    let gaps: Vec<f64> = pts
+        .windows(2)
+        .map(|w| (w[1] - w[0]) as f64)
+        .filter(|d| *d > 1.5 * frame)
+        .map(|d| (d - frame) / 90_000.0)
+        .collect();
+    let together = pts.len() as f64 / FPS;
+    let connections = air
+        .tuner
+        .ground_truth()
+        .events()
+        .iter()
+        .filter(|e| matches!(e, softtuner::Event::Connect { .. }))
+        .count();
+    println!(
+        "MEASURED antenna back-to-back ({name}): together_on_disk={together:.2}s of 20.00s \
+         gap_between={:?} frames_in_both={overlap} (A {first_len} frames) tuner_connections={connections}",
+        gaps.iter()
+            .map(|g| (g * 100.0).round() / 100.0)
+            .collect::<Vec<_>>()
+    );
+    (together, gaps, overlap as f64 / FPS)
+}
+
+/// The capture that is running carries straight on into the next recording:
+/// one connection to the tuner, nothing lost at the boundary.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn antenna_back_to_back_on_one_tuner_loses_nothing_at_the_boundary() {
+    let (together, gaps, overlap) = back_to_back(true).await;
+    assert!(gaps.is_empty(), "{gaps:?}");
+    assert!(together > 19.0, "{together}");
+    // The second file opens before its programme, inside the first one's tail.
+    assert!(overlap >= 1.0, "{overlap}");
+}
+
+/// What it was before: the first stops, the second dials the tuner again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn antenna_back_to_back_without_handover_has_a_gap() {
+    let (_, gaps, _) = back_to_back(false).await;
+    assert_eq!(gaps.len(), 1, "{gaps:?}");
+}

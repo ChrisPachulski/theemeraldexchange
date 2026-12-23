@@ -520,7 +520,13 @@ pub async fn resolve_epg_channels(
     feed_with_epg: HashSet<String>,
 ) -> Result<(), String> {
     let mut index = build_epg_name_index(defs, feed_with_epg);
-    let channels = catalog(pool, "SELECT stream_id, name, epg_channel_id FROM channels").await?;
+    // Antenna channels are matched by `tuner_epg` (guide number and name
+    // together), never by the name passes below.
+    let channels = catalog(
+        pool,
+        "SELECT stream_id, name, epg_channel_id FROM channels WHERE source != 'tuner'",
+    )
+    .await?;
     let plain: Vec<CatalogChannel> = channels.iter().map(|(_, c)| c.clone()).collect();
     index.catalog_tvg = catalog_tvg_index(&plain, &index.feed_with_epg);
     index.last_stop = sqlx::query_as::<_, (String, String)>(
@@ -567,7 +573,40 @@ struct Match {
 }
 
 const UNRESOLVED: &str = "SELECT stream_id, name, epg_channel_id FROM channels
-  WHERE COALESCE(NULLIF(TRIM(epg_resolved_id), ''), '') = ''";
+  WHERE source != 'tuner' AND COALESCE(NULLIF(TRIM(epg_resolved_id), ''), '') = ''";
+
+/// Match the antenna channels that have no guide yet against one feed's
+/// channel list (`tuner_epg`): `(stream id, feed id, how)` for each match.
+/// `eligible` is the feed ids that may be matched.
+async fn match_tuner_channels(
+    pool: &SqlitePool,
+    defs: &[ChannelDef],
+    eligible: &HashSet<String>,
+) -> Result<Vec<(i64, String, &'static str)>, String> {
+    let index = build_epg_name_index(defs, eligible.clone());
+    Ok(crate::tuner_epg::channels(pool)
+        .await
+        .map_err(db_err)?
+        .into_iter()
+        .filter(|c| c.epg_id().is_none())
+        .filter_map(|c| {
+            let (id, by) =
+                crate::tuner_epg::match_channel(&c.guide_number, &c.name, defs, eligible, &index)?;
+            Some((c.stream_id, id, by))
+        })
+        .collect())
+}
+
+/// The guide ids admins set by hand on antenna channels: always wanted from
+/// a feed that has them.
+async fn manual_tuner_ids(pool: &SqlitePool) -> Result<Vec<String>, String> {
+    Ok(crate::tuner_epg::channels(pool)
+        .await
+        .map_err(db_err)?
+        .into_iter()
+        .filter_map(|c| epg_id(c.manual_epg_id.as_deref()))
+        .collect())
+}
 
 /// Resolve every still-unresolved catalog channel against the external feed's
 /// aliases: the tentative matches and the ids worth keeping programmes for.
@@ -647,6 +686,7 @@ async fn ingest_external(
     let mut stage = Stage::new(pool).await?;
     let mut defs: Vec<ChannelDef> = Vec::new();
     let mut candidates: Option<(HashSet<String>, Vec<Match>)> = None;
+    let mut tuner_matches: Vec<(i64, String, &'static str)> = Vec::new();
     let mut stored = 0;
     while let Some(batch) = feed.next().await? {
         defs.extend(batch.channels);
@@ -657,7 +697,13 @@ async fn ingest_external(
         // order). Resolve once, and let the parser skip every channel nobody
         // wants (~92% of this feed's programmes).
         if candidates.is_none() {
-            let c = resolve_against_external(pool, &defs).await?;
+            let mut c = resolve_against_external(pool, &defs).await?;
+            // Antenna channels: their own matcher, and whatever an admin
+            // set by hand.
+            let ids: HashSet<String> = defs.iter().filter_map(|d| epg_id(Some(&d.id))).collect();
+            tuner_matches = match_tuner_channels(pool, &defs, &ids).await?;
+            c.0.extend(tuner_matches.iter().map(|m| m.1.clone()));
+            c.0.extend(manual_tuner_ids(pool).await?);
             feed.keep_channels(
                 c.0.iter()
                     .chain(west)
@@ -722,6 +768,17 @@ async fn ingest_external(
         .await
         .map_err(db_err)?
         .rows_affected();
+    // An antenna match counts once the feed really delivered its schedule.
+    let mut tuner_matched = 0;
+    for (stream_id, id, by) in tuner_matches {
+        if kept.last_stop.contains_key(&id) || staged.ids.contains(&id) || fed.contains(&id) {
+            crate::tuner_epg::set_match(pool, stream_id, &id, by, &iso(now))
+                .await
+                .map_err(db_err)?;
+            tuner_matched += 1;
+        }
+    }
+    let matched = matched + tuner_matched;
     fed.extend(staged.ids.iter().cloned());
     Ok(ExternalResult {
         url: url.to_string(),
@@ -731,6 +788,31 @@ async fn ingest_external(
         ids_replaced: Some(staged.replaced),
         placeholders_dropped: Some(staged.placeholders),
         error: None,
+    })
+}
+
+/// How often an antenna-only install (no provider account, so no catalog
+/// sync to ride on) refreshes its guide, and how long after boot the first
+/// refresh waits for the tuners' lineups.
+const GUIDE_ONLY_EVERY: Duration = Duration::from_secs(6 * 3600);
+const GUIDE_ONLY_FIRST: Duration = Duration::from_secs(60);
+
+/// The guide refresh for an install with tuners and no provider account:
+/// [`refresh`] on its own timer. With a provider account the catalog sync
+/// calls `refresh` and this is not spawned.
+pub fn spawn_guide_only(
+    pool: SqlitePool,
+    cfg: std::sync::Arc<Config>,
+) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        tokio::time::sleep(GUIDE_ONLY_FIRST).await;
+        loop {
+            match refresh(&pool, &cfg, Utc::now()).await {
+                Ok(_) => tracing::info!("antenna guide refreshed"),
+                Err(e) => tracing::error!(error = e, "antenna guide refresh failed"),
+            }
+            tokio::time::sleep(GUIDE_ONLY_EVERY).await;
+        }
     })
 }
 
@@ -747,10 +829,20 @@ pub async fn refresh(pool: &SqlitePool, cfg: &Config, now: DateTime<Utc>) -> Res
         .execute(pool)
         .await
         .map_err(db_err)?;
-    let (provider, defs, stored) =
+    // No provider account (an antenna-only install): the external feeds are
+    // the whole guide. With an account, its feed failing still fails the sync.
+    let (provider, defs, stored) = if crate::xtream::Creds::from_config(cfg).is_ok() {
         tokio::time::timeout(EPG_WALL_TIMEOUT, ingest_provider(pool, cfg, now))
             .await
-            .map_err(|_| "epg_wall_timeout".to_string())??;
+            .map_err(|_| "epg_wall_timeout".to_string())??
+    } else {
+        let none = Staged {
+            ids: HashSet::new(),
+            replaced: 0,
+            placeholders: 0,
+        };
+        (none, Vec::new(), 0)
+    };
     tracing::info!(
         programmes = stored,
         ids_replaced = provider.replaced,
@@ -770,7 +862,17 @@ pub async fn refresh(pool: &SqlitePool, cfg: &Config, now: DateTime<Utc>) -> Res
 
     let mut with_epg = provider.ids.clone();
     with_epg.extend(west.ids.iter().cloned());
-    resolve_epg_channels(pool, &defs, with_epg).await?;
+    resolve_epg_channels(pool, &defs, with_epg.clone()).await?;
+    // Antenna channels start each sync from their manual ids alone and are
+    // matched again, the provider's feed first.
+    let tuner_before = crate::tuner_epg::reset_matches(pool, &iso(now))
+        .await
+        .map_err(db_err)?;
+    for (stream_id, id, by) in match_tuner_channels(pool, &defs, &with_epg).await? {
+        crate::tuner_epg::set_match(pool, stream_id, &id, by, &iso(now))
+            .await
+            .map_err(db_err)?;
+    }
 
     // Third-party feeds fill what the provider omits; never an id the provider
     // just delivered.
@@ -784,6 +886,9 @@ pub async fn refresh(pool: &SqlitePool, cfg: &Config, now: DateTime<Utc>) -> Res
             tracing::warn!(result = ?r, "external epg failed");
         }
     }
+    crate::tuner_epg::restore_matches(pool, &tuner_before, &iso(now))
+        .await
+        .map_err(db_err)?;
     bump_generation();
     Ok(stored)
 }
@@ -894,6 +999,232 @@ mod tests {
             .await
             .unwrap()
     }
+    // ---- antenna channels ----------------------------------------------------------
+
+    const T: i64 = crate::tuner::TUNER_ID_BASE;
+
+    async fn tuner_channel(p: &SqlitePool, id: i64, number: &str, name: &str) {
+        sqlx::query(
+            "INSERT INTO channels (stream_id, num, name, category_id, fetched_at, source, guide_number)
+             VALUES (?1, ?1, ?2, 1, '2026-10-15T00:00:00.000Z', 'tuner', ?3)",
+        )
+        .bind(id)
+        .bind(name)
+        .bind(number)
+        .execute(p)
+        .await
+        .unwrap();
+    }
+
+    /// An over-the-air listing: channels state their numbers, several names each.
+    fn ota_feed(channels: &[(&str, &[&str])], progs: &[(&str, &str, &str, &str)]) -> String {
+        let mut out = String::from("<tv>");
+        for (id, names) in channels {
+            out += &format!("<channel id=\"{id}\">");
+            for n in *names {
+                out += &format!("<display-name>{n}</display-name>");
+            }
+            out += "</channel>";
+        }
+        let bare = xml(&[], progs);
+        out + bare.split_once("<tv>").unwrap().1
+    }
+
+    /// No provider account at all: only tuners and the external feeds.
+    fn antenna_cfg(panel: &Panel, external: &[&str]) -> Config {
+        let urls: Vec<String> = external.iter().map(|p| panel.url(p)).collect();
+        test_config(&[("IPTV_EXTERNAL_EPG_URLS", &urls.join(","))])
+    }
+
+    async fn tuner_guide(p: &SqlitePool, id: i64) -> (Option<String>, Option<String>) {
+        let g = crate::tuner_epg::channels(p)
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|g| g.stream_id == id)
+            .unwrap();
+        (g.epg_id().map(String::from), g.matched_by)
+    }
+
+    #[tokio::test]
+    async fn an_antenna_only_install_gets_its_guide_from_the_external_feeds() {
+        let (p, _d) = db().await;
+        let panel = Panel::start().await;
+        tuner_channel(&p, T + 5001, "5.1", "WEWS-HD").await;
+        tuner_channel(&p, T + 5002, "5.2", "Grit").await;
+        tuner_channel(&p, T + 8001, "8.1", "FOX").await;
+        // Another market's station on a number the feed gives to someone else.
+        tuner_channel(&p, T + 9001, "9.1", "KSTP-HD").await;
+        let feed = |extra: &str| {
+            ota_feed(
+                &[
+                    ("I5.1.wews", &["5.1 WEWS-HD", "5.1", "ABC"]),
+                    ("I5.2.wews", &["5.2 GRIT", "5.2"]),
+                    ("I8.1.wjw", &["8.1 WJW", "WJW FOX 8"]),
+                    ("I9.1.kxyz", &["9.1 KXYZ", "9.1"]),
+                    ("I99.1.none", &["99.1 NOBODY"]),
+                ],
+                &[
+                    ("I5.1.wews", "04:00", "05:00", "News"),
+                    ("I5.1.wews", "05:00", "06:00", extra),
+                    ("I5.2.wews", "04:00", "06:00", "Western"),
+                    ("I8.1.wjw", "04:00", "05:00", "Fox Show"),
+                    ("I9.1.kxyz", "04:00", "05:00", "Elsewhere"),
+                    ("I99.1.none", "04:00", "05:00", "Unwanted"),
+                ],
+            )
+        };
+        panel.set_feed("/ota.xml", feed("Late Show"));
+        let before = generation();
+        // No provider feed is asked for, and its absence is not an error.
+        assert_eq!(
+            refresh(&p, &antenna_cfg(&panel, &["/ota.xml"]), now()).await,
+            Ok(0)
+        );
+        assert_eq!(panel.feed_hits(), ["/ota.xml"]);
+        assert!(generation() > before, "the rule expander is told");
+
+        assert_eq!(resolved(&p, T + 5001).await.as_deref(), Some("i5.1.wews"));
+        assert_eq!(
+            tuner_guide(&p, T + 5001).await,
+            (Some("i5.1.wews".into()), Some("number+callsign".into()))
+        );
+        assert_eq!(
+            tuner_guide(&p, T + 5002).await.1.as_deref(),
+            Some("number+name")
+        );
+        assert_eq!(
+            tuner_guide(&p, T + 8001).await.1.as_deref(),
+            Some("number+affiliation")
+        );
+        assert_eq!(
+            schedule(&p, "i5.1.wews").await,
+            rows(&[("04:00", "News"), ("05:00", "Late Show")])
+        );
+        assert_eq!(
+            schedule(&p, "i8.1.wjw").await,
+            rows(&[("04:00", "Fox Show")])
+        );
+        // Not matched: reported as such, never put on 9.1's listing, and
+        // nothing is stored for channels nobody is on.
+        assert_eq!(resolved(&p, T + 9001).await, None);
+        assert_eq!(tuner_guide(&p, T + 9001).await, (None, None));
+        assert!(schedule(&p, "i9.1.kxyz").await.is_empty());
+        assert!(schedule(&p, "i99.1.none").await.is_empty());
+
+        // Set by hand: in force at once, and the next sync brings its schedule.
+        assert!(
+            crate::tuner_epg::set_manual(&p, T + 9001, Some("i9.1.kxyz"), "t")
+                .await
+                .unwrap()
+        );
+        assert_eq!(resolved(&p, T + 9001).await.as_deref(), Some("i9.1.kxyz"));
+        panel.set_feed("/ota.xml", feed("Later Show"));
+        refresh(&p, &antenna_cfg(&panel, &["/ota.xml"]), now())
+            .await
+            .unwrap();
+        assert_eq!(
+            schedule(&p, "i9.1.kxyz").await,
+            rows(&[("04:00", "Elsewhere")])
+        );
+        assert_eq!(resolved(&p, T + 9001).await.as_deref(), Some("i9.1.kxyz"));
+        // The others were matched again, with the feed's new schedule.
+        assert_eq!(resolved(&p, T + 5001).await.as_deref(), Some("i5.1.wews"));
+        assert_eq!(schedule(&p, "i5.1.wews").await[1].1, "Later Show");
+        // A manual id wins over what the sync would match.
+        crate::tuner_epg::set_manual(&p, T + 5002, Some("I8.1.WJW"), "t")
+            .await
+            .unwrap();
+        refresh(&p, &antenna_cfg(&panel, &["/ota.xml"]), now())
+            .await
+            .unwrap();
+        assert_eq!(resolved(&p, T + 5002).await.as_deref(), Some("i8.1.wjw"));
+        // Cleared: back to the automatic match.
+        crate::tuner_epg::set_manual(&p, T + 5002, None, "t")
+            .await
+            .unwrap();
+        crate::tuner_epg::set_manual(&p, T + 9001, None, "t")
+            .await
+            .unwrap();
+        assert_eq!(resolved(&p, T + 9001).await, None);
+        refresh(&p, &antenna_cfg(&panel, &["/ota.xml"]), now())
+            .await
+            .unwrap();
+        assert_eq!(resolved(&p, T + 5002).await.as_deref(), Some("i5.2.wews"));
+        // Not a tuner channel: nothing to set.
+        assert!(
+            !crate::tuner_epg::set_manual(&p, 42, Some("x"), "t")
+                .await
+                .unwrap()
+        );
+    }
+
+    #[tokio::test]
+    async fn a_feed_that_is_down_for_one_sync_does_not_blank_the_antenna_guide() {
+        let (p, _d) = db().await;
+        let panel = Panel::start().await;
+        tuner_channel(&p, T + 5001, "5.1", "WEWS-HD").await;
+        panel.set_feed(
+            "/ota.xml",
+            ota_feed(
+                &[("I5.1.wews", &["5.1 WEWS-HD"])],
+                &[("I5.1.wews", "04:00", "05:00", "News")],
+            ),
+        );
+        let cfg = antenna_cfg(&panel, &["/ota.xml"]);
+        refresh(&p, &cfg, now()).await.unwrap();
+        assert_eq!(resolved(&p, T + 5001).await.as_deref(), Some("i5.1.wews"));
+        panel.set_feed_status("/ota.xml", 503);
+        // An external feed never fails the sync, and the match is kept while
+        // its programmes are still to come.
+        assert_eq!(refresh(&p, &cfg, now()).await, Ok(0));
+        assert_eq!(resolved(&p, T + 5001).await.as_deref(), Some("i5.1.wews"));
+        assert_eq!(schedule(&p, "i5.1.wews").await, rows(&[("04:00", "News")]));
+        // Once the schedule has run out there is nothing left to show.
+        let later = at("2026-10-16T12:00");
+        assert_eq!(refresh(&p, &cfg, later).await, Ok(0));
+        assert_eq!(resolved(&p, T + 5001).await, None);
+    }
+
+    #[tokio::test]
+    async fn antenna_channels_match_a_callsign_keyed_feed_and_never_by_name_alone() {
+        let (p, _d) = db().await;
+        let panel = Panel::start().await;
+        tuner_channel(&p, T + 5001, "5.1", "WEWS-HD").await;
+        tuner_channel(&p, T + 5002, "5.2", "WEWS-DT2").await;
+        tuner_channel(&p, T + 5003, "5.3", "Laff").await;
+        // An Xtream channel beside them still resolves by name as before.
+        channel(&p, 7, "US: Laff", None).await;
+        panel.set_feed(
+            "/keyed.xml",
+            ota_feed(
+                &[
+                    ("WEWS-DT.us", &["WEWS-DT"]),
+                    ("WEWS-DT2.us", &["WEWS-DT2"]),
+                    ("Laff.us", &["Laff"]),
+                ],
+                &[
+                    ("WEWS-DT.us", "04:00", "05:00", "Main"),
+                    ("WEWS-DT2.us", "04:00", "05:00", "Sub"),
+                    ("Laff.us", "04:00", "05:00", "National Laff"),
+                ],
+            ),
+        );
+        refresh(&p, &antenna_cfg(&panel, &["/keyed.xml"]), now())
+            .await
+            .unwrap();
+        assert_eq!(resolved(&p, T + 5001).await.as_deref(), Some("wews-dt.us"));
+        assert_eq!(resolved(&p, T + 5002).await.as_deref(), Some("wews-dt2.us"));
+        assert_eq!(
+            tuner_guide(&p, T + 5001).await.1.as_deref(),
+            Some("callsign")
+        );
+        // "Laff" on 5.3 is not given the national Laff.us listing on its name
+        // alone; the Xtream channel of that name is.
+        assert_eq!(resolved(&p, T + 5003).await, None);
+        assert_eq!(resolved(&p, 7).await.as_deref(), Some("laff.us"));
+    }
+
     fn cfg(panel: &Panel, external: &[&str]) -> Config {
         let urls: Vec<String> = external.iter().map(|p| panel.url(p)).collect();
         let urls = if urls.is_empty() {

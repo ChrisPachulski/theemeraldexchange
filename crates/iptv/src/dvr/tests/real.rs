@@ -169,10 +169,50 @@ async fn frame_hashes(file: &std::path::Path) -> Vec<String> {
 }
 
 /// One running service instance on its own runtime.
-struct Service {
+pub(super) struct Service {
     rt: Option<tokio::runtime::Runtime>,
-    state: AppState,
-    pool: SqlitePool,
+    pub(super) state: AppState,
+    pub(super) pool: SqlitePool,
+}
+
+/// A service instance on its own runtime, on the database in `db` and the
+/// recordings directory `rec_dir`.
+pub(super) async fn boot_service(
+    db: &std::path::Path,
+    rec_dir: &str,
+    extra: &[(&str, &str)],
+) -> Service {
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .unwrap();
+    let db_path = db.join("iptv.db").to_string_lossy().into_owned();
+    let mut pairs = vec![
+        ("MEDIA_INTERNAL_PRINCIPAL_MODE", "enforce"),
+        ("INTERNAL_PRINCIPAL_SECRET", PRINCIPAL_SECRET),
+        ("DVR_ENABLED", "1"),
+        ("DVR_DIR", rec_dir),
+        ("IPTV_FFMPEG_BIN", "ffmpeg"),
+        ("XTREAM_USERNAME", "u"),
+        ("XTREAM_PASSWORD", "p"),
+    ];
+    pairs.extend_from_slice(extra);
+    let config = Arc::new(test_config(&pairs));
+    let (state, pool) = rt
+        .spawn(async move {
+            let pool = crate::db::open(&db_path).await.unwrap();
+            let state = AppState::new(pool.clone(), config);
+            spawn_scheduler(pool.clone(), state.dvr.clone().unwrap(), TICK_EVERY);
+            (state, pool)
+        })
+        .await
+        .unwrap();
+    Service {
+        rt: Some(rt),
+        state,
+        pool,
+    }
 }
 
 struct World {
@@ -192,41 +232,12 @@ impl World {
     /// Boot the service: open the database, start the recorder and the
     /// scheduler (whose first tick resumes anything in flight).
     async fn boot(&self) -> Service {
-        let rt = tokio::runtime::Builder::new_multi_thread()
-            .worker_threads(2)
-            .enable_all()
-            .build()
-            .unwrap();
-        let db_path = self
-            .db
-            .path()
-            .join("iptv.db")
-            .to_string_lossy()
-            .into_owned();
-        let config = Arc::new(test_config(&[
-            ("MEDIA_INTERNAL_PRINCIPAL_MODE", "enforce"),
-            ("INTERNAL_PRINCIPAL_SECRET", PRINCIPAL_SECRET),
-            ("DVR_ENABLED", "1"),
-            ("DVR_DIR", self.rec_dir.as_str()),
-            ("IPTV_FFMPEG_BIN", "ffmpeg"),
-            ("XTREAM_HOST", self.air.base.as_str()),
-            ("XTREAM_USERNAME", "u"),
-            ("XTREAM_PASSWORD", "p"),
-        ]));
-        let (state, pool) = rt
-            .spawn(async move {
-                let pool = crate::db::open(&db_path).await.unwrap();
-                let state = AppState::new(pool.clone(), config);
-                spawn_scheduler(pool.clone(), state.dvr.clone().unwrap(), TICK_EVERY);
-                (state, pool)
-            })
-            .await
-            .unwrap();
-        Service {
-            rt: Some(rt),
-            state,
-            pool,
-        }
+        boot_service(
+            self.db.path(),
+            &self.rec_dir,
+            &[("XTREAM_HOST", self.air.base.as_str())],
+        )
+        .await
     }
 
     /// A recording of the next `secs` seconds, no padding.
@@ -286,17 +297,17 @@ impl Drop for Service {
 
 impl Service {
     /// The process dies: nothing runs again, ffmpeg is SIGKILLed.
-    fn crash(self) {}
+    pub(super) fn crash(self) {}
 
-    fn rt(&self) -> &tokio::runtime::Runtime {
+    pub(super) fn rt(&self) -> &tokio::runtime::Runtime {
         self.rt.as_ref().unwrap()
     }
 
-    async fn row(&self, id: &str) -> Recording {
+    pub(super) async fn row(&self, id: &str) -> Recording {
         get_recording(&self.pool, id).await.unwrap().unwrap()
     }
 
-    async fn completed(&self, id: &str) -> Recording {
+    pub(super) async fn completed(&self, id: &str) -> Recording {
         let start = Instant::now();
         loop {
             let row = self.row(id).await;
@@ -310,7 +321,7 @@ impl Service {
     }
 
     /// GET the play route (optionally a byte range) through the router.
-    async fn play(&self, id: &str, range: Option<&str>) -> (StatusCode, Bytes) {
+    pub(super) async fn play(&self, id: &str, range: Option<&str>) -> (StatusCode, Bytes) {
         let mut req = axum::http::Request::builder()
             .uri(format!("/api/dvr/recordings/{id}/play"))
             .header(header::AUTHORIZATION, bearer("plex:42", "user"));

@@ -505,6 +505,48 @@ async fn new_only_rules_skip_repeats_and_all_rules_take_them() {
 }
 
 #[tokio::test]
+async fn a_rule_changed_to_new_only_drops_the_repeats_it_had_scheduled() {
+    let (pool, _d, rec) = world().await;
+    let mut fresh = se("14:00", 1, 5);
+    fresh.is_new = true;
+    let mut old = se("15:00", 1, 2);
+    old.is_repeat = true;
+    // New at 16:00 with its own repeat at 22:00: one episode, wanted.
+    let mut first = se("16:00", 1, 6);
+    first.is_new = true;
+    let mut again = se("22:00", 1, 6);
+    again.is_repeat = true;
+    // A repeat already being recorded is left to finish.
+    let mut on_air = se("11:50", 1, 3);
+    on_air.is_repeat = true;
+    air(&pool, &[on_air, fresh, old, first, again]).await;
+    let all = rule(&pool, json!({})).await;
+    expand(&pool, &rec, t(NOW)).await.unwrap();
+    assert_eq!(
+        starts(&slots(&pool).await),
+        ["11:50", "14:00", "15:00", "16:00"]
+    );
+    let running = at_start(&pool, "11:50").await;
+    set(&pool, &running.id, "status = 'recording'").await;
+    let only_new = parse_rule(&json!({ "new_only": true }), Some(&all)).unwrap();
+    save_rule(&pool, &only_new, t(NOW)).await.unwrap();
+    let report = expand(&pool, &rec, t(NOW)).await.unwrap();
+    assert_eq!((report.removed, report.created), (1, 0), "{report:?}");
+    assert_eq!(
+        slots(&pool).await,
+        [
+            ("11:50".into(), "recording".into()),
+            ("14:00".into(), "scheduled".into()),
+            ("16:00".into(), "scheduled".into()),
+        ]
+    );
+    assert!(!expand(&pool, &rec, t(NOW)).await.unwrap().changed());
+    // Back to all episodes: the repeat is scheduled again.
+    save_rule(&pool, &all, t(NOW)).await.unwrap();
+    assert_eq!(expand(&pool, &rec, t(NOW)).await.unwrap().created, 1);
+}
+
+#[tokio::test]
 async fn a_new_only_rule_takes_the_repeat_of_an_episode_it_lost() {
     // The first showing was missed (a conflict, an outage); on a short guide
     // the repeat only shows up afterwards, flagged as a repeat.
@@ -1372,6 +1414,10 @@ async fn conflicts_show_on_the_recording_and_the_conflicts_route_days_ahead() {
     assert_eq!(c["conflicts"][0]["recording"]["title"], "Quiz");
     assert_eq!(c["conflicts"][0]["lost_to"]["title"], "Film");
     assert_eq!(c["conflicts"][0]["reason"], "no_tuner");
+    // The source it is on has one tuner in all; nothing else is airing it.
+    assert_eq!(c["conflicts"][0]["tuner_count"], 1);
+    assert_eq!(c["conflicts"][0]["source_group"], "provider");
+    assert_eq!(c["conflicts"][0]["airings"], json!([]));
     let trimmed = c["trimmed"].as_array().unwrap();
     assert_eq!(trimmed.len(), 2);
     assert_eq!(trimmed[0]["recording"]["title"], "Film");
@@ -1584,4 +1630,230 @@ async fn cancelling_a_rules_episode_keeps_it_cancelled_until_the_row_is_deleted(
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].status, "scheduled");
     assert_ne!(rows[0].id, id);
+}
+
+#[tokio::test]
+async fn a_conflict_lists_the_episodes_other_airings() {
+    let a = series_app(&[("IPTV_MAX_UPSTREAM_CONNECTIONS", "1")]).await;
+    channel(&a.pool, 9, "Seven SD", SHOW).await;
+    let (first, repeat, other) = (hours_from_now(48), hours_from_now(52), hours_from_now(56));
+    let mut rerun = show(&repeat, 1, 1);
+    rerun.is_repeat = true;
+    air(&a.pool, &[show(&first, 1, 1), rerun, show(&other, 1, 2)]).await;
+    // A one-off of the episode's first showing, and a film that outranks it.
+    let one_off = |channel: i64, title: &str, start: &str, priority: i64| {
+        json!({
+            "channel_stream_id": channel, "channel_name": "c", "title": title,
+            "start_utc": start, "stop_utc": iso(t(start) + chrono::TimeDelta::minutes(30)),
+            "priority": priority,
+        })
+        .to_string()
+    };
+    a.post(&one_off(8, "Film", &first, 9)).await;
+    let lost = a.post(&one_off(7, "The Show", &first, 0)).await.json();
+    assert_eq!(lost["recording"]["season"], 1, "picked up from the guide");
+    assert!(!lost["recording"]["conflict"].is_null());
+    let c = a.get("/api/dvr/conflicts").await.json();
+    let airings = c["conflicts"][0]["airings"].as_array().unwrap().clone();
+    // The repeat of the same episode, on each channel carrying it, soonest
+    // first; not episode 2, and not the showing it is already on.
+    assert_eq!(airings.len(), 3, "{airings:?}");
+    assert_eq!(airings[0]["start_utc"], first.as_str());
+    assert_eq!(
+        airings[0]["channel_stream_id"], 9,
+        "the same showing on the other feed"
+    );
+    assert_eq!(airings[1]["start_utc"], repeat.as_str());
+    assert_eq!(airings[1]["is_repeat"], true);
+    assert_eq!(
+        (
+            airings[1]["season"].as_i64(),
+            airings[1]["episode"].as_i64()
+        ),
+        (Some(1), Some(1))
+    );
+    assert_eq!(airings[2]["start_utc"], repeat.as_str());
+    assert!(airings.iter().all(|x| x["start_utc"] != other.as_str()));
+}
+
+#[tokio::test]
+async fn preview_from_a_guide_entry_matches_as_the_saved_rule_will_and_has_its_own_budget() {
+    // Two changes a minute; previews are not counted against them.
+    let a = app_cfg(
+        "enforce",
+        "1",
+        &[
+            ("ARR_MUTATE_RATE_CAPACITY", "2"),
+            ("ARR_MUTATE_RATE_REFILL", "2"),
+        ],
+    )
+    .await;
+    channel(&a.pool, 7, "Seven", SHOW).await;
+    let (first, second, third) = (hours_from_now(2), hours_from_now(4), hours_from_now(6));
+    let series = |start: &str, ep: i64, title: &str, id: &str| GuideRow {
+        title: Some(title.into()),
+        series_id: Some(id.into()),
+        ..show(start, 1, ep)
+    };
+    air(
+        &a.pool,
+        &[
+            series(&first, 1, "The Show", "01234567"),
+            // The feed retitles it; the series id still says it is the show.
+            series(&second, 2, "The Show: Live", "01234567"),
+            // Another series with the same title.
+            series(&third, 1, "The Show", "07654321"),
+        ],
+    )
+    .await;
+    let preview = |body: Value| {
+        let (a, body) = (&a, body.to_string());
+        async move { a.admin(Method::POST, "/api/dvr/rules/preview", &body).await }
+    };
+    // By title alone: the same-titled other series too, not the retitled one.
+    let by_title = preview(json!({ "title": "The Show", "channel_stream_id": 7 }))
+        .await
+        .json();
+    let starts = |v: &Value| -> Vec<String> {
+        v["airings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|x| x["start_utc"].as_str().unwrap().to_string())
+            .collect()
+    };
+    assert_eq!(starts(&by_title), [first.clone(), third.clone()]);
+    // From the guide entry: by its series id, as "record series" saves it.
+    let from = json!({ "channel_stream_id": 7, "start_utc": first });
+    let by_series = preview(from.clone()).await;
+    assert_eq!(by_series.status, StatusCode::OK);
+    assert_eq!(starts(&by_series.json()), [first.clone(), second.clone()]);
+    assert!(
+        by_series.json()["airings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|x| x["scheduled"] == false)
+    );
+    for (body, status, code) in [
+        (
+            json!({ "channel_stream_id": 7, "start_utc": hours_from_now(3) }),
+            StatusCode::NOT_FOUND,
+            "programme_not_found",
+        ),
+        (
+            json!({ "channel_stream_id": 7, "start_utc": "soon" }),
+            StatusCode::BAD_REQUEST,
+            "invalid_time",
+        ),
+        (
+            json!({ "start_utc": first }),
+            StatusCode::BAD_REQUEST,
+            "invalid_channel",
+        ),
+        (json!({ "id": "nope" }), StatusCode::NOT_FOUND, "not_found"),
+    ] {
+        let r = preview(body.clone()).await;
+        assert_eq!(
+            (r.status, r.json()["error"].as_str()),
+            (status, Some(code)),
+            "{body}"
+        );
+    }
+    // Many previews in, a change still goes through: separate budgets.
+    for _ in 0..10 {
+        assert_eq!(preview(from.clone()).await.status, StatusCode::OK);
+    }
+    let made = a
+        .admin(
+            Method::POST,
+            "/api/dvr/rules/from-programme",
+            &from.to_string(),
+        )
+        .await;
+    assert_eq!(made.status, StatusCode::CREATED);
+    let made = made.json();
+    let id = made["rule"]["id"].as_str().unwrap();
+    assert_eq!(
+        starts(&json!({ "airings": made["recordings"] })),
+        [first.clone(), second.clone()]
+    );
+    // The saved rule's preview: what it has scheduled, marked, and what a
+    // change would add (here: nothing new).
+    let saved = preview(json!({ "id": id })).await.json();
+    let list = saved["airings"].as_array().unwrap();
+    assert_eq!(starts(&saved), [first.clone(), second.clone()]);
+    assert!(
+        list.iter()
+            .all(|x| x["scheduled"] == true && x["status"] == "scheduled")
+    );
+    assert_eq!(list[0]["recording_id"], made["recordings"][0]["id"]);
+    assert_eq!(list[0]["would_record"], true);
+    // Previews are limited too, on their own count.
+    let mut limited = false;
+    for _ in 0..80 {
+        if preview(json!({ "id": id })).await.status == StatusCode::TOO_MANY_REQUESTS {
+            limited = true;
+            break;
+        }
+    }
+    assert!(limited);
+    // Only an admin previews.
+    let r = a
+        .call(
+            Method::POST,
+            "/api/dvr/rules/preview",
+            Some(("plex:7", "user")),
+            &[],
+            "{}",
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
+async fn a_programme_already_on_air_is_recorded_from_now_and_marked_partial() {
+    // The API takes it: started twenty minutes ago, forty to go.
+    let a = series_app(&[]).await;
+    let now = Utc::now();
+    let body = json!({
+        "channel_stream_id": 7, "channel_name": "Seven", "title": "On Now",
+        "start_utc": iso(now - chrono::TimeDelta::minutes(20)),
+        "stop_utc": iso(now + chrono::TimeDelta::minutes(40)),
+    })
+    .to_string();
+    let res = a.post(&body).await;
+    assert_eq!(res.status, StatusCode::CREATED, "{:?}", res.body);
+    assert_eq!(res.json()["recording"]["status"], "scheduled");
+    // One that has ended is still refused.
+    let over = json!({
+        "channel_stream_id": 7, "channel_name": "Seven", "title": "Over",
+        "start_utc": iso(now - chrono::TimeDelta::minutes(60)),
+        "stop_utc": iso(now - chrono::TimeDelta::minutes(1)),
+    })
+    .to_string();
+    assert_eq!(a.post(&over).await.json()["error"], "already_ended");
+
+    // Recorded from now on, and honest about the start it missed: the
+    // programme is 11:00-13:00, the clock says 12:00.
+    let hands = Hands::at(NOW);
+    let r = rig_clock(TICKER, hands.clock(), &[]).await;
+    let row = sched(&r.pool, 7, S11, S13).await;
+    tick(&r.pool, &r.rec, t(NOW)).await.unwrap();
+    assert_eq!(status(&r.pool, &row.id).await.status, "recording");
+    let dir = r.stub.rec_dir();
+    wait_for(|| records(&captured(&dir, &row.id)).len() >= 3).await;
+    hands.set(AFTER_WINDOW);
+    tick(&r.pool, &r.rec, t(AFTER_WINDOW)).await.unwrap();
+    let got = status(&r.pool, &row.id).await;
+    assert_eq!(got.status, "completed");
+    assert!(got.partial);
+    let cov: journal::Coverage =
+        serde_json::from_str(got.coverage_json.as_deref().unwrap()).unwrap();
+    let first = &cov.gaps[0];
+    assert_eq!(first.reason, "not_started");
+    assert_eq!(first.start, t(S11).timestamp_millis());
+    // An hour was gone before it began (less what the first write is
+    // credited with).
+    assert!(first.stop - first.start >= 3_590_000, "{first:?}");
 }

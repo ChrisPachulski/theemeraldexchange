@@ -73,6 +73,11 @@ main {
   position: relative;
   z-index: 1;
 }
+/* <main>'s stacking context also traps the dialogs opened inside it, so the
+   fixed nav painted over their header (and, on a phone, took its taps). */
+main:has(.iptv-conn-modal, .iptv-guide-modal) {
+  z-index: calc(var(--z-nav) + 1);
+}
 
 /* Constellation overlay — fixed behind content. Drifts slowly via transform.
    Pure decoration. Pointer-events disabled. Honors prefers-reduced-motion. */

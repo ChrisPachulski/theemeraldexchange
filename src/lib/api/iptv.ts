@@ -15,7 +15,7 @@ function cleanParams(params?: QueryParams): Record<string, string | number | boo
   return Object.keys(out).length > 0 ? out : undefined
 }
 
-async function get<T>(path: string, params?: QueryParams, opts?: RequestOpts): Promise<T> {
+export async function get<T>(path: string, params?: QueryParams, opts?: RequestOpts): Promise<T> {
   const { signal, timeout } = withTimeout(opts)
   let res: Response
   try {
@@ -34,10 +34,15 @@ async function get<T>(path: string, params?: QueryParams, opts?: RequestOpts): P
   return res.json() as Promise<T>
 }
 
-async function post<T>(path: string, body?: unknown, opts?: RequestOpts): Promise<T> {
+export async function post<T>(
+  path: string,
+  body?: unknown,
+  opts?: RequestOpts,
+  method: 'POST' | 'PUT' = 'POST',
+): Promise<T> {
   const { signal, timeout } = withTimeout(opts)
   const init: RequestInit = {
-    method: 'POST',
+    method,
     credentials: 'include',
     signal,
   }
@@ -169,7 +174,14 @@ export type CategoryDto = {
   parent_id: number
 }
 
-export type ChannelDto = {
+/** On rows from a network tuner (antenna); absent on provider channels. */
+export type AntennaFields = {
+  source?: string
+  /** The broadcast channel number, "5.1". */
+  guide_number?: string | null
+}
+
+export type ChannelDto = AntennaFields & {
   stream_id: number
   num: number
   name: string
@@ -197,7 +209,7 @@ export type EpgNowRow = {
   next: EpgProgrammeDto | null
 }
 
-export type EpgGridDto = {
+export type EpgGridDto = AntennaFields & {
   stream_id: number
   num: number
   name: string

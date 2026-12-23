@@ -346,8 +346,8 @@ impl FakeRecorder {
     }
 }
 
-impl Recorder for FakeRecorder {
-    fn start(&self, rec: &Recording, until: DateTime<Utc>) -> Result<Option<String>, String> {
+impl FakeRecorder {
+    fn start_now(&self, rec: &Recording, until: DateTime<Utc>) -> Result<Option<String>, String> {
         if self.throw_on_start {
             return Err("spawn_failed".into());
         }
@@ -358,6 +358,16 @@ impl Recorder for FakeRecorder {
         self.started.lock().unwrap().push(rec.id.clone());
         self.run.lock().unwrap().insert(rec.id.clone());
         Ok(Some(format!("/rec/{}.ts", rec.id)))
+    }
+}
+
+impl Recorder for FakeRecorder {
+    fn start(
+        &self,
+        rec: &Recording,
+        until: DateTime<Utc>,
+    ) -> impl Future<Output = Result<Option<String>, String>> + Send {
+        std::future::ready(self.start_now(rec, until))
     }
     fn stop(&self, id: &str) -> impl Future<Output = ()> + Send {
         self.stopped.lock().unwrap().push(id.into());
@@ -649,9 +659,8 @@ async fn rig_tuned(run: &str, clock: Clock, extra: &[(&str, &str)], tuning: Tuni
     let state = AppState::new(pool.clone(), config.clone());
     let rec = FfmpegRecorder::with_clock(
         pool.clone(),
-        &config,
-        state.streams.tracker.clone(),
-        state.streams.live.remux.clone(),
+        config.clone(),
+        state.streams.clone(),
         clock,
         tuning,
     );
@@ -884,7 +893,7 @@ async fn an_exit_after_a_cancel_keeps_cancelled_and_removes_the_parts() {
     mark_status(&r.pool, &row.id, "cancelled", None, None, t(NOW))
         .await
         .unwrap();
-    assert!(r.rec.start(&row, t(S13)).unwrap().is_some());
+    assert!(r.rec.start(&row, t(S13)).await.unwrap().is_some());
     assert_eq!(r.exited(&row.id).await.status, "cancelled");
     assert!(!r.rec.file_path_for(&row.id).exists());
 }
@@ -1096,7 +1105,7 @@ async fn defers_when_the_tracker_is_full_of_vod_sessions() {
 async fn the_slot_is_released_when_ffmpeg_exits_and_heartbeats_while_it_runs() {
     let r = rig("exit 0\n", AFTER_WINDOW, &[]).await;
     let row = sched(&r.pool, 9, S11, S13).await;
-    assert!(r.rec.start(&row, t(S13)).unwrap().is_some());
+    assert!(r.rec.start(&row, t(S13)).await.unwrap().is_some());
     r.exited(&row.id).await;
     assert!(!r.slot_held(&row.id));
 
@@ -1767,6 +1776,8 @@ mod range_props {
     }
 }
 
+#[cfg(feature = "requires-ffmpeg")]
+mod antenna;
 mod crash;
 #[cfg(feature = "requires-ffmpeg")]
 mod real;
