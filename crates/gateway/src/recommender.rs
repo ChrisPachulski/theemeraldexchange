@@ -372,6 +372,45 @@ pub async fn score_once<T: DeserializeOwned>(
         .unwrap_or_else(|_| Err(fail("This operation was aborted".into(), None)))
 }
 
+/// POST a JSON body to the sidecar and parse its JSON reply (`/tonight` and
+/// its watch-history backfill).
+pub async fn post_json<T: DeserializeOwned>(
+    st: &AppState,
+    path: &str,
+    req: &impl Serialize,
+    caller: Option<&Caller>,
+    timeout: Duration,
+) -> Result<T, RecommenderError> {
+    let fail = |message: String, status| RecommenderError { message, status };
+    let send = async {
+        let res = st
+            .upstream
+            .client()
+            .post(url(st, path))
+            .headers(headers(st, caller).await)
+            .json(req)
+            .send()
+            .await
+            .map_err(|e| fail(e.without_url().to_string(), None))?;
+        let status = res.status();
+        let body = res
+            .bytes()
+            .await
+            .map_err(|e| fail(e.without_url().to_string(), None))?;
+        if !status.is_success() {
+            let code = status.as_u16();
+            return Err(fail(
+                format!("recommender {path} {code}: {}", head(&body)),
+                Some(code),
+            ));
+        }
+        serde_json::from_slice(&body).map_err(|e| fail(e.to_string(), None))
+    };
+    tokio::time::timeout(timeout, send)
+        .await
+        .unwrap_or_else(|_| Err(fail("timed out".into(), None)))
+}
+
 /// The admin funnel (impressions to added/clicked plus dot feedback). The
 /// caller needs the payload, so this fails instead of swallowing; the body
 /// passes through as the sidecar wrote it once it parses as JSON.

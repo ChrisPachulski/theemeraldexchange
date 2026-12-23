@@ -9,6 +9,7 @@
 
 pub mod events;
 pub mod score;
+pub mod tonight;
 pub mod validate;
 
 use std::sync::Arc;
@@ -50,6 +51,7 @@ pub fn router(state: AppState) -> Router {
         .route("/events/impressions/seen", post(events::seen))
         .route("/events/rejection", post(events::rejection))
         .route("/events/rejection/clear", post(events::clear_rejection))
+        .merge(tonight::routes())
         .fallback(|| async { ApiError::Detail(StatusCode::NOT_FOUND, "Not Found".into()) })
         .method_not_allowed_fallback(|| async {
             ApiError::Detail(StatusCode::METHOD_NOT_ALLOWED, "Method Not Allowed".into())

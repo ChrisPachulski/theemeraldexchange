@@ -50,6 +50,7 @@ pub fn router() -> Router<AppState> {
         )
         .merge(crate::recommender::router())
         .merge(crate::syncplay::router())
+        .merge(crate::tonight::router())
 }
 
 // --- shared helpers -----------------------------------------------------------

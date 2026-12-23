@@ -75,12 +75,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let port = config.port;
     let listener = tokio::net::TcpListener::bind(("0.0.0.0", port)).await?;
     tracing::info!("backend listening on http://localhost:{port}");
-    axum::serve(
-        listener,
-        gateway::router(AppState::new(pool.clone(), config)),
-    )
-    .with_graceful_shutdown(shutdown_signal())
-    .await?;
+    let state = AppState::new(pool.clone(), config);
+    // Members' finished titles reach the recommender without anyone asking.
+    let history = gateway::tonight::spawn_reconcile(state.clone());
+    axum::serve(listener, gateway::router(state))
+        .with_graceful_shutdown(shutdown_signal())
+        .await?;
+    if let Some(history) = history {
+        history.abort();
+    }
     sweep.abort();
     snapshots.abort();
     pool.close().await;
