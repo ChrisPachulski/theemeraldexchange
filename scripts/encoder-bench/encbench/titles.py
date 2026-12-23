@@ -141,7 +141,13 @@ def bundle(out_dir, parts=None):
         if name.startswith("grade-") and name.endswith(".json"):
             with open(os.path.join(out_dir, name), encoding="utf-8") as fh:
                 doc["grades"][name[len("grade-"):-len(".json")]] = json.load(fh)
-    text = json.dumps(doc, indent=1, sort_keys=True) + "\n"
+    # First in the file: the one number the evening is for, from the tuning
+    # titles and, separately, from the sealed ones nobody tuned on.
+    doc = {"hevc_vs_h264": {
+        "tuning": (doc["summary"] or {}).get("headline"),
+        "sealed": next((g.get("headline") for g in doc["grades"].values()), None),
+    }, **doc}
+    text = json.dumps(doc, indent=1) + "\n"
     private = os.path.join(out_dir, "private")
     for name in os.listdir(private) if os.path.isdir(private) else []:
         if not name.endswith("title-map.json"):

@@ -30,6 +30,48 @@ def title_records(title, klass, hevc_ratio, scenes=(0, 1)):
     return out
 
 
+class HeadlineTest(unittest.TestCase):
+    def test_one_number_with_a_t_interval_across_titles(self):
+        records = (title_records("t1", "a", 0.6) + title_records("t2", "b", 0.8)
+                   + title_records("t3", "c", 0.5))
+        h = report.headline(records)
+        # Ratios 0.6, 0.8, 0.5: logs average -0.4757, sd 0.2370, t(2 df) 4.303
+        # -> +-0.5887, back to percent. Never below -100%, whatever the spread.
+        self.assertEqual((h["bits_change_pct"], h["titles"], h["scenes"]), (-37.9, 3, 6))
+        self.assertAlmostEqual(h["ci95_pct"][0], -65.5, places=1)
+        self.assertAlmostEqual(h["ci95_pct"][1], 12.0, places=1)
+        self.assertEqual(h["range_pct"], [-50.0, -20.0])
+        self.assertIn("38% fewer bits", h["text"])
+
+    def test_one_title_has_no_interval_and_none_says_so(self):
+        h = report.headline(title_records("t1", "a", 1.1))
+        self.assertEqual((h["bits_change_pct"], h["ci95_pct"]), (10.0, None))
+        self.assertIn("10% more bits", h["text"])
+        only_h264 = [r for r in title_records("t1", "a", 1.1) if r["family"] != "hevc"]
+        self.assertEqual(report.headline(only_h264)["text"], "HEVC was not measured.")
+        self.assertIsNone(report.headline([])["bits_change_pct"])
+
+    def test_a_fallback_family_counts_as_hevc_when_the_first_choice_failed(self):
+        records = [dict(r, family="hevc-vbr") if r["family"] == "hevc" else r
+                   for r in title_records("t1", "a", 0.7)]
+        h = report.headline(records)
+        self.assertEqual((h["family"], h["bits_change_pct"]), ("hevc-vbr", -30.0))
+
+    def test_an_arm_cut_off_by_the_window_does_not_shrink_the_comparison(self):
+        records = title_records("t1", "a", 0.6, scenes=(0, 1, 2, 3))
+        records.append(rec("t1", "a", 0, "hevc-1000", "hevc", 1000, 60))
+        self.assertEqual(report.headline(records)["scenes"], 4)
+
+    def test_curves_that_never_meet_are_counted_not_hidden(self):
+        records = title_records("t1", "a", 0.6) + [
+            dict(r, title="t2", vmaf=dict(r["vmaf"], mean=r["vmaf"]["mean"] / 3))
+            if r["family"] == "hevc" else dict(r, title="t2")
+            for r in title_records("t1", "a", 0.6)]
+        h = report.headline(records)
+        self.assertEqual(h["titles"], 1)
+        self.assertEqual(sum(h["titles_not_comparable"].values()), 1)
+
+
 class ReportTest(unittest.TestCase):
     def test_bd_rate_and_bits_at_equal_quality(self):
         summary = report.summarise(title_records("t1", "animation", 0.6), "h264", (93.0,))

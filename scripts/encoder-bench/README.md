@@ -87,6 +87,14 @@ titles files themselves list paths, so keep them next to it.
 
 ## The rate-quality numbers
 
+- The headline (`hevc_vs_h264` at the top of the evening's results file): the
+  bits HEVC needs against today's H.264 at equal VMAF, 1080p, as the
+  geometric mean of the per-title BD-rates with a 95 % Student's t interval
+  (on the log ratios) across titles. The
+  tuning titles and the sealed ones are reported separately. With few titles
+  the interval is wide; that is the honest width. One title gives none.
+- `frame_offset_corrected` is not an error count: those scenes were a frame
+  apart between the two ffmpeg builds and were re-paired before scoring.
 - An RD curve is one family's arms inside one group (picture size), for one
   title, averaged over the scenes every arm of that title and group finished.
 - Family `h264` is today's encoder with only the rate changed. The baseline
