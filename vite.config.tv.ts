@@ -116,6 +116,11 @@ export function tvCssSource(css: string, tokens: Map<string, string>, report: Cs
   // color-mix() of static colours, but inside a value that also holds a
   // var() (a layered box-shadow) it would only step oklch() down to lab().
   out = out.replace(/oklch\([^()]*\)/gi, (expr) => oklchToRgb(expr) ?? expr)
+  // Dynamic viewport units (Chromium 108) do not exist on the 2022 sets,
+  // where a declaration using one is dropped whole: the guide loses its
+  // height and stops scrolling inside itself. A TV has no collapsing browser
+  // bars, so the plain unit is the same length.
+  out = out.replace(/(\d)(?:d|s|l)(vh|vw)\b/g, '$1$2')
   return out
     .replace(/(font-size\s*:\s*)([^;{}!]+)/g, (all, head: string, value: string) => {
       const next = flooredFontSize(value)

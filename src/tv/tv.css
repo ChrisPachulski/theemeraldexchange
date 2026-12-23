@@ -123,12 +123,44 @@ html.tv a[target='_blank'] {
   display: none;
 }
 
-/* ── Hover-only affordances ───────────────────────────────────────────────
-   Anything revealed on :hover must also be revealed for focus. */
+/* ── Hover-only and :focus-visible-only affordances ───────────────────────
+   A remote has no hover, and the 2022 sets (Chromium 85) do not know
+   :focus-visible, :is() or :has(): a rule that needs one is dropped there.
+   What such rules reveal is shown for plain :focus here, or always. */
 html.tv .epg-guide__chan-fav,
-html.tv .media-card__actions,
-html.tv .trending__card-actions {
+html.tv .feedback-dots,
+html.tv .trending__dismiss {
   opacity: 1;
+}
+
+html.tv .trending__card:focus .trending__reason {
+  opacity: 1;
+  max-height: 3.5em;
+}
+
+html.tv .detail__episode--play:focus .detail__episode-thumb::after,
+html.tv .add-series__info:focus::after {
+  opacity: 1;
+}
+
+html.tv .detail__episode--play:focus .detail__episode-thumb-num {
+  opacity: 0;
+}
+
+/* Dynamic viewport units (dvh) are dropped by Chromium < 108; the plain unit
+   is the same length on a TV. (The TV build rewrites every one at build
+   time; these cover TV mode on the regular build for the two that change
+   behaviour: the guide scrolls inside its own box.) */
+html.tv .epg-guide {
+  height: calc(100vh - 12.5rem);
+}
+
+html.tv .epg-guide-wrap {
+  max-height: max(380px, calc(100vh - var(--hero-pad-top) - 6rem));
+}
+
+html.tv .epg-guide-wrap .epg-guide {
+  height: auto;
 }
 
 /* ── TV layers: on-screen keyboard and option list ────────────────────── */
