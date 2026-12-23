@@ -159,7 +159,7 @@ jobs:
           mkdir -p "$nas/appdata/exchange-backend/media-core-db" "$nas/library/movies" "$nas/health"
           docker run --rm --user 0 --entrypoint ffmpeg -v "$nas/library/movies:/o" "$IMAGE" \
             -hide_banner -loglevel error -f lavfi -i testsrc2=s=640x360:r=24 \
-            -f lavfi -i sine=frequency=440 -t 620 -c:v mpeg2video -q:v 5 -c:a aac /o/secret-title-1.mkv
+            -f lavfi -i sine=frequency=440 -t 620 -vf noise=alls=14:allf=t -c:v mpeg2video -q:v 5 -c:a aac /o/secret-title-1.mkv
           db="$nas/appdata/exchange-backend/media-core-db/media.db"
           for m in crates/media-core/migrations/*.sql; do sqlite3 "$db" < "$m"; done
           for i in 1 2 3 4; do
@@ -194,9 +194,11 @@ jobs:
           assert all(d["parts"][p] in ("ok", "stopped-early") for p in ("baseline", "sweep", "sealed"))
           assert d["summary"]["counts"]["ok"] > 0, "nothing was measured"
           assert d["grades"], "no sealed grade"
-          bd = [c["bd_rate"] for c in d["grades"]["evening"]["classes"].values()] if "classes" in d["grades"]["evening"] else d["grades"]
-          print("sealed grade:", json.dumps(bd)[:1500])
-          assert "hevc" in json.dumps(d["summary"]) and "hevc" in json.dumps(d["grades"]), "HEVC was never reached"
+          hevc = lambda doc: [g["bd_rate_pct"]["hevc"] for c in doc["classes"].values()
+                              for g in c.values() if "hevc" in g.get("bd_rate_pct", {})]
+          print("HEVC against H.264, tuning:", hevc(d["summary"]))
+          print("HEVC against H.264, sealed:", hevc(d["grades"]["evening"]))
+          assert hevc(d["summary"]) and hevc(d["grades"]["evening"]), "HEVC was never compared"
           assert "secret" not in text.lower() and "/media" not in text
           PY
 
