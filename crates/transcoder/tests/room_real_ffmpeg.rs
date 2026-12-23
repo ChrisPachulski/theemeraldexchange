@@ -9,7 +9,9 @@ use std::path::Path;
 use std::process::Command;
 use std::sync::Arc;
 
-use media_core::room::{FilterMatrix, Layout, RoomMatrix, aac_kbps, float_wav};
+use media_core::room::{
+    FilterMatrix, FirProbe, Layout, PlayableRoom, RoomMatrix, aac_kbps, float_wav,
+};
 use transcoder::args::{HwEncoder, ffmpeg_args};
 use transcoder::plan::{AudioOp, SegmentFormat, SubtitleOp, TranscodePlan, VideoOp};
 
@@ -96,7 +98,19 @@ fn plan(audio: AudioOp, extra_audio: Vec<(usize, AudioOp)>) -> TranscodePlan {
     }
 }
 
-fn corrected(room: &Arc<RoomMatrix>, source_channels: i64) -> AudioOp {
+/// The filters, ready for the ffmpeg under test: its `afir` is measured first,
+/// as the service does.
+fn room(layout: Layout, m: &FilterMatrix) -> Arc<PlayableRoom> {
+    let probe = FirProbe::new(ffmpeg_bin());
+    let gain = tokio::runtime::Runtime::new()
+        .unwrap()
+        .block_on(probe.gain())
+        .expect("this ffmpeg can play a correction");
+    println!("{gain:?}");
+    Arc::new(PlayableRoom::new(RoomMatrix::new(layout, m).unwrap(), gain))
+}
+
+fn corrected(room: &Arc<PlayableRoom>, source_channels: i64) -> AudioOp {
     AudioOp::RoomCorrected {
         source_channels,
         bitrate_kbps: aac_kbps(room.layout()),
@@ -234,7 +248,7 @@ fn a_known_matrix_gives_its_response_in_every_speaker() {
     let tmp = tempfile::tempdir().unwrap();
     let film = film(tmp.path(), 6, &[(6, tones(6, 6))]);
     let m = known(Layout::Surround51, 4096, 1024);
-    let room = Arc::new(RoomMatrix::new(Layout::Surround51, &m).unwrap());
+    let room = room(Layout::Surround51, &m);
     let list = play(
         tmp.path(),
         "s",
@@ -284,7 +298,7 @@ fn an_identity_matrix_costs_no_more_than_the_codec() {
     let mut m = FilterMatrix::identity(6, 2048);
     m.data.rotate_right(700);
     m.latency_samples = 700;
-    let room = Arc::new(RoomMatrix::new(Layout::Surround51, &m).unwrap());
+    let room = room(Layout::Surround51, &m);
     let ours = play(
         tmp.path(),
         "s",
@@ -347,11 +361,11 @@ fn sound_stays_in_sync_from_the_start_and_after_a_seek() {
     let mut m = FilterMatrix::identity(6, 16_384);
     m.data.rotate_right(4096);
     m.latency_samples = 4096;
-    let surround = Arc::new(RoomMatrix::new(Layout::Surround51, &m).unwrap());
+    let surround = room(Layout::Surround51, &m);
     let mut m = FilterMatrix::identity(2, 16_384);
     m.data.rotate_right(4096);
     m.latency_samples = 4096;
-    let stereo = Arc::new(RoomMatrix::new(Layout::Stereo, &m).unwrap());
+    let stereo = room(Layout::Stereo, &m);
 
     // 8 is on a keyframe (every 2 s), 9 is not.
     for (start, near) in [(0u64, 5.0), (8, 7.0), (9, 7.0)] {
@@ -384,11 +398,9 @@ fn every_source_layout_reaches_the_right_speakers() {
     let tmp = tempfile::tempdir().unwrap();
     // 5.1 and stereo in one film, through a 5.1 and a 2.0 profile.
     let film = film(tmp.path(), 5, &[(6, tones(6, 5)), (2, tones(2, 5))]);
-    let room = |layout: Layout| {
-        Arc::new(RoomMatrix::new(layout, &FilterMatrix::identity(layout.channels(), 64)).unwrap())
-    };
+    let identity = |layout: Layout| room(layout, &FilterMatrix::identity(layout.channels(), 64));
     for layout in [Layout::Surround51, Layout::Stereo] {
-        let room = room(layout);
+        let room = identity(layout);
         let both = plan(corrected(&room, 6), vec![(1, corrected(&room, 2))]);
         let list = play(tmp.path(), &format!("in{layout}"), &film, &both, 0);
         let n = layout.channels();
@@ -425,7 +437,7 @@ fn a_loud_mix_is_held_below_full_scale() {
     let loud: Vec<f32> = tones(6, 4).iter().map(|s| s * 9.0).collect();
     let film = film(tmp.path(), 4, &[(6, loud)]);
     let m = FilterMatrix::identity(2, 64);
-    let room = Arc::new(RoomMatrix::new(Layout::Stereo, &m).unwrap());
+    let room = room(Layout::Stereo, &m);
     let list = play(
         tmp.path(),
         "s",
@@ -439,4 +451,44 @@ fn a_loud_mix_is_held_below_full_scale() {
         .fold(0.0f64, |p, s| p.max(s.abs()));
     println!("5.1 at -1 dBFS per channel folded to 2.0: peak {peak:.3}");
     assert!(peak < 1.0, "{peak}");
+}
+
+/// ffmpeg 5.1's limiter returns garbage once it limits three or more channels
+/// at a time. Every speaker is driven 3 dB over full scale here.
+#[test]
+fn limiting_a_surround_mix_keeps_every_speaker_clean() {
+    if !have_ffmpeg() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let film = film(tmp.path(), 5, &[(6, tones(6, 5))]);
+    let mut m = FilterMatrix::identity(6, 64);
+    m.data.iter_mut().for_each(|t| *t *= 14.0);
+    let room = room(Layout::Surround51, &m);
+    let list = play(
+        tmp.path(),
+        "s",
+        &film,
+        &plan(corrected(&room, 6), Vec::new()),
+        0,
+    );
+    let mut dirt = 0.0f64;
+    for (c, x) in decode(&list, 0, 6).iter().enumerate() {
+        let level = tone(x, TONES[c], 2);
+        // Between the ends: AAC rings where a tone starts at full level.
+        let steady = &x[RATE / 2..4 * RATE];
+        let peak = steady.iter().fold(0.0f64, |p, s| p.max(s.abs()));
+        let power = x[2 * RATE..3 * RATE].iter().map(|s| s * s).sum::<f64>() / RATE as f64;
+        let rest = (power / (level * level / 2.0) - 1.0).max(0.0).sqrt();
+        dirt = dirt.max(rest);
+        assert!(
+            peak < 0.95 && level > 0.7,
+            "{c}: level {level}, peak {peak}"
+        );
+        assert!(rest < 0.15, "{c}: {rest:.3} of the level is something else");
+    }
+    println!(
+        "5.1 limited by 3 dB: at most {:.1}% distortion",
+        dirt * 100.0
+    );
 }

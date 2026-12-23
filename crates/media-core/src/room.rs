@@ -5,15 +5,26 @@
 //!
 //! The graph convolves every non-silent input/output pair in ONE `afir`:
 //! `pan` copies each source channel once per pair, `afir` filters pair `k`
-//! with channel `k` of an impulse-response WAV, and a second `pan` sums the
-//! pairs into the speakers.
+//! with channel `k` of an impulse-response WAV, and `pan` sums the pairs into
+//! the speakers.
 //!
-//! `afir` rescales its impulse responses by default, and the option that
-//! turns this off differs between ffmpeg releases. Every response is therefore
-//! stored with an absolute sum of 1, which makes that rescaling a no-op, and
-//! its real gain is applied in the second `pan`.
+//! How loud `afir` plays is not the same everywhere:
+//! - By default it rescales its impulse responses, and the option that turns
+//!   this off differs between ffmpeg releases. Every response is therefore
+//!   stored with an absolute sum of 1, which makes that rescaling a no-op, and
+//!   its real gain is applied in the second `pan`.
+//! - ffmpeg 5.1 also plays everything twice as loud, whatever the options. So
+//!   the gain left over is measured, not assumed: [`FirProbe`] runs a short
+//!   known signal through the very binary that will play the film, and the
+//!   second `pan` divides the result out. A [`RoomMatrix`] has no graph; only a
+//!   [`PlayableRoom`], which needs that measurement, does.
+//!
+//! `alimiter` runs on one or two channels at a time: in 5.1 (and before) it
+//! returns garbage, wrong signs included, as soon as it limits three or more.
 
 use std::fmt::Write as _;
+use std::process::Stdio;
+use std::time::Duration;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
@@ -21,6 +32,7 @@ use room_correction::SAMPLE_RATE;
 pub use room_correction::{FilterMatrix, Layout};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use tokio::io::AsyncWriteExt as _;
 
 use crate::capability::ClientCaps;
 use crate::models::AudioTrack;
@@ -29,6 +41,10 @@ use crate::models::AudioTrack;
 pub const MAX_TAPS: usize = 32_768;
 /// Longest filter delay accepted: one second.
 const MAX_LATENCY: usize = SAMPLE_RATE as usize;
+
+/// `afir` in ffmpeg 5.1 returns noise for responses under 8 samples; shorter
+/// ones are padded with silence to this.
+const MIN_IMPULSE: usize = 64;
 
 /// Limiter look-ahead. `alimiter` delays the sound by `attack` less one sample.
 const LIMITER_ATTACK_MS: usize = 5;
@@ -212,11 +228,253 @@ impl RoomMatrix {
 
     /// The impulse responses as a 48 kHz float WAV, one channel per pair.
     pub fn impulse_wav(&self) -> Vec<u8> {
-        let mut samples = Vec::with_capacity(self.taps * self.pairs.len());
-        for t in 0..self.taps {
-            samples.extend(self.pairs.iter().map(|p| p.taps[t]));
+        let length = self.taps.max(MIN_IMPULSE);
+        let mut samples = Vec::with_capacity(length * self.pairs.len());
+        for t in 0..length {
+            let at = |p: &Pair| p.taps.get(t).copied().unwrap_or(0.0);
+            samples.extend(self.pairs.iter().map(at));
         }
         float_wav(self.pairs.len(), &samples)
+    }
+}
+
+/// What one ffmpeg's `afir` multiplies the sound by. Comes from a
+/// [`FirProbe`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FirGain(f32);
+
+impl FirGain {
+    /// `None` for a gain no correction can be built on.
+    pub fn new(gain: f32) -> Option<FirGain> {
+        (1.0 / 16.0..=16.0).contains(&gain).then_some(FirGain(gain))
+    }
+}
+
+/// Measures the `afir` of one ffmpeg binary, once per process, when a corrected
+/// sound is first asked for.
+#[derive(Debug)]
+pub struct FirProbe {
+    ffmpeg_bin: String,
+    /// `None` inside: ffmpeg ran, and its `afir` cannot be used.
+    found: tokio::sync::OnceCell<Option<FirGain>>,
+}
+
+impl FirProbe {
+    pub fn new(ffmpeg_bin: impl Into<String>) -> FirProbe {
+        FirProbe {
+            ffmpeg_bin: ffmpeg_bin.into(),
+            found: tokio::sync::OnceCell::new(),
+        }
+    }
+
+    /// A probe that has already answered, for tests without an ffmpeg.
+    pub fn known(gain: FirGain) -> FirProbe {
+        FirProbe {
+            ffmpeg_bin: String::new(),
+            found: tokio::sync::OnceCell::new_with(Some(Some(gain))),
+        }
+    }
+
+    /// The gain, or `None` when correction is unavailable: play the original.
+    /// A verdict is kept; an ffmpeg that could not be run is tried again.
+    pub async fn gain(&self) -> Option<FirGain> {
+        let found = self.found.get_or_try_init(|| async {
+            let gain = measure_fir_gain(&self.ffmpeg_bin).await?;
+            match &gain {
+                Ok(gain) => tracing::info!(gain = gain.0, "measured ffmpeg's afir"),
+                Err(e) => tracing::error!(
+                    error = %e,
+                    "room correction unavailable: this ffmpeg's afir is unusable"
+                ),
+            }
+            Ok::<_, String>(gain.ok())
+        });
+        match found.await {
+            Ok(gain) => *gain,
+            Err(e) => {
+                tracing::warn!(error = %e, "room correction unavailable: afir was not measured");
+                None
+            }
+        }
+    }
+}
+
+const PROBE_TIMEOUT: Duration = Duration::from_secs(3);
+/// More than one `afir` block (8192 samples).
+const PROBE_SAMPLES: usize = 12_288;
+/// Allowed relative error, of the gain and of the shape. ffmpeg's is under 1e-6.
+const PROBE_TOLERANCE: f64 = 1e-3;
+
+/// One known signal and what `afir` should make of it. Interleaved as sent to
+/// ffmpeg: the sound's channels, then the impulse response of each.
+struct ProbeCase {
+    channels: usize,
+    taps: usize,
+    input: Vec<f32>,
+    /// Interleaved, at a gain of 1.
+    want: Vec<f64>,
+}
+
+impl ProbeCase {
+    fn new(channels: usize, taps: usize, response: impl Fn(usize, usize) -> f64) -> ProbeCase {
+        const CLICKS: [(usize, f64); 3] = [(100, 0.5), (4000, -0.25), (9000, 0.125)];
+        let mut input = vec![0.0; PROBE_SAMPLES * channels * 2];
+        let mut want = vec![0.0; PROBE_SAMPLES * channels];
+        for c in 0..channels {
+            let raw: Vec<f64> = (0..taps).map(|t| response(c, t)).collect();
+            let sum: f64 = raw.iter().map(|x| x.abs()).sum();
+            for (t, x) in raw.iter().enumerate() {
+                input[t * channels * 2 + channels + c] = (x / sum) as f32;
+            }
+            for (at, level) in CLICKS {
+                let level = level / (c + 1) as f64;
+                input[at * channels * 2 + c] = level as f32;
+                for (t, x) in raw.iter().enumerate().take(PROBE_SAMPLES - at) {
+                    want[(at + t) * channels + c] += level * x / sum;
+                }
+            }
+        }
+        ProbeCase {
+            channels,
+            taps,
+            input,
+            want,
+        }
+    }
+
+    /// The gain of every channel, or why the output is not the input filtered.
+    fn gains(&self, got: &[f32]) -> Result<Vec<f64>, String> {
+        if got.len() != self.want.len() {
+            return Err(format!("{} samples for {}", got.len(), self.want.len()));
+        }
+        (0..self.channels)
+            .map(|c| {
+                let pairs = || {
+                    let got = got.iter().skip(c).step_by(self.channels);
+                    let want = self.want.iter().skip(c).step_by(self.channels);
+                    got.map(|g| f64::from(*g)).zip(want.copied())
+                };
+                let power: f64 = pairs().map(|(_, w)| w * w).sum();
+                let gain = pairs().map(|(g, w)| g * w).sum::<f64>() / power;
+                let error: f64 = pairs().map(|(g, w)| (g - gain * w).powi(2)).sum();
+                let error = (error / power).sqrt() / gain.abs();
+                // Written so that NaN fails.
+                if error < PROBE_TOLERANCE {
+                    Ok(gain)
+                } else {
+                    Err(format!("channel {c} is not the filtered input ({error})"))
+                }
+            })
+            .collect()
+    }
+}
+
+/// Two channel counts, lengths and shapes: a gain that depends on any of them
+/// cannot be divided out.
+fn probe_cases() -> [ProbeCase; 2] {
+    let decay = |c: usize, t: usize| {
+        let sign = if (t * (c + 3)) % 7 < 3 { -1.0 } else { 1.0 };
+        sign * (-(t as f64) / (40.0 + 30.0 * c as f64)).exp()
+    };
+    let hum = |c: usize, t: usize| (t as f64 * 0.01 * (c + 1) as f64).cos() * 0.9 + 0.1;
+    [ProbeCase::new(2, 512, decay), ProbeCase::new(3, 3000, hum)]
+}
+
+fn agreed_gain(gains: &[f64]) -> Result<FirGain, String> {
+    let first = *gains.first().ok_or("no gain")?;
+    if gains
+        .iter()
+        .any(|g| (g / first - 1.0).abs() > PROBE_TOLERANCE)
+    {
+        return Err(format!("the gain is not constant: {gains:?}"));
+    }
+    FirGain::new(first as f32).ok_or_else(|| format!("a gain of {first}"))
+}
+
+/// Outer `Err`: ffmpeg did not run. Inner `Err`: it did, and is unusable.
+async fn measure_fir_gain(ffmpeg_bin: &str) -> Result<Result<FirGain, String>, String> {
+    let [a, b] = tokio::task::spawn_blocking(probe_cases)
+        .await
+        .map_err(|e| e.to_string())?;
+    let (got_a, got_b) = tokio::try_join!(run_probe(ffmpeg_bin, &a), run_probe(ffmpeg_bin, &b))?;
+    let judge = || {
+        let mut gains = a.gains(&got_a?)?;
+        gains.extend(b.gains(&got_b?)?);
+        agreed_gain(&gains)
+    };
+    Ok(judge())
+}
+
+async fn run_probe(ffmpeg_bin: &str, case: &ProbeCase) -> Result<Result<Vec<f32>, String>, String> {
+    let n = case.channels;
+    let pick = |from: usize| -> String { (0..n).map(|c| format!("|c{c}=c{}", from + c)).collect() };
+    let graph = format!(
+        "[0:a:0]asplit=2[a][b];[a]pan={n}C{}[sound];\
+         [b]pan={n}C{},atrim=end_sample={}[impulses];[sound][impulses]afir",
+        pick(0),
+        pick(n),
+        case.taps,
+    );
+    let mut child = tokio::process::Command::new(ffmpeg_bin)
+        .args(["-hide_banner", "-v", "error", "-f", "f32le", "-ar"])
+        .args([&SAMPLE_RATE.to_string(), "-ac", &(n * 2).to_string()])
+        .args(["-i", "pipe:0", "-filter_complex", &graph])
+        .args(["-c:a", "pcm_f32le", "-f", "f32le", "pipe:1"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .map_err(|e| format!("{ffmpeg_bin}: {e}"))?;
+    let mut stdin = child.stdin.take().ok_or("no stdin")?;
+    let input: Vec<u8> = case.input.iter().flat_map(|s| s.to_le_bytes()).collect();
+    let feed = async move {
+        // An ffmpeg that stops reading says why by itself.
+        let _ = stdin.write_all(&input).await;
+    };
+    let both = async { tokio::join!(feed, child.wait_with_output()).1 };
+    let out = tokio::time::timeout(PROBE_TIMEOUT, both)
+        .await
+        .map_err(|_| "timed out".to_string())?
+        .map_err(|e| e.to_string())?;
+    if !out.status.success() {
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        return Ok(Err(format!("ffmpeg {}: {}", out.status, stderr.trim())));
+    }
+    Ok(Ok(out
+        .stdout
+        .chunks_exact(4)
+        .map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+        .collect()))
+}
+
+/// A profile's filters with the measured gain of the ffmpeg that will play
+/// them. Equality is that of the filters.
+#[derive(Clone, Debug)]
+pub struct PlayableRoom {
+    matrix: RoomMatrix,
+    fir_gain: FirGain,
+}
+
+impl PartialEq for PlayableRoom {
+    fn eq(&self, other: &Self) -> bool {
+        self.matrix == other.matrix
+    }
+}
+
+impl Eq for PlayableRoom {}
+
+impl std::ops::Deref for PlayableRoom {
+    type Target = RoomMatrix;
+
+    fn deref(&self) -> &RoomMatrix {
+        &self.matrix
+    }
+}
+
+impl PlayableRoom {
+    pub fn new(matrix: RoomMatrix, fir_gain: FirGain) -> PlayableRoom {
+        PlayableRoom { matrix, fir_gain }
     }
 
     /// Filter graph from `source` (a stream of `source_channels` channels) and
@@ -233,27 +491,25 @@ impl RoomMatrix {
         out: &str,
         tag: usize,
     ) -> String {
-        let used: Vec<(usize, &Pair, &str)> = self
-            .pairs
+        let RoomMatrix {
+            layout,
+            pairs,
+            latency,
+            ..
+        } = &self.matrix;
+        let names = layout.channel_names();
+        let used: Vec<(usize, &Pair, &str)> = pairs
             .iter()
             .enumerate()
             .filter_map(|(k, p)| {
-                let name = self.layout.channel_names()[p.input];
-                source_mix(self.layout, name, source_channels).map(|mix| (k, p, mix))
+                source_mix(*layout, names[p.input], source_channels).map(|mix| (k, p, mix))
             })
             .collect();
-        let names = self.layout.channel_names();
-        let speakers: Vec<&str> = match self.layout {
-            Layout::Stereo => names.to_vec(),
-            // ffmpeg's `5.1`, the layout AAC encodes, calls the surrounds BL/BR.
-            Layout::Surround51 => vec!["FL", "FR", "FC", "LFE", "BL", "BR"],
-            Layout::Surround71 => names.to_vec(),
-        };
-        let delay = self.latency + LIMITER_DELAY;
+        let delay = latency + LIMITER_DELAY;
 
         let mut g = String::new();
         let mut impulse_label = impulses.to_string();
-        if used.len() < self.pairs.len() {
+        if used.len() < pairs.len() {
             // This source leaves some inputs silent: don't convolve them.
             impulse_label = format!("room{tag}i");
             let _ = write!(g, "[{impulses}]pan={}C", used.len());
@@ -271,29 +527,71 @@ impl RoomMatrix {
         for (c, (_, _, mix)) in used.iter().enumerate() {
             let _ = write!(g, "|c{c}={mix}");
         }
-        let _ = write!(g, "[room{tag}a];[room{tag}a][{impulse_label}]afir,pan=");
-        g.push_str(match self.layout {
-            Layout::Stereo => "stereo",
-            Layout::Surround51 => "5.1",
-            Layout::Surround71 => "7.1",
-        });
-        for (o, speaker) in speakers.iter().enumerate() {
-            let sum: Vec<String> = used
+        let _ = write!(g, "[room{tag}a];[room{tag}a][{impulse_label}]afir");
+
+        let sum = |output: usize| -> String {
+            let parts: Vec<String> = used
                 .iter()
                 .enumerate()
-                .filter(|(_, (_, p, _))| p.output == o)
-                .map(|(c, (_, p, _))| format!("{:.9}*c{c}", p.gain))
+                .filter(|(_, (_, p, _))| p.output == output)
+                .map(|(c, (_, p, _))| format!("{:.9}*c{c}", p.gain / self.fir_gain.0))
                 .collect();
-            if sum.is_empty() {
-                let _ = write!(g, "|{speaker}=0*c0");
+            if parts.is_empty() {
+                "0*c0".into()
             } else {
-                let _ = write!(g, "|{speaker}={}", sum.join("+"));
+                parts.join("+")
+            }
+        };
+        let limiter = format!(
+            "alimiter=limit={LIMITER_CEILING}:attack={LIMITER_ATTACK_MS}:release=50:level=0"
+        );
+        // Left and right share a limiter, so limiting does not move the image.
+        let groups: &[&[usize]] = match layout {
+            Layout::Stereo => &[&[0, 1]],
+            Layout::Surround51 => &[&[0, 1], &[2], &[3], &[4, 5]],
+            Layout::Surround71 => &[&[0, 1], &[2], &[3], &[4, 5], &[6, 7]],
+        };
+        let speakers = |group: &[usize]| match group {
+            [l, r] => format!("pan=stereo|FL={}|FR={},{limiter}", sum(*l), sum(*r)),
+            [c, ..] => format!("pan=mono|FC={},{limiter}", sum(*c)),
+            [] => String::new(),
+        };
+        if let [all] = groups {
+            let _ = write!(g, ",{}", speakers(all));
+        } else {
+            let _ = write!(g, ",asplit={}", groups.len());
+            for n in 0..groups.len() {
+                let _ = write!(g, "[room{tag}s{n}]");
+            }
+            for (n, group) in groups.iter().enumerate() {
+                let _ = write!(g, ";[room{tag}s{n}]{}[room{tag}l{n}]", speakers(group));
+            }
+            g.push(';');
+            for n in 0..groups.len() {
+                let _ = write!(g, "[room{tag}l{n}]");
+            }
+            let _ = write!(
+                g,
+                "join=inputs={}:channel_layout={layout}:map=",
+                groups.len()
+            );
+            for (n, group) in groups.iter().enumerate() {
+                for (c, &output) in group.iter().enumerate() {
+                    // ffmpeg's `5.1`, the layout AAC encodes, calls the
+                    // surrounds BL and BR.
+                    let speaker = match (layout, names[output]) {
+                        (Layout::Surround51, "SL") => "BL",
+                        (Layout::Surround51, "SR") => "BR",
+                        (_, name) => name,
+                    };
+                    let bar = if output == 0 { "" } else { "|" };
+                    let _ = write!(g, "{bar}{n}.{c}-{speaker}");
+                }
             }
         }
         let _ = write!(
             g,
-            ",alimiter=limit={LIMITER_CEILING}:attack={LIMITER_ATTACK_MS}:release=50:level=0,\
-             atrim=start_sample={delay},asetpts=PTS-{delay}/SR/TB[{out}]"
+            ",atrim=start_sample={delay},asetpts=PTS-{delay}/SR/TB[{out}]"
         );
         g
     }
@@ -394,10 +692,11 @@ pub fn client_fits(layout: Layout, caps: &ClientCaps) -> bool {
 mod tests {
     use super::*;
 
-    fn delta(layout: Layout) -> RoomMatrix {
+    fn delta(layout: Layout, fir_gain: f32) -> PlayableRoom {
         let mut m = FilterMatrix::identity(layout.channels(), 4);
         m.latency_samples = 1;
-        RoomMatrix::new(layout, &m).unwrap()
+        let matrix = RoomMatrix::new(layout, &m).unwrap();
+        PlayableRoom::new(matrix, FirGain::new(fir_gain).unwrap())
     }
 
     fn wire(m: &FilterMatrix, layout: Layout) -> RoomWire {
@@ -419,7 +718,7 @@ mod tests {
     #[test]
     fn stereo_graph_snapshot() {
         assert_eq!(
-            delta(Layout::Stereo).graph("0:a:1", 6, "1:a:0", "out", 0),
+            delta(Layout::Stereo, 1.0).graph("0:a:1", 6, "1:a:0", "out", 0),
             "[0:a:1]aresample=48000,apad=pad_len=240,pan=2C\
              |c0=FL+0.707107*FC+0.707107*SL+0.707107*BL+0.5*BC+FLC\
              |c1=FR+0.707107*FC+0.707107*SR+0.707107*BR+0.5*BC+FRC[room0a];\
@@ -431,9 +730,24 @@ mod tests {
 
     #[test]
     fn a_stereo_track_in_a_surround_room_skips_the_silent_inputs() {
-        let g = delta(Layout::Surround51).graph("0:a:0", 2, "1:a:0", "o", 3);
+        let g = delta(Layout::Surround51, 2.0).graph("0:a:0", 2, "1:a:0", "o", 3);
         assert!(g.starts_with("[1:a:0]pan=2C|c0=c0|c1=c1[room3i];"), "{g}");
-        assert!(g.contains("|FC=0*c0|LFE=0*c0|"), "{g}");
+        assert_eq!(
+            g.split_once("afir,").unwrap().1,
+            "asplit=4[room3s0][room3s1][room3s2][room3s3];\
+             [room3s0]pan=stereo|FL=0.500000000*c0|FR=0.500000000*c1,\
+             alimiter=limit=0.891:attack=5:release=50:level=0[room3l0];\
+             [room3s1]pan=mono|FC=0*c0,\
+             alimiter=limit=0.891:attack=5:release=50:level=0[room3l1];\
+             [room3s2]pan=mono|FC=0*c0,\
+             alimiter=limit=0.891:attack=5:release=50:level=0[room3l2];\
+             [room3s3]pan=stereo|FL=0*c0|FR=0*c0,\
+             alimiter=limit=0.891:attack=5:release=50:level=0[room3l3];\
+             [room3l0][room3l1][room3l2][room3l3]join=inputs=4:channel_layout=5.1:\
+             map=0.0-FL|0.1-FR|1.0-FC|2.0-LFE|3.0-BL|3.1-BR,\
+             atrim=start_sample=240,asetpts=PTS-240/SR/TB[o]",
+            "and a gain of 2 is divided out"
+        );
     }
 
     #[test]
@@ -480,5 +794,69 @@ mod tests {
         assert!(!client_fits(Layout::Surround51, &caps(false, 2)));
         assert!(client_fits(Layout::Surround51, &caps(false, 6)));
         assert!(client_fits(Layout::Surround71, &caps(true, 2)));
+    }
+
+    /// `case` played by an `afir` with this gain per channel.
+    fn played(case: &ProbeCase, gain: impl Fn(usize) -> f64) -> Vec<f32> {
+        let sample = |(n, w): (usize, &f64)| (gain(n % case.channels) * w) as f32;
+        case.want.iter().enumerate().map(sample).collect()
+    }
+
+    fn verdict(play: impl Fn(&ProbeCase) -> Vec<f32>) -> Result<FirGain, String> {
+        let mut gains = Vec::new();
+        for case in probe_cases() {
+            gains.extend(case.gains(&play(&case))?);
+        }
+        agreed_gain(&gains)
+    }
+
+    #[test]
+    fn a_constant_gain_is_found_and_anything_else_refused() {
+        for gain in [1.0, 2.0, 0.5] {
+            let found = verdict(|case| played(case, |_| gain)).unwrap();
+            assert!((f64::from(found.0) - gain).abs() < 1e-5, "{found:?}");
+        }
+        type Play = fn(&ProbeCase) -> Vec<f32>;
+        let nonsense: [(&str, Play); 9] = [
+            ("one channel louder", |c| {
+                played(c, |c| if c == 1 { 2.0 } else { 1.0 })
+            }),
+            ("another shape louder", |c| {
+                played(c, |_| if c.taps == 512 { 2.0 } else { 1.0 })
+            }),
+            ("silence", |c| vec![0.0; c.want.len()]),
+            ("upside down", |c| played(c, |_| -1.0)),
+            ("far too quiet", |c| played(c, |_| 1e-4)),
+            ("not finite", |c| vec![f32::NAN; c.want.len()]),
+            ("too short", |c| played(c, |_| 1.0)[..100].to_vec()),
+            ("late", |c| {
+                let mut x = played(c, |_| 1.0);
+                x.rotate_right(c.channels);
+                x
+            }),
+            ("noisy", |c| {
+                let mut x = played(c, |_| 1.0);
+                x.iter_mut().step_by(5).for_each(|s| *s += 0.001);
+                x
+            }),
+        ];
+        for (what, play) in nonsense {
+            assert!(verdict(play).is_err(), "{what}");
+        }
+    }
+
+    #[tokio::test]
+    async fn an_ffmpeg_that_cannot_be_measured_means_no_correction() {
+        assert_eq!(FirProbe::new("/nonexistent/ffmpeg").gain().await, None);
+        // Runs, reads nothing, answers nothing.
+        assert_eq!(FirProbe::new("true").gain().await, None);
+        let two = FirGain::new(2.0).unwrap();
+        assert_eq!(FirProbe::known(two).gain().await, Some(two));
+    }
+
+    #[test]
+    fn short_responses_are_padded_for_ffmpeg_5_1() {
+        let wav = delta(Layout::Stereo, 1.0).impulse_wav();
+        assert_eq!(wav.len(), 58 + 2 * MIN_IMPULSE * 4);
     }
 }

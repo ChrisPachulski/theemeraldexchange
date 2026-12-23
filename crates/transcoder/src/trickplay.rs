@@ -975,8 +975,9 @@ mod tests {
     #[test]
     fn corrected_renditions_share_one_impulse_input_and_leave_others_alone() {
         use crate::plan::AudioOp;
-        use media_core::room::{FilterMatrix, Layout, RoomMatrix};
+        use media_core::room::{FilterMatrix, FirGain, Layout, PlayableRoom, RoomMatrix};
         let room = RoomMatrix::new(Layout::Stereo, &FilterMatrix::identity(2, 8)).unwrap();
+        let room = PlayableRoom::new(room, FirGain::new(1.0).unwrap());
         let corrected = AudioOp::RoomCorrected {
             source_channels: 6,
             bitrate_kbps: 256,

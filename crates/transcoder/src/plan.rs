@@ -27,7 +27,7 @@
 use media_core::capability::{ClientCaps, decide, over_bitrate_cap};
 pub use media_core::models::preferred_audio_index;
 use media_core::models::{AudioTrack, MediaFileRow, SubtitleTrack};
-use media_core::room::{RoomMatrix, aac_kbps, client_fits, track_fits};
+use media_core::room::{PlayableRoom, aac_kbps, client_fits, track_fits};
 use serde::{Serialize, Serializer};
 use std::sync::Arc;
 
@@ -109,12 +109,12 @@ pub enum AudioOp {
         source_channels: i64,
         bitrate_kbps: u32,
         #[serde(serialize_with = "room_digest")]
-        room: Arc<RoomMatrix>,
+        room: Arc<PlayableRoom>,
     },
 }
 
 /// The plan is echoed in the grant response; megabytes of filters are not.
-fn room_digest<S: Serializer>(room: &Arc<RoomMatrix>, s: S) -> Result<S::Ok, S::Error> {
+fn room_digest<S: Serializer>(room: &Arc<PlayableRoom>, s: S) -> Result<S::Ok, S::Error> {
     s.serialize_str(room.digest())
 }
 
@@ -226,7 +226,7 @@ impl TranscodePlan {
     }
 
     /// The room-correction filters any of the plan's audio plays through.
-    pub fn room(&self) -> Option<&Arc<RoomMatrix>> {
+    pub fn room(&self) -> Option<&Arc<PlayableRoom>> {
         let TranscodePlan::Transcode {
             audio,
             extra_audio,
@@ -788,7 +788,7 @@ pub fn apply_room(
     plan: &mut TranscodePlan,
     file: &MediaFileRow,
     caps: &ClientCaps,
-    room: &Arc<RoomMatrix>,
+    room: &Arc<PlayableRoom>,
 ) {
     let TranscodePlan::Transcode {
         audio,
@@ -863,7 +863,7 @@ fn other_audio_tracks(file: &MediaFileRow, caps: &ClientCaps) -> Vec<(usize, Aud
 mod tests {
     use super::*;
     use media_core::models::{AudioTrack, SubtitleTrack};
-    use media_core::room::{FilterMatrix, Layout};
+    use media_core::room::{FilterMatrix, FirGain, Layout, RoomMatrix};
 
     fn caps_h264_1080_sdr() -> ClientCaps {
         ClientCaps {
@@ -2496,9 +2496,14 @@ mod tests {
         }
     }
 
-    fn room(layout: Layout) -> Arc<RoomMatrix> {
+    fn playable(layout: Layout, m: &FilterMatrix) -> Arc<PlayableRoom> {
+        let matrix = RoomMatrix::new(layout, m).unwrap();
+        Arc::new(PlayableRoom::new(matrix, FirGain::new(1.0).unwrap()))
+    }
+
+    fn room(layout: Layout) -> Arc<PlayableRoom> {
         let m = FilterMatrix::identity(layout.channels(), 8);
-        Arc::new(RoomMatrix::new(layout, &m).unwrap())
+        playable(layout, &m)
     }
 
     fn surround_film() -> MediaFileRow {
@@ -2591,14 +2596,14 @@ mod tests {
         let film = surround_film();
         let caps = caps_h264_1080_sdr();
         let original = plan_transcode_forced(&film, &caps);
-        let with = |room: &Arc<RoomMatrix>| {
+        let with = |room: &Arc<PlayableRoom>| {
             let mut plan = original.clone();
             apply_room(&mut plan, &film, &caps, room);
             plan
         };
         let mut other = FilterMatrix::identity(2, 8);
         other.data[0] = 0.5;
-        let other = Arc::new(RoomMatrix::new(Layout::Stereo, &other).unwrap());
+        let other = playable(Layout::Stereo, &other);
         let one = with(&room(Layout::Stereo));
         assert_eq!(one, with(&room(Layout::Stereo)), "same filters coalesce");
         assert_ne!(one, with(&other));

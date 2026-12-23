@@ -30,7 +30,7 @@ use media_core::auth::verify_principal;
 use media_core::capability::ClientCaps;
 use media_core::config::PrincipalMode;
 use media_core::models::MediaFileRow;
-use media_core::room::{RoomMatrix, RoomWire};
+use media_core::room::{PlayableRoom, RoomMatrix, RoomWire};
 use media_core::route_table::mount;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -627,7 +627,13 @@ async fn grant(
     }
     if let Some(wire) = room {
         match RoomMatrix::from_wire(&wire) {
-            Ok(room) => apply_room(&mut plan, &row, &caps, &Arc::new(room)),
+            // Without a measured gain (logged there) the original plays.
+            Ok(matrix) => {
+                if let Some(gain) = state.sessions.fir_probe().gain().await {
+                    let room = Arc::new(PlayableRoom::new(matrix, gain));
+                    apply_room(&mut plan, &row, &caps, &room);
+                }
+            }
             Err(e) => {
                 tracing::warn!(error = %e, "unusable room filters; playing the original sound");
             }
@@ -2939,15 +2945,21 @@ mod tests {
 
     #[tokio::test]
     async fn room_and_original_sessions_never_share_and_each_keeps_its_filters() {
+        use media_core::room::{FirGain, FirProbe};
         let tmp = tempfile::tempdir().unwrap();
-        let app = router(state_with(
-            &tmp,
-            Caps {
-                max_total: 4,
-                max_cpu: 4,
-            },
-            PrincipalMode::Off,
-        ));
+        let limits = Caps {
+            max_total: 4,
+            max_cpu: 4,
+        };
+        let mut unmeasured = state_with(&tmp, limits, PrincipalMode::Off);
+        unmeasured.sessions = unmeasured
+            .sessions
+            .with_fir_probe(FirProbe::new("/nonexistent/ffmpeg"));
+        let mut measured = unmeasured.clone();
+        measured.sessions = measured
+            .sessions
+            .with_fir_probe(FirProbe::known(FirGain::new(1.0).unwrap()));
+        let app = router(measured);
         let mut file = h264_file();
         file.audio_tracks_json = "[{\"index\":1,\"codec\":\"ac3\",\"channels\":6}]".into();
         // The full size a grant may have: 64 filters of 16384 samples.
@@ -3003,6 +3015,13 @@ mod tests {
             assert_eq!(v["plan"][op], plain["plan"][op]);
         }
         assert_eq!(v["roomCorrected"], false);
+
+        // So does an ffmpeg whose afir cannot be measured.
+        let v = grant_json(&router(unmeasured), body(Some(&room))).await;
+        assert_eq!(v["roomCorrected"], false);
+        for op in ["audio", "video"] {
+            assert_eq!(v["plan"][op], plain["plan"][op]);
+        }
     }
 
     fn dir_name(id: &str) -> String {

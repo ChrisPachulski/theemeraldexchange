@@ -18,7 +18,9 @@ use serde::Serialize;
 
 use super::*;
 use crate::models::preferred_audio_index;
-use crate::room::{RoomMatrix, RoomWire, aac_kbps, client_fits, track_fits};
+use crate::room::{
+    FirProbe, PlayableRoom, RoomMatrix, RoomWire, aac_kbps, client_fits, track_fits,
+};
 
 /// Largest recording accepted. The longest programme asks for about 60 s of
 /// 48 kHz mono float32 (11.5 MB); this is two minutes of it.
@@ -249,6 +251,7 @@ async fn remove_programmes(dir: &FsPath, old: impl Fn(Duration) -> bool) {
 
 // ── The test programme ──────────────────────────────────────────────────
 
+const FFMPEG: &str = "ffmpeg";
 const PROGRAMME_PREFIX: &str = "programme_";
 
 pub(super) async fn room_signal(
@@ -283,11 +286,23 @@ async fn session_programme(
     layout: Layout,
     verify_profile: Option<i64>,
 ) -> AppResult<PathBuf> {
+    static FIR: std::sync::LazyLock<FirProbe> = std::sync::LazyLock::new(|| FirProbe::new(FFMPEG));
     let matrix = match verify_profile {
         Some(profile) => profile_matrix(state, profile).await?,
         None => None,
     };
-    programme("ffmpeg", &state.config.room_dir, layout, matrix).await
+    let room = match matrix {
+        Some(matrix) => {
+            let gain = FIR.gain().await.ok_or_else(|| {
+                AppError::FeatureDisabled(
+                    "this server's ffmpeg cannot apply room correction".into(),
+                )
+            })?;
+            Some(PlayableRoom::new(matrix, gain))
+        }
+        None => None,
+    };
+    programme(FFMPEG, &state.config.room_dir, layout, room).await
 }
 
 /// The encoded programme for `layout`, through `matrix` when given, encoding
@@ -297,7 +312,7 @@ async fn programme(
     ffmpeg_bin: &'static str,
     dir: &FsPath,
     layout: Layout,
-    matrix: Option<RoomMatrix>,
+    matrix: Option<PlayableRoom>,
 ) -> AppResult<PathBuf> {
     let path = dir.join(match &matrix {
         None => format!("{PROGRAMME_PREFIX}{layout}.m4a"),
@@ -324,7 +339,7 @@ async fn encode_programme(
     dir: &FsPath,
     path: &FsPath,
     layout: Layout,
-    matrix: Option<RoomMatrix>,
+    matrix: Option<PlayableRoom>,
 ) -> AppResult<()> {
     let io = |e: std::io::Error| AppError::Internal(format!("test programme: {e}"));
     tokio::fs::create_dir_all(dir).await.map_err(io)?;
