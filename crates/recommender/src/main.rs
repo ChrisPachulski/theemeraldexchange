@@ -45,13 +45,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let caches = Arc::new(recommender::recipes::Caches::default());
     let _jobs = recommender::schedule::start(pool.clone(), config.clone(), caches.clone());
 
-    // Search answers from memory: build the index and load the encoder now,
-    // then follow the catalog (the nightly ingest and featurize move it).
-    let search = Arc::new(recommender::search::Service::new(
-        pool.clone(),
-        config.model_dir.clone(),
-    ));
-    let _search_refresh = {
+    // Search answers from memory, which costs about 400 MB: nothing is
+    // loaded unless it is switched on. When it is, the index builds in the
+    // background (/search says 503 until then) and follows the catalog, which
+    // the nightly ingest and featurize move.
+    let search = Arc::new(
+        recommender::search::Service::new(pool.clone(), config.model_dir.clone())
+            .with_cache_dir(config.search_cache_dir.clone()),
+    );
+    let _search_refresh = config.search_enabled.then(|| {
         let search = search.clone();
         tokio::spawn(async move {
             if let Err(e) = search.warm().await {
@@ -66,7 +68,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 }
             }
         })
-    };
+    });
 
     let listener = tokio::net::TcpListener::bind(std::net::SocketAddr::from(LISTEN)).await?;
     tracing::info!("recommender listening on http://{}", listener.local_addr()?);
@@ -103,7 +105,7 @@ async fn cli(cmd: &str, args: &[String]) -> Result<(), Box<dyn std::error::Error
         ("ingest", rest) => {
             let opts = recommender::ingest::Opts::parse(rest).map_err(|e| {
                 format!(
-                    "{e}; usage: eex-recommender ingest --mode bootstrap|changes|retry-errors \
+                    "{e}; usage: eex-recommender ingest --mode bootstrap|changes|retry-errors|certifications \
                      [--concurrency N] [--limit N] [--skip-enumerate] [--retry-errors] \
                      [--max-attempts N]"
                 )
@@ -140,13 +142,19 @@ async fn cli(cmd: &str, args: &[String]) -> Result<(), Box<dyn std::error::Error
             Ok(recommender::replay_eval::run(&opts, owner).await?)
         }
         ("search-eval", rest) => {
-            let (mut db, mut model) = (None, None);
+            let (mut db, mut model, mut cache) = (None, None, None);
             let mut it = rest.iter();
             while let Some(flag) = it.next() {
                 match (flag.as_str(), it.next()) {
                     ("--db", Some(v)) => db = Some(std::path::PathBuf::from(v)),
                     ("--model", Some(v)) => model = Some(std::path::PathBuf::from(v)),
-                    _ => return Err("usage: eex-recommender search-eval --db PATH [--model DIR]".into()),
+                    ("--cache", Some(v)) => cache = Some(std::path::PathBuf::from(v)),
+                    _ => {
+                        return Err(
+                            "usage: eex-recommender search-eval --db PATH [--model DIR] [--cache DIR]"
+                                .into(),
+                        );
+                    }
                 }
             }
             let env = |k: &str| std::env::var(k).ok();
@@ -154,7 +162,7 @@ async fn cli(cmd: &str, args: &[String]) -> Result<(), Box<dyn std::error::Error
                 .or_else(|| env("RECOMMENDER_DB_PATH").map(Into::into))
                 .ok_or("search-eval needs --db PATH (or RECOMMENDER_DB_PATH)")?;
             let model = model.unwrap_or_else(|| recommender::config::model_dir(env));
-            Ok(recommender::search::eval::run(&db, &model).await?)
+            Ok(recommender::search::eval::run(&db, &model, cache.as_deref()).await?)
         }
         ("verify-embedding", [baseline]) => {
             // Reads only RECOMMENDER_MODEL_DIR: the image check runs without secrets.
@@ -167,7 +175,7 @@ async fn cli(cmd: &str, args: &[String]) -> Result<(), Box<dyn std::error::Error
         }
         _ => Err(format!(
             "unknown command {cmd:?}; usage: eex-recommender [featurize [--limit N] | \
-             ingest --mode M ... | optimize | replay-eval ... | search-eval --db PATH [--model DIR] | \
+             ingest --mode M ... | optimize | replay-eval ... | search-eval --db PATH [--model DIR] [--cache DIR] | \
              verify-embedding <baseline.json>]"
         )
         .into()),

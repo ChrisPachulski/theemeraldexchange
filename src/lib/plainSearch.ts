@@ -55,7 +55,10 @@ const PRIOR = { acclaimed: 'well reviewed', popular: 'popular', 'lesser-known': 
  *  nothing but a title or free words. */
 export function understoodChips(p: ParsedRequest, scope: PlainSearchAnswer['scope']): string[] {
   const us = scope === 'household'
-  const genres = (p.genres ?? []).map((g) => g.name)
+  const genres = [
+    ...(p.genres ?? []).map((g) => g.name),
+    ...(p.genres_any ?? []).map((any) => any.map((g) => g.name).join(' or ')),
+  ]
   const tone = [...(p.tone ?? [])].sort((a, b) => b.weight - a.weight)
   const cert = p.certification
   const chips: (string | null | false | undefined)[] = [
@@ -81,6 +84,13 @@ export function understoodChips(p: ParsedRequest, scope: PlainSearchAnswer['scop
     ...(p.avoid ?? []).map((w) => `no ${w}`),
   ]
   return [...new Set(chips.filter((c): c is string => !!c))]
+}
+
+/** What to say when part of the request was left out of the search. */
+export function notUnderstood(p: ParsedRequest): string | null {
+  const left = (p.not_understood ?? []).map((w) => `“${w}”`)
+  if (left.length === 0) return null
+  return `Not sure what you meant by ${left.join(', ')}, so these may not fit. Try saying it another way.`
 }
 
 /** The chip for a rating limit, whether asked for or set on the profile. */

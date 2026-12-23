@@ -28,11 +28,14 @@ function sentence(why: string[]): string {
 export function PlainResults({
   q,
   chips,
+  unsure,
   hits,
   busy,
 }: {
   q: string
   chips: string[]
+  /** Part of the request was not applied; said, never left silent. */
+  unsure: string | null
   hits: PlainHit[] | null
   /** A newer answer is on its way; these belong to the text before it. */
   busy: boolean
@@ -64,6 +67,7 @@ export function PlainResults({
           </ul>
         )}
       </div>
+      {unsure && <p className="search-tab__hint plain-results__unsure">{unsure}</p>}
       {shown?.length === 0 ? (
         <p className="search-tab__hint">No titles fit all of that. Try asking for less.</p>
       ) : (

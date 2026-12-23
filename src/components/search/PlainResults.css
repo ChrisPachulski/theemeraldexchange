@@ -29,6 +29,10 @@
   }
 }
 
+.plain-results__unsure {
+  margin: 0 0 var(--s-3);
+}
+
 .plain-results__chips {
   list-style: none;
   margin: 0;

@@ -43,7 +43,7 @@ async fn gives_up_after_five_attempts() {
     assert_eq!(
         err.to_string(),
         format!(
-            "HTTP 502 Bad Gateway for GET {}/3/movie/1?append_to_response=keywords%2Ccredits\
+            "HTTP 502 Bad Gateway for GET {}/3/movie/1?append_to_response=keywords%2Ccredits%2Crelease_dates\
              &api_key=%3Credacted%3E",
             fake.base
         )

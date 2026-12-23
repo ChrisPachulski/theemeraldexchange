@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { ratedUpTo, readsAsRequest, understoodChips } from './plainSearch'
+import { notUnderstood, ratedUpTo, readsAsRequest, understoodChips } from './plainSearch'
 
 describe('readsAsRequest', () => {
   it.each([
@@ -65,5 +65,19 @@ describe('understoodChips', () => {
       'movies', 'comedy', 'with Bill Murray', 'like Heat', 'in French', ratedUpTo('PG'),
       'in the library', 'well reviewed', 'no horror', 'less drama', 'no clowns',
     ])
+  })
+})
+
+describe('either-or genres', () => {
+  it('read as one chip', () => {
+    expect(understoodChips({ genres_any: [[{ name: 'comedy' }, { name: 'horror' }]] }, 'you')).toEqual(['comedy or horror'])
+  })
+})
+
+describe('notUnderstood', () => {
+  it('names what was left out, and is silent otherwise', () => {
+    expect(notUnderstood({})).toBeNull()
+    expect(notUnderstood({ not_understood: [] })).toBeNull()
+    expect(notUnderstood({ not_understood: ['own', 'rated'] })).toContain('“own”, “rated”')
   })
 })

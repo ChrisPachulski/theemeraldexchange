@@ -73,13 +73,17 @@ impl Catalog for Fake {
             .map(|i| title_ref(i, true))
     }
     fn title_fuzzy(&self, key: &str, year: Option<i32>) -> Option<TitleRef> {
-        TITLES
-            .iter()
-            .position(|t| {
-                let k = text::squash(t.0);
+        // As the index ranks: same length first, then the better known.
+        (0..TITLES.len())
+            .filter(|&i| {
+                let k = text::squash(TITLES[i].0);
                 k.len() >= 5
                     && text::edit_distance(&k, key, 1).is_some()
-                    && year.is_none_or(|y| (t.1 - y).abs() <= 1)
+                    && year.is_none_or(|y| (TITLES[i].1 - y).abs() <= 1)
+            })
+            .min_by_key(|&i| {
+                let k = text::squash(TITLES[i].0);
+                (k.len().abs_diff(key.len()), std::cmp::Reverse(TITLES[i].3))
             })
             .map(|i| title_ref(i, false))
     }
@@ -261,7 +265,8 @@ fn runtime_floors_ranges_and_about() {
     assert_eq!(runtime("90-120 min"), (Some(90), Some(120)));
     assert_eq!(runtime("1 to 2 hours"), (Some(60), Some(120)));
     assert_eq!(runtime("about 90 minutes"), (Some(70), Some(95)));
-    assert_eq!(runtime("a 90 minute comedy"), (Some(70), Some(95)));
+    // With no word either way a length is a ceiling.
+    assert_eq!(runtime("a 90 minute comedy"), (None, Some(90)));
     assert_eq!(runtime("2 hours or so"), (Some(100), Some(125)));
 }
 
@@ -1903,4 +1908,488 @@ fn limits_are_not_lost_to_a_title_reading() {
     let r = p("movies like alien from the 90s");
     assert_eq!(r.kind, Some(Kind::Movie));
     assert_eq!((r.year_min, r.year_max), (Some(1990), Some(1999)));
+}
+
+// ---- limits by generation ------------------------------------------------------
+//
+// Hand-written phrasings only cover what someone thought of. This composes
+// requests instead: a few limits of different kinds, each in one of its
+// wordings, in random order, with random lead-ins, separators and sign-offs,
+// and (in the second test) a typo in one word. Every limit put in must come
+// out. It is how the "a negation three words back flips ownership" class of
+// bug is found: no single phrasing is wrong, the combination is.
+
+/// Small deterministic generator (the tests must not depend on a seed from
+/// the clock): a 64-bit LCG, top bits out.
+struct Lcg(u64);
+
+impl Lcg {
+    fn next(&mut self, n: usize) -> usize {
+        self.0 = self
+            .0
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        ((self.0 >> 33) as usize) % n
+    }
+    fn pick<'a, T>(&mut self, items: &'a [T]) -> &'a T {
+        &items[self.next(items.len())]
+    }
+}
+
+type Check = Box<dyn Fn(&Parsed) -> bool>;
+
+/// One limit in one wording: the text, the genres it mentions (so two
+/// pieces never contradict each other) and the test that it was read.
+struct Piece {
+    text: String,
+    genres: Vec<Genre>,
+    check: Check,
+}
+
+fn piece(text: &str, genres: &[Genre], check: impl Fn(&Parsed) -> bool + 'static) -> Piece {
+    Piece {
+        text: text.to_string(),
+        genres: genres.to_vec(),
+        check: Box::new(check),
+    }
+}
+
+#[rustfmt::skip]
+fn limit_piece(kind: usize, rng: &mut Lcg) -> Piece {
+    match kind {
+        0 => {
+            let t = *rng.pick(&[
+                "in our library", "from what we own", "that we own", "we already have", "we own",
+                "from our collection", "on the shelf", "in the library", "that we've got",
+                "out of what we own", "already in our library", "from the library",
+                "that we already own", "in my library",
+            ]);
+            piece(t, &[], |p| p.owned == Some(true))
+        }
+        1 => {
+            let t = *rng.pick(&[
+                "we don't own", "that we don't have yet", "to add to the library (not one we have)",
+                "not in our library", "to add", "we don't have", "that isn't in our library",
+                "worth adding", "not one we own", "to add to the library", "that we do not own",
+                "not in the library yet", "we don't already have",
+            ]);
+            piece(t, &[], |p| p.owned == Some(false))
+        }
+        2 => {
+            let (t, who): (&str, &[&str]) = *rng.pick(&[
+                ("we haven't seen", &[][..]), ("that sam hasn't seen", &["sam"]),
+                ("neither kid nor sam has seen", &["kid", "sam"]),
+                ("sam and alex both haven't seen", &["sam", "alex"]),
+                ("new to me (not watched)", &[]), ("we havent seen yet", &[]),
+                ("alex hasn't watched yet", &["alex"]), ("unwatched", &[]),
+                ("that kid hasn't seen", &["kid"]), ("nobody has seen", &[]),
+                ("that we have not watched", &[]), ("i haven't seen", &[]),
+            ]);
+            let who: Vec<String> = who.iter().map(|w| w.to_string()).collect();
+            piece(t, &[], move |p| p.watched == Some(false) && p.watchers == who)
+        }
+        3 => {
+            let (t, lo, hi): (&str, Option<u32>, Option<u32>) = *rng.pick(&[
+                ("under two hrs", None, Some(119)), ("< 90 min", None, Some(89)),
+                ("90 mins or less", None, Some(90)), ("max 95 minutes", None, Some(95)),
+                ("no longer than 1h45", None, Some(105)),
+                ("shorter than an hour and 40 minutes", None, Some(99)),
+                ("less than 110 minutes", None, Some(109)), ("under 80 minutes", None, Some(79)),
+                ("not too long", None, Some(NOT_LONG_MAX)), ("2.5 hrs or more", Some(150), None),
+                ("over 2 hours", Some(121), None), ("at least 100 minutes", Some(100), None),
+                ("under an hour and a half", None, Some(89)), ("2 hours max", None, Some(120)),
+                ("under 100 minutes", None, Some(99)), ("at most 2 hours", None, Some(120)),
+            ]);
+            piece(t, &[], move |p| (p.runtime_min, p.runtime_max) == (lo, hi))
+        }
+        4 => {
+            let (t, lo, hi): (&str, Option<i32>, Option<i32>) = *rng.pick(&[
+                ("'80s", Some(1980), Some(1989)), ("00s", Some(2000), Some(2009)),
+                ("2010s era", Some(2010), Some(2019)), ("from the 2020s", Some(2020), Some(2029)),
+                ("pre-1990", None, Some(1989)), ("before 1960", None, Some(1959)),
+                ("made before 1985", None, Some(1984)), ("since 2015", Some(2015), None),
+                ("after 2018", Some(2019), None), ("from 1980 to 1985", Some(1980), Some(1985)),
+                ("made between 2015 and 2025", Some(2015), Some(2025)),
+                ("from 2011", Some(2011), Some(2011)), ("1960s", Some(1960), Some(1969)),
+                ("in the nineties", Some(1990), Some(1999)), ("2005 or later", Some(2005), None),
+                ("older than 1975", None, Some(1974)), ("from the 70s", Some(1970), Some(1979)),
+            ]);
+            piece(t, &[], move |p| (p.year_min, p.year_max) == (lo, hi))
+        }
+        5 => {
+            let (t, k) = *rng.pick(&[
+                ("movie", Kind::Movie), ("film", Kind::Movie), ("flick", Kind::Movie),
+                ("films", Kind::Movie), ("movies", Kind::Movie), ("tv series", Kind::Tv),
+                ("series", Kind::Tv), ("tv show", Kind::Tv), ("show", Kind::Tv),
+            ]);
+            piece(t, &[], move |p| p.kind == Some(k))
+        }
+        6 => {
+            let (t, g) = *rng.pick(&[
+                ("war", War), ("western", Western), ("fantasy", Fantasy), ("docu", Documentary),
+                ("sifi", SciFi), ("cartoon", Animation), ("comedy", Comedy), ("funny", Comedy),
+                ("history", History), ("horror", Horror), ("sci-fi", SciFi),
+                ("animated", Animation), ("thriller", Thriller), ("drama", Drama),
+                ("romance", Romance), ("crime", Crime),
+            ]);
+            piece(t, &[g], move |p| p.genres.contains(&g) && !p.genres_not.contains(&g))
+        }
+        7 => {
+            let (t, gs): (&str, &[Genre]) = *rng.pick(&[
+                ("no musicals or music stuff", &[Music][..]), ("but not horror", &[Horror]),
+                ("no westerns", &[Western]), ("no fantasy stuff", &[Fantasy]),
+                ("but not animated", &[Animation]), ("nothing scary", &[Horror]),
+                ("no horror or sci-fi", &[Horror, SciFi]), ("without romance", &[Romance]),
+                ("not a documentary", &[Documentary]), ("no war films", &[War]),
+                ("no cartoons", &[Animation]), ("anything but a western", &[Western]),
+            ]);
+            let gs2 = gs.to_vec();
+            piece(t, gs, move |p| {
+                gs2.iter().all(|g| p.genres_not.contains(g) && !p.genres.contains(g))
+            })
+        }
+        8 => {
+            let (t, max) = *rng.pick(&[
+                ("pg or g", 1u8), ("nothing above pg-13", 2), ("rated PG or lower", 1),
+                ("nothing rated higher than PG", 1), ("PG-13 or under", 2),
+                ("rated PG-13 or below", 2), ("up to PG", 1),
+            ]);
+            piece(t, &[], move |p| p.cert_max == Some(max))
+        }
+        _ => {
+            let (t, l) = *rng.pick(&[
+                ("spanish-language", "es"), ("in french", "fr"), ("german", "de"),
+                ("korean", "ko"), ("in japanese", "ja"), ("italian", "it"),
+            ]);
+            piece(t, &[], move |p| p.langs == [l])
+        }
+    }
+}
+
+/// A request of two to four limits of different kinds, and their checks.
+fn compose(rng: &mut Lcg) -> (String, Vec<(String, Check)>) {
+    const LEAD: &[&str] = &[
+        "",
+        "",
+        "looking for",
+        "can you find",
+        "we want",
+        "gimme",
+        "tonight we want",
+        "ok so we need",
+        "something for me:",
+        "help us pick",
+        "bored, need",
+        "recommend",
+        "i want to watch",
+        "got any",
+        "please find",
+        "in the mood for",
+        "show me",
+    ];
+    const NOUN: &[&str] = &["something", "anything", "stuff", "a good one", "one", "sth"];
+    const JOIN: &[&str] = &[" ", " ", ", ", " and ", " - ", ", "];
+    const TAIL: &[&str] = &["", "", "", " pls", " please", " lol", " tonight", " thanks"];
+    // Owned and not-owned are one kind of limit; a request has at most one.
+    let mut kinds: Vec<usize> = (1..10).collect();
+    let mut chosen: Vec<Piece> = Vec::new();
+    let want = 2 + rng.next(3);
+    while chosen.len() < want && !kinds.is_empty() {
+        let mut k = kinds.remove(rng.next(kinds.len()));
+        if k == 1 && rng.next(2) == 0 {
+            k = 0;
+        }
+        let p = limit_piece(k, rng);
+        // No genre both asked for and excluded.
+        if chosen
+            .iter()
+            .any(|c| c.genres.iter().any(|g| p.genres.contains(g)))
+        {
+            continue;
+        }
+        chosen.push(p);
+    }
+    let mut text = String::from(*rng.pick(LEAD));
+    if rng.next(3) > 0 {
+        text.push(' ');
+        text.push_str(rng.pick(NOUN));
+    }
+    let mut checks = Vec::new();
+    let mut after_exclusion = false;
+    for (i, p) in chosen.into_iter().enumerate() {
+        // "no westerns and crime" excludes both in plain English; a genre
+        // wanted after an exclusion needs its comma.
+        let join = if i == 0 {
+            " "
+        } else if after_exclusion {
+            ", "
+        } else {
+            rng.pick(JOIN)
+        };
+        after_exclusion = p.text.starts_with("no ")
+            || p.text.starts_with("but not")
+            || p.text.starts_with("nothing")
+            || p.text.starts_with("without")
+            || p.text.starts_with("not a")
+            || p.text.starts_with("anything but");
+        text.push_str(join);
+        text.push_str(&p.text);
+        checks.push((p.text, p.check));
+    }
+    text.push_str(rng.pick(TAIL));
+    (text.trim().to_string(), checks)
+}
+
+/// The kind of slip people make: a doubled letter or two swapped ones, in
+/// one word of five letters or more (not a household name: those are data).
+fn typo(text: &str, rng: &mut Lcg) -> String {
+    let words: Vec<&str> = text.split(' ').collect();
+    let eligible: Vec<usize> = (0..words.len())
+        .filter(|&i| {
+            let w = words[i];
+            w.len() >= 5
+                && w.chars().all(|c| c.is_ascii_lowercase())
+                && !["sam", "alex", "kid"].contains(&w)
+        })
+        .collect();
+    if eligible.is_empty() {
+        return text.to_string();
+    }
+    let at = *rng.pick(&eligible);
+    let mut chars: Vec<char> = words[at].chars().collect();
+    let i = 1 + rng.next(chars.len() - 2);
+    if rng.next(2) == 0 {
+        chars.insert(i, chars[i]);
+    } else {
+        chars.swap(i, i + 1);
+    }
+    let mut out: Vec<String> = words.iter().map(|w| w.to_string()).collect();
+    out[at] = chars.into_iter().collect();
+    out.join(" ")
+}
+
+fn missed(request: &str, checks: &[(String, Check)]) -> Vec<String> {
+    let parsed = p(request);
+    checks
+        .iter()
+        .filter(|(_, check)| !check(&parsed))
+        .map(|(text, _)| format!("{request:?} lost {text:?}: {}", parsed.to_json()))
+        .collect()
+}
+
+#[test]
+fn every_limit_in_a_composed_request_is_read() {
+    let mut rng = Lcg(20_261_223);
+    let mut bad: Vec<String> = Vec::new();
+    let rounds = 1500;
+    for _ in 0..rounds {
+        let (request, checks) = compose(&mut rng);
+        bad.extend(missed(&request, &checks));
+    }
+    assert!(
+        bad.is_empty(),
+        "{} limits lost in {rounds} composed requests; the first:\n{}",
+        bad.len(),
+        bad.iter().take(40).cloned().collect::<Vec<_>>().join("\n")
+    );
+}
+
+#[test]
+fn every_limit_survives_a_typo() {
+    let mut rng = Lcg(7_919);
+    let mut bad: Vec<String> = Vec::new();
+    let rounds = 1500;
+    for _ in 0..rounds {
+        let (request, checks) = compose(&mut rng);
+        bad.extend(missed(&typo(&request, &mut rng), &checks));
+    }
+    assert!(
+        bad.is_empty(),
+        "{} limits lost in {rounds} typo'd requests; the first:\n{}",
+        bad.len(),
+        bad.iter().take(40).cloned().collect::<Vec<_>>().join("\n")
+    );
+}
+
+#[test]
+fn limit_words_nobody_read_are_reported() {
+    // Understood requests report nothing.
+    for q in [
+        "comedy under 90 minutes we own",
+        "90s action no horror",
+        "the matrix",
+    ] {
+        assert!(p(q).unread.is_empty(), "{q}: {:?}", p(q).unread);
+    }
+    // A limit in a shape the grammar does not know is named, not dropped
+    // in silence.
+    let r = p("comedy with the minutes kept low");
+    assert_eq!(r.unread, vec!["minutes"]);
+    assert_eq!(r.to_json()["not_understood"], json!(["minutes"]));
+    let r = p("comedy rated by critics");
+    assert_eq!(r.unread, vec!["rated"]);
+    // "isn't very long" is never read as "long".
+    let r = p("a comedy that isn't very long");
+    assert_eq!((r.runtime_min, r.runtime_max), (None, Some(NOT_LONG_MAX)));
+}
+
+/// One edit to a well-known title still names it: every kind of slip, at
+/// sampled positions, for every famous title of the pocket catalog.
+#[test]
+fn a_well_known_title_survives_one_edit() {
+    let mut rng = Lcg(424_242);
+    let mut bad: Vec<String> = Vec::new();
+    for (i, &(title, _, _, votes)) in TITLES.iter().enumerate() {
+        let folded = text::words(title).join(" ");
+        if votes < 2000 || text::squash(title).len() < 6 {
+            continue;
+        }
+        let chars: Vec<char> = folded.chars().collect();
+        for _ in 0..40 {
+            let at = 1 + rng.next(chars.len() - 2);
+            if !chars[at].is_ascii_lowercase() || !chars[at + 1].is_ascii_lowercase() {
+                continue;
+            }
+            let mut c = chars.clone();
+            match rng.next(5) {
+                0 => c.swap(at, at + 1),
+                1 => c.insert(at, c[at]),
+                2 => {
+                    c.remove(at);
+                }
+                3 => c[at] = (b'a' + rng.next(26) as u8) as char,
+                _ => c.insert(at, (b'a' + rng.next(26) as u8) as char),
+            }
+            let typed: String = c.into_iter().collect();
+            // A slip that lands on another real title is that title.
+            if Fake.title(&text::squash(&typed)).is_some() {
+                continue;
+            }
+            // One edit from two titles at once ("alies": Alien, Aliens) is
+            // anybody's guess; either is an answer.
+            let key = text::squash(&typed);
+            let near: Vec<u32> = (0..TITLES.len() as u32)
+                .filter(|&j| {
+                    text::edit_distance(&text::squash(TITLES[j as usize].0), &key, 1).is_some()
+                })
+                .collect();
+            let got = p(&typed).title.map(|t| t.doc);
+            if got != Some(i as u32) && !(near.len() > 1 && got.is_some_and(|g| near.contains(&g)))
+            {
+                bad.push(format!("{typed:?} (for {title:?}) named {got:?}"));
+            }
+        }
+    }
+    assert!(
+        bad.is_empty(),
+        "{} slips lost their title:\n{}",
+        bad.len(),
+        bad.join("\n")
+    );
+    // And a real title one letter from a famous one stays itself.
+    assert_eq!(
+        p("aliens").title.map(|t| t.title).as_deref(),
+        Some("Aliens")
+    );
+    assert_eq!(p("alien").title.map(|t| t.title).as_deref(), Some("Alien"));
+}
+
+/// Check the parser against a file of requests with their true limits (the
+/// grader's JSON lines: `query`, `member`, `members`, `hard`). Ignored by
+/// default; run with
+/// `LIMITS_FILE=path cargo test -p recommender --lib limits_file -- --ignored --nocapture`.
+/// A limit counts as read when what was parsed is at least as strict.
+#[test]
+#[ignore = "needs LIMITS_FILE"]
+fn limits_file_sweep() {
+    let Ok(path) = std::env::var("LIMITS_FILE") else {
+        return;
+    };
+    let level = |c: &str| super::super::lexicon::severity(c);
+    let (mut requests, mut failed) = (0, 0);
+    let mut by_limit: std::collections::BTreeMap<String, usize> = Default::default();
+    for line in std::fs::read_to_string(path).unwrap().lines() {
+        let r: Value = serde_json::from_str(line).unwrap();
+        let q = r["query"].as_str().unwrap();
+        let parsed = p(q);
+        let mut askers: Vec<String> = r["member"].as_str().map(String::from).into_iter().collect();
+        askers.extend(
+            r["members"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|m| m.as_str().map(String::from)),
+        );
+        let ids = |v: &Value| -> Vec<u64> {
+            v.as_array()
+                .unwrap()
+                .iter()
+                .filter_map(Value::as_u64)
+                .collect()
+        };
+        let has = |gs: &[Genre], id: u64| gs.iter().any(|g| g.ids().contains(&(id as u16)));
+        let mut missed: Vec<&str> = Vec::new();
+        for (key, want) in r["hard"].as_object().unwrap() {
+            let ok = match key.as_str() {
+                "max_runtime" => parsed
+                    .runtime_max
+                    .is_some_and(|m| u64::from(m) <= want.as_u64().unwrap()),
+                "min_runtime" => parsed
+                    .runtime_min
+                    .is_some_and(|m| u64::from(m) >= want.as_u64().unwrap()),
+                "year_max" => parsed
+                    .year_max
+                    .is_some_and(|y| i64::from(y) <= want.as_i64().unwrap()),
+                "year_min" => parsed
+                    .year_min
+                    .is_some_and(|y| i64::from(y) >= want.as_i64().unwrap()),
+                "genres_any" => {
+                    let any = ids(want);
+                    let within = |g: &Genre| g.ids().iter().all(|i| any.contains(&u64::from(*i)));
+                    parsed.genres.iter().any(within)
+                        || parsed
+                            .genres_any
+                            .iter()
+                            .any(|group| group.iter().all(within))
+                }
+                "genres_all" => ids(want).iter().all(|&i| has(&parsed.genres, i)),
+                "genres_none" => ids(want).iter().all(|&i| has(&parsed.genres_not, i)),
+                "max_certification" => parsed
+                    .cert_max
+                    .is_some_and(|m| Some(m) <= level(want.as_str().unwrap())),
+                "owned" => parsed.owned == want.as_bool(),
+                "unwatched_by" => {
+                    let who: Vec<String> = want
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .map(|m| m.as_str().unwrap().to_string())
+                        .collect();
+                    let checked = if parsed.watchers.is_empty() {
+                        &askers
+                    } else {
+                        &parsed.watchers
+                    };
+                    parsed.watched == Some(false) && who.iter().all(|m| checked.contains(m))
+                }
+                "language" => parsed.langs == [want.as_str().unwrap()],
+                "kind" => parsed.kind.map(Kind::as_str) == want.as_str(),
+                _ => true,
+            };
+            if !ok {
+                missed.push(key);
+                *by_limit.entry(key.clone()).or_default() += 1;
+            }
+        }
+        requests += 1;
+        if !missed.is_empty() {
+            failed += 1;
+            println!(
+                "MISS {missed:?} | {q} | want {} | got {}",
+                r["hard"],
+                parsed.to_json()
+            );
+        }
+    }
+    println!("limits file: {failed} of {requests} requests lose a limit; by limit {by_limit:?}");
 }

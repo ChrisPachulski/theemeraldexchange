@@ -4,9 +4,10 @@
 //! (46 MB instead of 184), an inverted index over title / keywords /
 //! overview, people postings, and title-key tables kept as sorted hashes.
 //!
-//! Nothing is written back: no FTS table, no extra columns. A production
-//! migration is only needed if certifications should live in their own table
-//! (the dev catalog has `title_certifications`; otherwise `raw_json` is read).
+//! Nothing is written back: no FTS table, no extra columns. Certificates
+//! come from `title_certifications` (migration 0009, filled by the ingest);
+//! a snapshot without the table falls back to a `certification` in
+//! `raw_json`.
 
 use std::collections::HashMap;
 
@@ -131,8 +132,14 @@ const WATCHED_TABLES: &[(&str, Option<&str>)] = &[
 ];
 
 /// The catalog fingerprint [`Index::generation`] is compared with.
+/// Certificates count too (a backfill changes who may see what), where the
+/// table exists: a snapshot from before migration 0009 has none.
 pub async fn generation(pool: &SqlitePool) -> Result<Vec<TableGeneration>> {
-    table_generation(pool, WATCHED_TABLES).await
+    let mut tables = WATCHED_TABLES.to_vec();
+    if has_table(pool, "title_certifications").await? {
+        tables.push(("title_certifications", None));
+    }
+    table_generation(pool, &tables).await
 }
 
 async fn has_table(pool: &SqlitePool, name: &str) -> Result<bool> {
@@ -693,9 +700,10 @@ impl Index {
     }
 }
 
-/// How good a typo'd title match is: (off-year, edits, fewer votes), the
-/// smallest wins.
-type FuzzyRank = (bool, usize, std::cmp::Reverse<u32>);
+/// How good a typo'd title match is: (off-year, edits, change in length,
+/// fewer votes), the smallest wins. Same length first: swapped or mistyped
+/// letters are likelier than a dropped one ("aliesn" is Aliens, not Alien).
+type FuzzyRank = (bool, usize, usize, std::cmp::Reverse<u32>);
 
 impl Catalog for Index {
     fn title(&self, key: &str) -> Option<TitleRef> {
@@ -723,20 +731,24 @@ impl Catalog for Index {
         for h in hashes {
             for doc in lookup(&self.title_fuzzy, h) {
                 let d = &self.docs[doc as usize];
-                let Some(dist) =
-                    text::edit_distance(&text::squash(self.title_of(doc)), key, budget)
-                else {
+                let have = text::squash(self.title_of(doc));
+                let Some(dist) = text::edit_distance(&have, key, budget) else {
                     continue;
                 };
                 let off_year = year.is_some_and(|y| (i32::from(d.year) - y).abs() > 1);
-                let rank = (off_year, dist, std::cmp::Reverse(d.votes));
+                let rank = (
+                    off_year,
+                    dist,
+                    have.len().abs_diff(key.len()),
+                    std::cmp::Reverse(d.votes),
+                );
                 if best.is_none_or(|(have, _)| rank < have) {
                     best = Some((rank, doc));
                 }
             }
         }
         // A year that matches nothing means this is not the title meant.
-        best.filter(|((off_year, _, _), _)| !off_year)
+        best.filter(|((off_year, _, _, _), _)| !off_year)
             .map(|(_, doc)| self.title_ref(doc, false))
     }
 

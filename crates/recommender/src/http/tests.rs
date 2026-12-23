@@ -868,9 +868,30 @@ async fn score_goldens() {
 // shape. (The engine itself is tested in search/tests.rs.)
 #[tokio::test]
 async fn search_route_is_gated_validated_and_answers() {
+    // Off by default: nothing is built, and the answer says how to turn it on.
+    let off = app(&[
+        ("RECOMMENDER_EVENT_SECRET", EVENT),
+        ("RECOMMENDER_INTERNAL_PRINCIPAL_MODE", "off"),
+    ])
+    .await;
+    let req = Request::post("/search")
+        .header("content-type", "application/json")
+        .header("x-recommender-secret", EVENT)
+        .body(HttpBody::from(r#"{"query":"comedy"}"#))
+        .unwrap();
+    let (status, body) = off.send(req).await;
+    assert_eq!(status, 503);
+    assert!(
+        body["detail"]
+            .as_str()
+            .unwrap()
+            .starts_with("search is disabled")
+    );
+
     let a = app(&[
         ("RECOMMENDER_EVENT_SECRET", EVENT),
         ("RECOMMENDER_INTERNAL_PRINCIPAL_MODE", "off"),
+        ("RECOMMENDER_SEARCH_ENABLED", "1"),
     ])
     .await;
     sqlx::query(
@@ -895,6 +916,17 @@ async fn search_route_is_gated_validated_and_answers() {
     };
     let (status, _) = a.send(post(None, r#"{"query":"comedy"}"#)).await;
     assert_eq!(status, 401);
+    // The first request finds no index yet: 503, and the build starts.
+    let (status, body) = a.send(post(Some(EVENT), r#"{"query":"comedy"}"#)).await;
+    assert_eq!(status, 503);
+    assert_eq!(body["detail"], "search index is loading, try again shortly");
+    for _ in 0..200 {
+        let (status, _) = a.send(post(Some(EVENT), r#"{"query":"comedy"}"#)).await;
+        if status != 503 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
     let (status, body) = a.send(post(Some(EVENT), r#"{"k":5}"#)).await;
     assert_eq!(status, 422);
     assert_eq!(body["detail"][0]["loc"], json!(["body", "query"]));

@@ -33,6 +33,8 @@ pub enum Mode {
     Bootstrap,
     Changes,
     RetryErrors,
+    /// Fetch the age certificate of titles that have none on record.
+    Certifications,
 }
 
 #[derive(Clone, Debug)]
@@ -73,6 +75,7 @@ impl Opts {
                         "bootstrap" => Mode::Bootstrap,
                         "changes" => Mode::Changes,
                         "retry-errors" => Mode::RetryErrors,
+                        "certifications" => Mode::Certifications,
                         m => return Err(format!("unknown mode: {m}")),
                     })
                 }
@@ -103,6 +106,12 @@ pub async fn run(
     today: NaiveDate,
 ) -> Result<()> {
     match opts.mode {
+        // Its own bounded pass: nothing is enumerated or hydrated.
+        Mode::Certifications => {
+            let (stored, failed) = backfill_certifications(pool, &client, opts.limit).await?;
+            tracing::info!("certifications backfill: stored={stored} failed={failed}");
+            return Ok(());
+        }
         Mode::Bootstrap if !opts.skip_enumerate => {
             for kind in ["movie", "tv"] {
                 let n = enumerate_kind(&client, pool, kind, today.year().into()).await?;
@@ -319,6 +328,7 @@ async fn delete_title(conn: &mut SqliteConnection, kind: &str, tmdb_id: i64) -> 
         .execute(&mut *conn)
         .await?;
     for table in [
+        "title_certifications",
         "title_features",
         "title_genres",
         "title_keywords",
@@ -336,6 +346,110 @@ async fn delete_title(conn: &mut SqliteConnection, kind: &str, tmdb_id: i64) -> 
         .await?;
     }
     Ok(())
+}
+
+/// The US age certificate in a detail payload or in the bare certificate
+/// block. None: the payload carries no certificate block at all (nothing
+/// was asked). Some(""): TMDB has no US certificate for the title.
+///
+/// A movie can have several US releases; the theatrical one (type 3) speaks
+/// for the film, then any other that is rated.
+pub fn us_certification(kind: &str, p: &Value) -> Option<String> {
+    let block = crate::tmdb::certification_block(kind);
+    // The detail payload nests the block under its name; the bare endpoint
+    // answers with the block itself.
+    let results = p
+        .get(block)
+        .and_then(|b| b.get("results"))
+        .or_else(|| p.get("results"))?
+        .as_array()?;
+    let us = results
+        .iter()
+        .find(|r| r.get("iso_3166_1").and_then(Value::as_str) == Some("US"));
+    let text = |v: Option<&Value>| {
+        v.and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+    };
+    let found = us.and_then(|us| {
+        if kind == "tv" {
+            return text(us.get("rating"));
+        }
+        let releases = us.get("release_dates")?.as_array()?;
+        let rated = |theatrical: bool| {
+            releases
+                .iter()
+                .filter(|r| !theatrical || r.get("type").and_then(Value::as_i64) == Some(3))
+                .find_map(|r| text(r.get("certification")))
+        };
+        rated(true).or_else(|| rated(false))
+    });
+    Some(found.unwrap_or_default())
+}
+
+async fn store_certification(
+    conn: &mut SqliteConnection,
+    kind: &str,
+    tmdb_id: i64,
+    certification: &str,
+) -> Result<()> {
+    sqlx::query(
+        "INSERT INTO title_certifications(tmdb_id, kind, certification) VALUES (?,?,?)
+         ON CONFLICT(tmdb_id, kind) DO UPDATE SET certification = excluded.certification",
+    )
+    .bind(tmdb_id)
+    .bind(kind)
+    .bind(certification)
+    .execute(conn)
+    .await?;
+    Ok(())
+}
+
+/// Titles to fetch per pass of the certificate backfill when no --limit is
+/// given: at the client's pace (40 requests per 10 s) about twenty minutes,
+/// so the nightly run chips away at the catalog without crowding the ingest
+/// proper. A catalog of 120,000 titles is 120,000 requests: 24 such nights,
+/// or one `ingest --mode certifications --limit 120000` of about 8.5 hours.
+pub const CERTIFICATION_BATCH: i64 = 5_000;
+
+/// Fetch the certificate of up to `limit` titles that have no row yet, best
+/// known first. One light TMDB request per title, through the client's rate
+/// limiter. Resumable by construction: a title leaves the work list when
+/// its row is written (an empty certificate included), and a failed fetch
+/// just stays on the list for the next run. Returns (stored, failed).
+pub async fn backfill_certifications(
+    pool: &SqlitePool,
+    client: &TmdbClient,
+    limit: Option<i64>,
+) -> Result<(u64, u64)> {
+    let todo: Vec<(i64, String)> = sqlx::query_as(
+        "SELECT t.tmdb_id, t.kind FROM titles t
+         LEFT JOIN title_certifications c ON c.tmdb_id = t.tmdb_id AND c.kind = t.kind
+         WHERE c.tmdb_id IS NULL
+         ORDER BY COALESCE(t.vote_count, 0) DESC, t.kind, t.tmdb_id
+         LIMIT ?",
+    )
+    .bind(limit.filter(|&l| l > 0).unwrap_or(CERTIFICATION_BATCH))
+    .fetch_all(pool)
+    .await?;
+    let (mut stored, mut failed) = (0u64, 0u64);
+    for (tmdb_id, kind) in todo {
+        let certification = match client.certification(&kind, tmdb_id).await {
+            Ok(block) => us_certification(&kind, &block).unwrap_or_default(),
+            // TMDB no longer knows the title: nothing to wait for.
+            Err(Error::Tmdb(msg)) if msg.starts_with("HTTP 404") => String::new(),
+            Err(e) => {
+                tracing::warn!("certification {kind} {tmdb_id} failed; will retry: {e}");
+                failed += 1;
+                continue;
+            }
+        };
+        let mut conn = pool.acquire().await?;
+        store_certification(&mut conn, &kind, tmdb_id, &certification).await?;
+        stored += 1;
+    }
+    Ok((stored, failed))
 }
 
 /// What persist_detail writes besides the titles row.
@@ -545,6 +659,10 @@ pub async fn persist_detail(conn: &mut SqliteConnection, kind: &str, p: &Value) 
         .bind(kind)
         .bind(id);
         bind(bind(q, name), job).execute(&mut *tx).await?;
+    }
+    // The certificate rode along in the same response (see TmdbClient::detail).
+    if let Some(certification) = us_certification(kind, p) {
+        store_certification(&mut tx, kind, tmdb_id, &certification).await?;
     }
     tx.commit().await?;
     Ok(true)

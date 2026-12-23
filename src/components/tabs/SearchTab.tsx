@@ -23,7 +23,7 @@ import { resumePosition, useMediaWatch } from '../../lib/hooks/useMediaLibrary'
 import { pickPoster } from '../../lib/hooks/useRecentlyAdded'
 import { openIntent } from '../../lib/router'
 import { momentTitle, readsAsLine } from '../../lib/moments'
-import { ratedUpTo, readsAsRequest, understoodChips } from '../../lib/plainSearch'
+import { notUnderstood, ratedUpTo, readsAsRequest, understoodChips } from '../../lib/plainSearch'
 import { rankWords } from '../../lib/wordMatch'
 import { stripArticle } from '../../lib/title'
 import './SearchTab.css'
@@ -227,6 +227,7 @@ export function SearchTab() {
     <PlainResults
       q={q}
       chips={[...new Set(cap ? [...plainChips, ratedUpTo(cap)] : plainChips)]}
+      unsure={plain.data ? notUnderstood(plain.data.parsed) : null}
       hits={plainHits}
       busy={plain.isPlaceholderData}
     />

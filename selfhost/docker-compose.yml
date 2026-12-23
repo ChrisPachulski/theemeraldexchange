@@ -244,6 +244,9 @@ services:
       - recommender-db:/data
     environment:
       RECOMMENDER_DB_PATH: "/data/exchange.db"
+      # The same switch as the app's search box: builds the search index
+      # (about 400 MB here). Unset, it costs nothing.
+      RECOMMENDER_SEARCH_ENABLED: "${PLAIN_SEARCH_ENABLED:-0}"
       # Caps rayon (candle's matmuls) near the CPU quota above.
       RAYON_NUM_THREADS: "2"
       RECOMMENDER_EVENT_SECRET: "${RECOMMENDER_EVENT_SECRET}"
