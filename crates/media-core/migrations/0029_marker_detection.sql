@@ -35,13 +35,14 @@ CREATE INDEX media_markers_by_item ON media_markers(media_kind, media_id);
 --   size_bytes, mtime the file as fingerprinted; a mismatch with media_files
 --                     marks the row stale and the next pass redoes it.
 --   duration_ms       running time of the audio as decoded.
---   head_fp           hashed words of the opening region from 0 ms (one
---                     little-endian u32 per 93 ms hop).
+--   head_fp           hashed words of the opening region from 0 ms: one
+--                     little-endian u16 per 46 ms.
 --   tail_start_ms, tail_fp  the closing region, same shape.
 --   head_silence, tail_silence  silent stretches of each region as pairs of
 --                     little-endian u32 (first word, word count).
---   body_fp           every 4th word of the whole file, for the recap search;
---                     NULL when the file was decoded with the recap pass off.
+--   body_fp           every 4th word of the whole file (one per 186 ms), for
+--                     the recap search; NULL when the file was decoded with
+--                     the recap pass off.
 --   error             why no fingerprint exists (too short, decode failed);
 --                     NULL on success. Not retried until the file changes or
 --                     the rule is bumped.

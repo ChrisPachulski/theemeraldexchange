@@ -9,19 +9,22 @@
 //! closing end. A recap is audio at the very start of an episode that was
 //! heard somewhere in the episodes just before it.
 //!
-//! The fingerprint is `dup_gate`'s: mono 5512 Hz PCM, one 32-bit word per
-//! 93 ms hop (Haitsma and Kalker). Per file it keeps
+//! The fingerprint is `dup_gate`'s hash (mono 5512 Hz PCM, the sign of the
+//! change in energy between neighbouring bands, Haitsma and Kalker), run on
+//! two interleaved 93 ms grids, so there is one word per 46 ms and two copies
+//! of a recording are never more than a quarter hop out of step. A word keeps
+//! the 16 independent bits of the gate's 32. Per file it keeps
 //! * the head region, from 0 to min(35 % of the runtime, 12 min), every word;
 //! * the tail region, the last min(30 %, 10 min), every word;
 //! * the silent stretches of both, for edge snapping and so that digital
 //!   silence (which hashes the same everywhere) is never evidence;
-//! * with the recap pass on, every 4th word of the whole file (neighbouring
-//!   words come from frames that overlap by 75 %, so a quarter of them keeps
-//!   nearly all the information).
+//! * with the recap pass on, every 4th word (one per 186 ms) of the whole
+//!   file. Neighbouring words come from frames that mostly overlap, so a
+//!   quarter of them keeps nearly all the information.
 //!
 //! Pairwise: for two regions, every relative shift is scored on every 8th
 //! word; the best few shifts are then scored on every word and cut into
-//! shared runs by maximum-sum segments of `(10 - differing bits)` per word, so
+//! shared runs by maximum-sum segments of `(5 - differing bits)` per word, so
 //! a run's edges fall where the bit error rate jumps from "same recording"
 //! to the 50 % of unrelated audio.
 //!
@@ -65,12 +68,12 @@ pub const RECAP_MS: (u64, u64) = (10_000, 240_000);
 pub const DEFAULT_MIN_CONFIDENCE: f32 = 0.6;
 
 /// A word scores `SCORE_T - differing bits`: positive for the same recording
-/// (a re-encode differs in 1 to 8 of 32 bits), about -6 for unrelated audio.
+/// (a re-encode differs in 0 to 4 of 16 bits), about -3 for unrelated audio.
 const SCORE_T: i32 = 5;
 /// Coarse search: every this many words of the first region.
 const COARSE_STEP: usize = 8;
-/// Running coarse score a shift needs to be looked at closely (five clean
-/// samples in a row, or nine noisy ones).
+/// Running coarse score a shift needs to be looked at closely (six clean
+/// samples in a row, or a dozen noisy ones).
 const COARSE_MIN: i32 = 20;
 /// Shifts looked at closely per pair.
 const MAX_SHIFTS: usize = 8;
@@ -110,7 +113,8 @@ const RECAP_GAP_MS: u64 = 20_000;
 const RECAP_LATEST_START_MS: u64 = 30_000;
 const RECAP_LEAD_MS: u64 = 15_000;
 /// Recap: the end of each earlier episode that is not searched (its "next
-/// time" preview shows scenes of the episode being judged).
+/// time" preview shows scenes of the episode being judged): this much, or 5 %
+/// of its runtime when that is less.
 const RECAP_SKIP_END_MS: u64 = 90_000;
 /// Recap with no intro to anchor it: only this much of the head is searched.
 const RECAP_UNANCHORED_MS: u64 = 300_000;
@@ -1099,7 +1103,8 @@ pub fn detect_recap(
     let limit = words_in(limit_ms);
     let mut clips = Vec::new();
     for (source, episode) in earlier.iter().enumerate() {
-        let usable = words_in(episode.duration_ms.saturating_sub(RECAP_SKIP_END_MS)) / BODY_STRIDE;
+        let skip = RECAP_SKIP_END_MS.min(episode.duration_ms / 20);
+        let usable = words_in(episode.duration_ms.saturating_sub(skip)) / BODY_STRIDE;
         let body = &episode.body[..usable.min(episode.body.len())];
         clips.extend(find_clips(head, limit, body, source));
     }
@@ -1406,6 +1411,52 @@ impl Detector {
     }
 }
 
+/// Judge the given `targets` of one show whose fingerprints are all in
+/// memory (`fps`, by slot key): each against the partners and earlier
+/// episodes [`choose_partners`] and [`previous_episodes`] pick from `slots`.
+/// A file that fills several slots is judged once, in its first.
+pub fn judge_slots(
+    slots: &[Slot],
+    targets: &[Slot],
+    fps: &HashMap<i64, Arc<EpisodeFp>>,
+    settings: Settings,
+) -> Vec<(Slot, Verdicts)> {
+    let mut detector = Detector::default();
+    let mut done = std::collections::HashSet::new();
+    let mut out = Vec::new();
+    for target in targets {
+        let Some(fp) = fps.get(&target.key) else {
+            continue;
+        };
+        if !done.insert(target.key) {
+            continue;
+        }
+        let (chosen, same_season) = choose_partners(target, slots);
+        let mut same = 0;
+        let mut partners: Vec<(i64, &EpisodeFp)> = Vec::new();
+        for (i, slot) in chosen.iter().enumerate() {
+            if let Some(partner) = fps.get(&slot.key) {
+                partners.push((slot.key, partner.as_ref()));
+                same += (i < same_season) as usize;
+            }
+        }
+        let before: Vec<&EpisodeFp> = previous_episodes(target, slots)
+            .iter()
+            .filter_map(|slot| fps.get(&slot.key).map(Arc::as_ref))
+            .collect();
+        let verdicts = detector.judge(
+            (target.key, fp.as_ref()),
+            &partners,
+            same,
+            &before,
+            None,
+            settings,
+        );
+        out.push((*target, verdicts));
+    }
+    out
+}
+
 #[cfg(test)]
 pub(crate) mod testkit {
     //! Synthetic fingerprints: random words stand in for unrelated audio, and
@@ -1474,28 +1525,14 @@ pub(crate) mod testkit {
                 episode: i + 1,
             })
             .collect();
-        let mut detector = Detector::default();
-        slots
+        let fps: HashMap<i64, Arc<EpisodeFp>> = episodes
             .iter()
-            .map(|slot| {
-                let (partners, same) = choose_partners(slot, &slots);
-                let partners: Vec<(i64, &EpisodeFp)> = partners
-                    .iter()
-                    .map(|p| (p.key, &episodes[p.key as usize]))
-                    .collect();
-                let before: Vec<&EpisodeFp> = previous_episodes(slot, &slots)
-                    .iter()
-                    .map(|p| &episodes[p.key as usize])
-                    .collect();
-                detector.judge(
-                    (slot.key, &episodes[slot.key as usize]),
-                    &partners,
-                    same,
-                    &before,
-                    None,
-                    Settings::default(),
-                )
-            })
+            .enumerate()
+            .map(|(i, fp)| (i as i64, Arc::new(fp.clone())))
+            .collect();
+        judge_slots(&slots, &slots, &fps, Settings::default())
+            .into_iter()
+            .map(|(_, verdicts)| verdicts)
             .collect()
     }
 }

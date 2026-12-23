@@ -25,7 +25,7 @@
 //! two thirds of the read and of the decode time. Stored per file: two bytes
 //! per 46 ms of both regions plus two bytes per 186 ms of the whole file with
 //! the recap pass on, so about 85 KB for a 45-minute episode (57 KB with it
-//! off) and 45 KB for a 22-minute one.
+//! off) and 50 KB for a 22-minute one.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::Path;
