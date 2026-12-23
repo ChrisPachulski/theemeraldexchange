@@ -325,6 +325,15 @@ fn judge(terms: &[Term], file_id: i64, cues: &[Cue], from: usize, to: usize) -> 
     if fit.score <= 0.0 {
         return None;
     }
+    // One telling word in common is a coincidence, not the gist.
+    let telling = terms
+        .iter()
+        .zip(&likeness)
+        .filter(|(t, like)| !t.word.common && like[fit.from..=fit.to].iter().any(|&l| l > 0.0))
+        .count();
+    if score < CLOSE_SCORE && telling < 2 {
+        return None;
+    }
     let (first, last) = (text[fit.from].0, text[fit.to].0);
     let cue = &cues[first].line;
     let shown = cue.end_ms - cue.start_ms;
@@ -583,6 +592,7 @@ mod tests {
             "heart",
             "my heart",
             "purple submarine cooking lessons",
+            "the purple submarine crew sang of one weary heart",
             "\" OR *",
         ] {
             assert_eq!(s.search(q, 3).await.unwrap(), [], "{q}");
