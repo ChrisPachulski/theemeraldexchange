@@ -287,10 +287,14 @@ impl Tables {
     }
 }
 
+/// Text this decoder cannot read: compressed with no table installed, or SCSU.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Unreadable;
+
 /// Decode a multiple string structure to its first string that decodes
 /// (English first when several languages are present). `Err` when it holds
 /// text this decoder cannot read (compressed with no table, SCSU).
-pub fn multiple_string(data: &[u8], tables: &Tables) -> Result<Option<String>, ()> {
+pub fn multiple_string(data: &[u8], tables: &Tables) -> Result<Option<String>, Unreadable> {
     let mut r = Reader { data, at: 0 };
     let Some(count) = r.u8() else {
         return Ok(None);
@@ -335,7 +339,7 @@ pub fn multiple_string(data: &[u8], tables: &Tables) -> Result<Option<String>, (
     }
     match best {
         Some(t) => Ok(Some(t)),
-        None if unreadable => Err(()),
+        None if unreadable => Err(Unreadable),
         None => Ok(None),
     }
 }
@@ -639,7 +643,7 @@ impl Psip {
             r.bytes(descriptors)?;
             let title = match multiple_string(title, &self.tables) {
                 Ok(t) => t,
-                Err(()) => {
+                Err(Unreadable) => {
                     self.undecodable += 1;
                     None
                 }
@@ -1097,11 +1101,11 @@ pub(crate) mod tests {
         let mut compressed = vec![1];
         compressed.extend_from_slice(b"eng");
         compressed.extend_from_slice(&[1, 1, 0xFF, 2, 0xAA, 0xAA]);
-        assert_eq!(multiple_string(&compressed, &none), Err(()));
+        assert_eq!(multiple_string(&compressed, &none), Err(Unreadable));
         let mut scsu = vec![1];
         scsu.extend_from_slice(b"eng");
         scsu.extend_from_slice(&[1, 0, 0x3E, 1, b'x']);
-        assert_eq!(multiple_string(&scsu, &none), Err(()));
+        assert_eq!(multiple_string(&scsu, &none), Err(Unreadable));
     }
 
     /// A decode table in the Annex C layout for a toy code, to exercise the

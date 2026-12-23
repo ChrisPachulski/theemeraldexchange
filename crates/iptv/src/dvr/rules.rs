@@ -804,9 +804,7 @@ fn wanted(rule: &Rule, cands: &[Candidate], known: &[Known], now_ms: i64) -> Vec
 /// Whether a new-only rule wants the episode airing as `c`: some showing of
 /// it in the guide looks new, or the rule already tried it and lost.
 fn still_new(rule: &Rule, c: &Candidate, cands: &[Candidate], known: &[Known]) -> bool {
-    cands
-        .iter()
-        .any(|o| o.ep.same(&c.ep) && o.row.looks_new())
+    cands.iter().any(|o| o.ep.same(&c.ep) && o.row.looks_new())
         || known.iter().any(|k| {
             matches!(k.status.as_str(), "failed" | "missed")
                 && k.rule_id.as_deref() == Some(rule.id.as_str())
@@ -1445,7 +1443,12 @@ async fn preview_route(State(s): State<AppState>, claims: Claims, body: Bytes) -
     }
     let mut body = json_body(&body)?;
     let base = match body.get("id").and_then(Value::as_str) {
-        Some(id) => Some(get_rule(&s.pool, id).await.map_err(db)?.ok_or_else(not_found)?),
+        Some(id) => Some(
+            get_rule(&s.pool, id)
+                .await
+                .map_err(db)?
+                .ok_or_else(not_found)?,
+        ),
         None => None,
     };
     if body.get("start_utc").is_some_and(|v| !v.is_null()) {
@@ -1467,9 +1470,7 @@ async fn preview_route(State(s): State<AppState>, claims: Claims, body: Bytes) -
     }
     let rule = parse_rule(&body, base.as_ref()).map_err(bad)?;
     let rule = with_channel(&s.pool, rule).await?;
-    let mut airings = preview(&s.pool, dvr, &rule, Utc::now())
-        .await
-        .map_err(db)?;
+    let mut airings = preview(&s.pool, dvr, &rule, Utc::now()).await.map_err(db)?;
     for a in &mut airings {
         a["scheduled"] = json!(false);
     }
