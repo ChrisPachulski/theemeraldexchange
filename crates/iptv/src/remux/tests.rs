@@ -8,9 +8,13 @@ use crate::config::test_config;
 use std::os::unix::fs::PermissionsExt;
 
 /// Runs until SIGTERM, then exits 0 like ffmpeg finalizing its muxer. Each
-/// SIGTERM leaves a `term.<pid>` file in the control dir.
+/// SIGTERM leaves a `term.<pid>` file in the control dir. Like every snippet
+/// with a trap, it touches `ready.<pid>` once the trap is set, so a test can
+/// wait for it (`R::armed`) instead of signalling a shell that would still die
+/// of the signal.
 pub(crate) const LIVE: &str = r#"trap 'touch "$c/term.$$"; kill $! 2>/dev/null; exit 0' TERM
 sleep 20 >/dev/null 2>&1 &
+touch "$c/ready.$$"
 wait
 "#;
 
@@ -22,13 +26,15 @@ printf '#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:2\n#EXT-X-MEDIA-SEQUENC
 /// Exits 0 a beat after SIGTERM, so a test can watch it drain.
 const SLOW_TERM: &str = r#"trap 'kill $! 2>/dev/null; sleep 0.3; exit 0' TERM
 sleep 20 >/dev/null 2>&1 &
+touch "$c/ready.$$"
 wait
 "#;
 
 const OUTPUT: &str = "echo \"Output #0, hls, to 'index.m3u8':\" >&2\n";
 
 /// A stub ffmpeg in a temp dir. `run` is sourced on a session's first launch,
-/// `again` (when set) on its relaunches. `$c` is the control dir.
+/// `again` (when set) on its relaunches. `$c` is the control dir. A launch
+/// joins `order` only after its argv and cwd files are complete.
 pub(crate) struct Fake {
     pub dir: tempfile::TempDir,
 }
@@ -46,8 +52,8 @@ impl Fake {
             format!(
                 "#!/bin/sh\n[ \"$1\" = --probe ] && exit 0\nc='{}'\n\
                  for a in \"$@\"; do printf '%s\\n' \"$a\"; done > \"$c/argv.$$\"\n\
-                 echo $$ >> \"$c/order\"\n\
                  pwd -P > \"$c/cwd.$$\"\n\
+                 echo $$ >> \"$c/order\"\n\
                  if [ -f .launched ] && [ -f \"$c/again\" ]; then . \"$c/again\"; else touch .launched; . \"$c/run\"; fi\n",
                 c.display()
             ),
@@ -203,13 +209,20 @@ impl R {
             .map(|s| s.session_id)
             .collect()
     }
+    /// The stub has run `n` times and recorded each launch's argv and cwd.
+    /// Its scripted behaviour may not have started: see `armed`.
     async fn launched(&self, n: usize) {
-        until(&format!("{n} launches"), || {
-            self.fake.argvs().iter().filter(|a| !a.is_empty()).count() >= n
-        })
-        .await;
-        // The argv is logged before the scripted behaviour (and its trap) runs.
-        tokio::time::sleep(Duration::from_millis(100)).await;
+        until(&format!("{n} launches"), || self.fake.pids().len() >= n).await;
+    }
+    /// The `n`th launch has set its SIGTERM trap. Wait for this before a stop
+    /// whose test needs the trap to run.
+    async fn armed(&self, n: usize) {
+        self.launched(n).await;
+        let ready = self
+            .fake
+            .ctl()
+            .join(format!("ready.{}", self.fake.pids()[n - 1]));
+        until(&format!("launch {n} to set its trap"), || ready.exists()).await;
     }
     async fn gone(&self, id: &str) {
         until("session gone", || !self.remux.is_active(id)).await;
@@ -379,9 +392,12 @@ async fn an_h264_input_stays_on_the_copy_path() {
     assert!(!r.remux.needs_reencode("61"));
 }
 
+const STORM_LINE: &str = "[aist#0:1/aac @ 0x1] timestamp discontinuity (stream id=257): -170333, new offset= -92290242500";
+
 fn storm_lines(n: u32) -> String {
-    let line = "[aist#0:1/aac @ 0x1] timestamp discontinuity (stream id=257): -170333, new offset= -92290242500";
-    (0..n).map(|_| format!("echo '{line}' >&2\n")).collect()
+    (0..n)
+        .map(|_| format!("echo '{STORM_LINE}' >&2\n"))
+        .collect()
 }
 
 #[tokio::test]
@@ -416,7 +432,7 @@ async fn a_storm_without_progress_on_a_proven_dial_relaunches_in_place_with_disc
     fake.again(LIVE);
     let r = remux_with(fake, &[], proven());
     let s = r.start("61", "plex:test").unwrap();
-    r.launched(2).await;
+    r.armed(2).await;
     let argvs = r.fake.argvs();
     assert_eq!(
         flag(&argvs[0], "-hls_flags"),
@@ -745,7 +761,7 @@ async fn a_graceful_exit_0_from_our_own_sigterm_is_never_a_strike() {
     let r = r(LIVE);
     for i in 1..=2 {
         let s = r.start("75", "plex:test").unwrap();
-        r.launched(i).await;
+        r.armed(i).await;
         let terms = r.fake.terms();
         r.remux.stop(&s.session_id, "forget");
         until("exited", || {
@@ -793,7 +809,8 @@ async fn drain_waits_for_every_child_to_exit_after_releasing_its_entry() {
     let r = r(SLOW_TERM);
     r.start("20", "plex:a").unwrap();
     r.start("21", "plex:b").unwrap();
-    r.launched(2).await;
+    r.armed(1).await;
+    r.armed(2).await;
     let t0 = Instant::now();
     r.remux.drain(Duration::from_secs(2)).await;
     assert!(r.ids().is_empty());
@@ -808,7 +825,7 @@ async fn drain_waits_for_every_child_to_exit_after_releasing_its_entry() {
 async fn drain_also_waits_for_children_stopped_before_it_began() {
     let r = r(SLOW_TERM);
     let s = r.start("23", "plex:a").unwrap();
-    r.launched(1).await;
+    r.armed(1).await;
     r.remux.stop(&s.session_id, "manual");
     assert_eq!(r.remux.draining_count(), 1);
     r.remux.drain(Duration::from_secs(2)).await;
@@ -867,7 +884,7 @@ async fn a_dvr_reservation_plus_a_draining_remux_leave_no_slot() {
         })
         .unwrap();
     let old = r.start("28", "plex:a").unwrap();
-    r.launched(1).await;
+    r.armed(1).await;
     r.remux.stop(&old.session_id, "manual");
     assert!(r.start("29", "plex:a").is_none());
     assert_eq!(r.fake.argvs().len(), 1);
@@ -911,7 +928,7 @@ async fn the_idle_reap_stops_a_session_nobody_polls() {
     };
     let r = remux_with(Fake::new(LIVE), &[], t);
     let s = r.start("12", "plex:a").unwrap();
-    r.launched(1).await;
+    r.armed(1).await;
     r.remux.backdate(&s.session_id, Duration::from_secs(80));
     tokio::time::sleep(Duration::from_millis(200)).await;
     assert!(
