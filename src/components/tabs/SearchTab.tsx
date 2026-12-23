@@ -18,6 +18,7 @@ import { EPG_SEARCH_MIN_CHARS } from '../../lib/hooks/useIptvEpg'
 import { resumePosition, useMediaWatch } from '../../lib/hooks/useMediaLibrary'
 import { pickPoster } from '../../lib/hooks/useRecentlyAdded'
 import { openIntent } from '../../lib/router'
+import { channelNumber, isAntenna } from '../../lib/channelNumber'
 import { rankWords } from '../../lib/wordMatch'
 import { stripArticle } from '../../lib/title'
 import './SearchTab.css'
@@ -303,7 +304,7 @@ export function SearchTab() {
                     aria-label={`Watch ${c.name} live`}
                   >
                     <span className="iptv-prog-card__when">
-                      Channel {c.num}
+                      {isAntenna(c) ? 'Antenna' : 'Channel'} {channelNumber(c)}
                       {c.tv_archive === 1 && (
                         <>
                           {' '}

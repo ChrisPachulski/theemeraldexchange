@@ -11,6 +11,8 @@ const NAS_HOST: &str = "theemeraldexchange.local";
 #[derive(Clone)]
 pub struct Config {
     pub auth: auth::config::Config,
+    /// GATEWAY_HOST: the address to listen on. Every interface unless set.
+    pub host: std::net::IpAddr,
     pub port: u16,
     /// TUNNEL_SOCKET_PATH: the unix socket the tunnel sidecar connects to.
     /// When set, CF-Connecting-IP and friends are believed only on it and
@@ -193,6 +195,12 @@ impl Config {
         let port = u16::try_from(port)
             .map_err(|_| format!("Invalid env var PORT: expected a TCP port, got {port}"))?;
 
+        let host = match opt("GATEWAY_HOST") {
+            None => std::net::Ipv4Addr::UNSPECIFIED.into(),
+            Some(v) => v
+                .parse()
+                .map_err(|_| format!("Invalid env var GATEWAY_HOST: expected an IP, got {v:?}"))?,
+        };
         let tunnel_socket_path = opt("TUNNEL_SOCKET_PATH").map(std::path::PathBuf::from);
         if tunnel_socket_path
             .as_ref()
@@ -202,6 +210,7 @@ impl Config {
         }
 
         Ok(Config {
+            host,
             port,
             tunnel_socket_path,
             sonarr_url: opt("SONARR_URL").unwrap_or_else(|| format!("http://{NAS_HOST}:8989/tv")),

@@ -151,6 +151,28 @@ export function subtitleOptionsFromVideo(video: HTMLVideoElement): TrackOption[]
   }))
 }
 
+// Captions carried inside the picture (CEA-608) are no hls.js subtitle track:
+// hls.js makes a text track of kind "captions" on the element when the first
+// one is decoded. They are listed after the playlist's own tracks, with ids
+// from CAPTIONS_ID on (the element's track index).
+export const CAPTIONS_ID = 1000
+
+export function captionOptionsFromVideo(video: HTMLVideoElement): TrackOption[] {
+  const tracks = video.textTracks
+  return Array.from({ length: tracks?.length ?? 0 }, (_, i) => i)
+    .filter((i) => tracks[i].kind === 'captions')
+    .map((i) => ({ id: CAPTIONS_ID + i, label: `${tracks[i].label || 'Captions'} (CC)` }))
+}
+
+/** Show one caption track (or none: -1); the others keep collecting. */
+export function setCaptionTrack(video: HTMLVideoElement, trackId: number): void {
+  for (let i = 0; i < video.textTracks.length; i += 1) {
+    if (video.textTracks[i].kind === 'captions') {
+      video.textTracks[i].mode = CAPTIONS_ID + i === trackId ? 'showing' : 'hidden'
+    }
+  }
+}
+
 export function selectedAudioFromVideo(video: VideoWithTracks): number {
   const tracks = video.audioTracks
   if (!tracks?.length) return 0
@@ -184,16 +206,18 @@ function playEngine(player: MpegtsPlayer): void {
 
 /** A VOD remux can have audio at zero and video one AAC frame later. Chrome
  * exposes only the intersection as playable. Start at its first sample so
- * hls.js doesn't have to recover from a stall at zero. Live positioning,
- * explicit seeks and larger gaps stay under the normal player policy. */
+ * hls.js doesn't have to recover from a stall at zero: it would land a tenth
+ * of a second past the gap, which on a tuner channel is all there is yet.
+ * Live positioning, explicit seeks and larger gaps stay under the normal player
+ * policy. */
 export function attachHlsSource(
   hls: HlsInstance,
   events: typeof HlsInstance.Events,
   video: HTMLVideoElement,
   url: string,
-  vodHls: boolean,
+  startsAtZero: boolean,
 ) {
-  if (vodHls) {
+  if (startsAtZero) {
     const alignStart = () => {
       const buffered = video.buffered
       if (!buffered.length) return
@@ -322,9 +346,14 @@ export const HLS_PLAYLIST_LOAD_POLICY = {
 // and the DURATION latency keys. Each branch below therefore uses exactly
 // one style: VOD is count-based, live is duration-based. Mixing them made
 // every live channel on the web player die before the manifest was fetched.
-export function buildHlsConfig(vodHls: boolean) {
+//
+// `tuner`: an antenna channel. Its segments are regular and come from this
+// house's own encoder, which starts a few seconds back and offers blocking
+// playlist reloads: ask for the next segment right away (lowLatencyMode), stay
+// close, and leave the playback rate to createTunerCushion.
+export function buildHlsConfig(vodHls: boolean, tuner = false) {
   return {
-    lowLatencyMode: false,
+    lowLatencyMode: tuner && !vodHls,
     maxBufferHole: 0.5,
     enableWorker: true,
     // Fast-failing playlist loads (see HLS_PLAYLIST_LOAD_POLICY): the
@@ -377,6 +406,16 @@ export function buildHlsConfig(vodHls: boolean) {
           maxMaxBufferLength: 120,
           maxBufferSize: 120 * 1024 * 1024,
           backBufferLength: 60,
+        }
+      : tuner
+      ? {
+          // Never far behind the broadcast: further than this it seeks.
+          liveSyncDuration: 3,
+          liveMaxLatencyDuration: 10,
+          maxBufferLength: 20,
+          maxMaxBufferLength: 60,
+          backBufferLength: 10,
+          maxLiveSyncPlaybackRate: 1,
         }
       : {
           // Duration-based, NOT count-based. This provider's keyframes are
@@ -489,6 +528,97 @@ export function createHlsStallWatchdog(opts: {
   }
 
   return { onStall, onProgress, cleanup }
+}
+
+// ── Tuner cushion ────────────────────────────────────────────────────
+//
+// A tuner channel starts on its first fraction of a second. One that was tuned
+// already has seconds behind it at once; one tuned just now gets its media in
+// real time and would play from hand to mouth. So while there is little ahead
+// the picture runs a touch slower (the pitch is kept), which builds a cushion
+// instead of stopping to buffer. With more ahead than it needs (after a stop
+// the picture is that much older) it runs a touch faster, back to now.
+//
+// With next to nothing ahead it runs slower still: a key picture takes long to
+// arrive, and the next one is at most a second away. The rate is left alone
+// until the picture moves; changing it while the sound starts holds both up.
+export const TUNER_CUSHION = {
+  settle: 0.2,
+  least: 0.35,
+  slowest: 0.88,
+  low: 0.8,
+  enough: 1.6,
+  rate: 0.93,
+  high: 4,
+  highEnough: 3,
+  highRate: 1.06,
+}
+
+export function createTunerCushion(video: {
+  currentTime: number
+  playbackRate: number
+  buffered: { length: number; start: (i: number) => number; end: (i: number) => number }
+}): () => void {
+  let rate = 1
+  let began: number | null = null
+  return () => {
+    const t = video.currentTime
+    began ??= t
+    if (Math.abs(t - began) < TUNER_CUSHION.settle) return
+    let ahead = 0
+    for (let i = 0; i < video.buffered.length; i += 1) {
+      if (video.buffered.start(i) <= t + 0.1 && video.buffered.end(i) > t) ahead = video.buffered.end(i) - t
+    }
+    const was = rate
+    if (ahead < TUNER_CUSHION.least) rate = TUNER_CUSHION.slowest
+    else if (ahead < TUNER_CUSHION.low) rate = TUNER_CUSHION.rate
+    else if (ahead > TUNER_CUSHION.high) rate = TUNER_CUSHION.highRate
+    else if (rate < 1 ? ahead >= TUNER_CUSHION.enough : ahead <= TUNER_CUSHION.highEnough) rate = 1
+    if (rate !== was) video.playbackRate = rate
+  }
+}
+
+// ── Going on after a stop ────────────────────────────────────────────
+//
+// Every time Chromium's audio output runs dry it wants twice as much buffered
+// before it goes on, up to seconds, and a channel tuned just now gets its media
+// in real time: the second or third stop would last seconds with half a second
+// in hand. A seek makes it start over with its first, small threshold, so a
+// player that stands with enough ahead is moved on by a hair. A little more is
+// asked for each time, so a stream that comes too slowly does not stutter.
+export const UNSTICK = { every: 50, ahead: 0.3, more: 0.2, most: 0.9, hair: 0.001 }
+
+export function createUnstick(video: {
+  currentTime: number
+  paused: boolean
+  seeking: boolean
+  buffered: { length: number; start: (i: number) => number; end: (i: number) => number }
+}): { onWaiting: () => void; stop: () => void } {
+  let timer: ReturnType<typeof setInterval> | null = null
+  let at = 0
+  let need = UNSTICK.ahead
+  const stop = () => {
+    if (timer !== null) clearInterval(timer)
+    timer = null
+  }
+  const onWaiting = () => {
+    // The nudge itself is a seek, which waits too.
+    if (timer !== null || video.seeking) return
+    at = video.currentTime
+    timer = setInterval(() => {
+      const t = video.currentTime
+      if (t !== at || video.paused) return stop()
+      for (let i = 0; i < video.buffered.length; i += 1) {
+        if (video.buffered.start(i) <= t + 0.1 && video.buffered.end(i) - t >= need) {
+          stop()
+          need = Math.min(need + UNSTICK.more, UNSTICK.most)
+          video.currentTime = t + UNSTICK.hair
+          return
+        }
+      }
+    }, UNSTICK.every)
+  }
+  return { onWaiting, stop }
 }
 
 // ── Progressive stall escalator ──────────────────────────────────────
@@ -1059,7 +1189,7 @@ export default function IptvPlayer({
           return
         }
         // engine === 'mse' — drive the <video> through hls.js below.
-        const live = !vodHls && grant.earlyStart === true && isLiveRemux(grant.url)
+        const live = !vodHls && grant.source !== 'tuner' && grant.earlyStart === true && isLiveRemux(grant.url)
         const sourceUrl = live ? withEarlyStart(grant.url) : grant.url
 
         // The last error response's body, read as it arrives: hls.js can abort
@@ -1073,7 +1203,7 @@ export default function IptvPlayer({
             ? createLiveHold({ video, edge: () => hls.latestLevelDetails?.edge, play: () => safePlay(video) })
             : null
         const hls: HlsInstance = new Hls({
-          ...buildHlsConfig(vodHls),
+          ...buildHlsConfig(vodHls, grant.source === 'tuner'),
           ...(cushion && {
             pLoader: withPromptPlaylists(
               Hls.DefaultConfig.loader as HlsConfig['pLoader'] & {},
@@ -1101,14 +1231,31 @@ export default function IptvPlayer({
         })
         hlsRef.current = hls
 
+        // A live antenna channel, or a recording of one.
+        const antenna = grant.source === 'tuner' || grant.url.includes('/api/dvr/')
         const updateHlsTracks = () => {
           if (cancelled) return
           setAudioTracks(hls.audioTracks.map((track, id) => ({ id, label: labelForTrack(track, id) })))
-          setSubtitleTracks(hls.subtitleTracks.map((track, id) => ({ id, label: labelForTrack(track, id) })))
+          setSubtitleTracks([
+            ...hls.subtitleTracks.map((track, id) => ({ id, label: labelForTrack(track, id) })),
+            ...(antenna ? captionOptionsFromVideo(video) : []),
+          ])
           setSelectedAudio(hls.audioTrack)
-          setSelectedSubtitle(hls.subtitleTrack)
+          const showing = Array.from(video.textTracks ?? []).findIndex(
+            (t) => t.kind === 'captions' && t.mode === 'showing',
+          )
+          setSelectedSubtitle(showing >= 0 ? CAPTIONS_ID + showing : hls.subtitleTrack)
           callbacksRef.current.onAudioLanguage?.(hls.audioTracks[hls.audioTrack]?.lang || null)
         }
+        // Captions turn up when the first one is decoded, and can be switched
+        // from the browser's own controls.
+        const textTracks = video.textTracks as TextTrackList | undefined
+        textTracks?.addEventListener?.('addtrack', updateHlsTracks)
+        textTracks?.addEventListener?.('change', updateHlsTracks)
+        const tunerCushion = grant.source === 'tuner' ? createTunerCushion(video) : null
+        const unstick = tunerCushion ? createUnstick(video) : null
+        if (tunerCushion) video.addEventListener('timeupdate', tunerCushion)
+        if (unstick) video.addEventListener('waiting', unstick.onWaiting)
 
         hls.on(Hls.Events.MANIFEST_PARSED, updateHlsTracks)
         hls.on(Hls.Events.AUDIO_TRACKS_UPDATED, updateHlsTracks)
@@ -1232,9 +1379,19 @@ export default function IptvPlayer({
           for (const e of CUSHION_INTERRUPT) video.addEventListener(e, cushion.onInterrupt)
         }
 
-        attachHlsSource(hls, Hls.Events, video, sourceUrl, vodHls)
+        attachHlsSource(hls, Hls.Events, video, sourceUrl, vodHls || grant.source === 'tuner')
         cleanupEngine = () => {
           stallWatchdog.cleanup()
+          textTracks?.removeEventListener?.('addtrack', updateHlsTracks)
+          textTracks?.removeEventListener?.('change', updateHlsTracks)
+          if (tunerCushion) {
+            video.removeEventListener('timeupdate', tunerCushion)
+            video.playbackRate = 1
+          }
+          if (unstick) {
+            video.removeEventListener('waiting', unstick.onWaiting)
+            unstick.stop()
+          }
           video.removeEventListener('waiting', stallWatchdog.onStall)
           video.removeEventListener('stalled', stallWatchdog.onStall)
           video.removeEventListener('playing', stallWatchdog.onProgress)
@@ -1437,6 +1594,14 @@ export default function IptvPlayer({
   }
 
   const chooseSubtitleTrack = (trackId: number) => {
+    if (hlsRef.current && videoRef.current) {
+      setCaptionTrack(videoRef.current, trackId)
+      if (trackId >= CAPTIONS_ID) {
+        hlsRef.current.subtitleTrack = -1
+        setSelectedSubtitle(trackId)
+        return
+      }
+    }
     const applied = applySubtitleTrack(hlsRef.current, videoRef.current, trackId)
     if (applied !== null) setSelectedSubtitle(applied)
   }

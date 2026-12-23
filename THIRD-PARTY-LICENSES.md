@@ -20,6 +20,7 @@ actual Dockerfiles by `tests/contracts/licensing.test.ts`, so it cannot silently
 | media-core | `crates/media-core/Dockerfile` | Static build copied from `mwader/static-ffmpeg:7.1` | GPL-3.0-or-later |
 | transcoder | `crates/transcoder/Dockerfile` | Debian bookworm `ffmpeg` package (dynamically linked, installed via apt) | GPL-2.0-or-later |
 | iptv | `crates/iptv/Dockerfile` | Debian bookworm `ffmpeg` package (dynamically linked, installed via apt) | GPL-2.0-or-later |
+| antenna demo (built locally, never distributed) | `scripts/try-antenna/Dockerfile` | Static build copied from `mwader/static-ffmpeg:7.1` | GPL-3.0-or-later |
 
 ### Backend and media-core images — static FFmpeg (GPL-3.0-or-later)
 

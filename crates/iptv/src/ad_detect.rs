@@ -40,6 +40,7 @@ use sqlx::SqlitePool;
 use tokio::task::JoinHandle;
 
 use crate::api::{ApiResult, AppState, Claims, bad, db, error, js_number, json_ok, require_admin};
+use crate::concurrency::Session;
 use crate::xtream::iso;
 use audiofp::{Library, Print};
 use breaks::{Detection, Params, RULE_VERSION};
@@ -138,16 +139,19 @@ pub fn analyse(
 // ---- store ---------------------------------------------------------------------------
 
 /// The oldest completed recording not analysed at the current rule version:
-/// (id, file path, channel).
+/// (id, file path, channel). A tuner channel's recording is a folder of parts,
+/// which the detector does not read.
 pub async fn next_pending(pool: &SqlitePool) -> sqlx::Result<Option<(String, String, i64)>> {
     sqlx::query_as(
         "SELECT r.id, r.file_path, r.channel_stream_id
            FROM dvr_recordings r
            LEFT JOIN recording_ad_state s ON s.recording_id = r.id
           WHERE r.status = 'completed' AND r.file_path IS NOT NULL
+            AND r.channel_stream_id < ?
             AND (s.recording_id IS NULL OR s.rule_version < ?)
           ORDER BY r.stop_utc, r.id LIMIT 1",
     )
+    .bind(crate::tuner::TUNER_ID_BASE)
     .bind(RULE_VERSION)
     .fetch_optional(pool)
     .await
@@ -459,11 +463,18 @@ pub fn spawn(state: &AppState) -> Option<Worker> {
         return None;
     }
     let remux = state.streams.live.remux.clone();
+    let tracker = state.streams.tracker.clone();
     let busy = {
         use crate::dvr::Recorder;
         // Recordings and raw live streams hold tracker live slots; remux
         // sessions and feed-check captures are the remux's own count.
-        Arc::new(move || !recorder.running().is_empty() || remux.live_upstream_count() > 0)
+        // A viewer of a tuner channel is in neither count.
+        Arc::new(move || {
+            let antenna = |s: &Session| crate::tuner::is_tuner_stream(&s.resource_id);
+            !recorder.running().is_empty()
+                || remux.live_upstream_count() > 0
+                || tracker.list().iter().any(antenna)
+        })
     };
     Some(spawn_worker(
         state.pool.clone(),

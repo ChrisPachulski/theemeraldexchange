@@ -27,7 +27,7 @@ pub enum Kind {
 }
 
 impl Kind {
-    fn is_live(self) -> bool {
+    pub(crate) fn is_live(self) -> bool {
         matches!(self, Kind::Live | Kind::Remux)
     }
 }
@@ -177,7 +177,9 @@ impl Tracker {
         if let Some(cap) = a.kind_cap {
             let count = sources(remaining().filter(|s| {
                 if a.kind.is_live() {
-                    s.kind.is_live()
+                    // The kind cap is the Xtream connection budget: a tuner
+                    // session has its own (TunerPool).
+                    s.kind.is_live() && !crate::tuner::is_tuner_stream(&s.resource_id)
                 } else {
                     s.kind == a.kind
                 }
@@ -286,11 +288,12 @@ impl Tracker {
     }
 
     /// Live-kind (raw .ts and DVR) sessions: each holds one provider socket.
+    /// A tuner channel's session holds a tuner, not a provider socket.
     pub fn live_count(&self) -> usize {
         self.lock()
             .0
             .values()
-            .filter(|s| s.kind == Kind::Live)
+            .filter(|s| s.kind == Kind::Live && !crate::tuner::is_tuner_stream(&s.resource_id))
             .count()
     }
 }
