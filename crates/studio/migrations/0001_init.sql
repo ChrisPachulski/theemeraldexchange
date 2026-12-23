@@ -30,6 +30,9 @@ CREATE TABLE branding (
     -- this tenant's host can browse published titles (the shop window).
     catalogue_visibility TEXT NOT NULL DEFAULT 'members'
         CHECK (catalogue_visibility IN ('members', 'public')),
+    -- 'open': anyone on this tenant's host can create a member account.
+    -- 'invite': accounts are created by staff (or the import) only.
+    signup_mode    TEXT NOT NULL DEFAULT 'open' CHECK (signup_mode IN ('open', 'invite')),
     updated_at     INTEGER NOT NULL
 );
 

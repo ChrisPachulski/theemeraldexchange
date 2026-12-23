@@ -24,7 +24,10 @@ fn scoped(sql: &'static str) -> &'static str {
     } else {
         sql.contains("tenant_id = ?1")
     };
-    assert!(ok, "tenant statement is not scoped to tenant_id = ?1: {sql}");
+    assert!(
+        ok,
+        "tenant statement is not scoped to tenant_id = ?1: {sql}"
+    );
     sql
 }
 
@@ -186,6 +189,7 @@ pub struct Branding {
     pub privacy_url: Option<String>,
     pub support_email: Option<String>,
     pub catalogue_visibility: String,
+    pub signup_mode: String,
 }
 
 #[derive(Clone, Debug, Serialize, FromRow)]
@@ -323,6 +327,7 @@ pub struct BrandingPatch {
     pub privacy_url: Option<String>,
     pub support_email: Option<String>,
     pub catalogue_visibility: Option<String>,
+    pub signup_mode: Option<String>,
 }
 
 // ------------------------------------------------------ import document
@@ -417,14 +422,14 @@ impl TenantDb {
 
     pub async fn branding(&self) -> DbResult<Branding> {
         Ok(self
-            .qa("SELECT display_name, tagline, color_primary, color_accent, color_bg, color_text, font, logo_mime, terms_url, privacy_url, support_email, catalogue_visibility FROM branding WHERE tenant_id = ?1")
+            .qa("SELECT display_name, tagline, color_primary, color_accent, color_bg, color_text, font, logo_mime, terms_url, privacy_url, support_email, catalogue_visibility, signup_mode FROM branding WHERE tenant_id = ?1")
             .fetch_one(&self.pool)
             .await?)
     }
 
     /// Stores an already-validated patch (see `branding::validate`).
     pub async fn update_branding(&self, b: &Branding) -> DbResult<()> {
-        self.q("UPDATE branding SET display_name = ?2, tagline = ?3, color_primary = ?4, color_accent = ?5, color_bg = ?6, color_text = ?7, font = ?8, terms_url = ?9, privacy_url = ?10, support_email = ?11, catalogue_visibility = ?12, updated_at = ?13 WHERE tenant_id = ?1")
+        self.q("UPDATE branding SET display_name = ?2, tagline = ?3, color_primary = ?4, color_accent = ?5, color_bg = ?6, color_text = ?7, font = ?8, terms_url = ?9, privacy_url = ?10, support_email = ?11, catalogue_visibility = ?12, signup_mode = ?13, updated_at = ?14 WHERE tenant_id = ?1")
             .bind(&b.display_name)
             .bind(&b.tagline)
             .bind(&b.color_primary)
@@ -436,6 +441,7 @@ impl TenantDb {
             .bind(&b.privacy_url)
             .bind(&b.support_email)
             .bind(&b.catalogue_visibility)
+            .bind(&b.signup_mode)
             .bind(now())
             .execute(&self.pool)
             .await?;
@@ -593,7 +599,12 @@ impl TenantDb {
 
     // ---- claim links
 
-    pub async fn create_claim(&self, user_id: &str, token_hash: &str, ttl_secs: i64) -> DbResult<()> {
+    pub async fn create_claim(
+        &self,
+        user_id: &str,
+        token_hash: &str,
+        ttl_secs: i64,
+    ) -> DbResult<()> {
         self.q("DELETE FROM claim_tokens WHERE tenant_id = ?1 AND user_id = ?2")
             .bind(user_id)
             .execute(&self.pool)
@@ -639,7 +650,12 @@ impl TenantDb {
         Ok(videos)
     }
 
-    pub async fn create_video(&self, title: &str, description: &str, free: bool) -> DbResult<Video> {
+    pub async fn create_video(
+        &self,
+        title: &str,
+        description: &str,
+        free: bool,
+    ) -> DbResult<Video> {
         let title = clean_text(title, 200);
         if title.is_empty() {
             return Err(DbError::Invalid("title"));
@@ -726,11 +742,15 @@ impl TenantDb {
             .map(|d| clean_text(d, 5000))
             .unwrap_or(cur.description);
         let access = match &p.access {
-            Some(a) => one_of(a, &["free", "paid"]).ok_or(DbError::Invalid("access"))?.to_string(),
+            Some(a) => one_of(a, &["free", "paid"])
+                .ok_or(DbError::Invalid("access"))?
+                .to_string(),
             None => cur.access,
         };
         let state = match &p.state {
-            Some(s) => one_of(s, &["draft", "published"]).ok_or(DbError::Invalid("state"))?.to_string(),
+            Some(s) => one_of(s, &["draft", "published"])
+                .ok_or(DbError::Invalid("state"))?
+                .to_string(),
             None => cur.state,
         };
         let publish_at = p.publish_at.unwrap_or(cur.publish_at);
@@ -756,11 +776,13 @@ impl TenantDb {
             .execute(&self.pool)
             .await?;
         for tag in tags.iter().filter_map(|t| clean_tag(t)).take(20) {
-            self.q("INSERT OR IGNORE INTO video_tags (tenant_id, video_id, tag) VALUES (?1, ?2, ?3)")
-                .bind(video_id)
-                .bind(tag)
-                .execute(&self.pool)
-                .await?;
+            self.q(
+                "INSERT OR IGNORE INTO video_tags (tenant_id, video_id, tag) VALUES (?1, ?2, ?3)",
+            )
+            .bind(video_id)
+            .bind(tag)
+            .execute(&self.pool)
+            .await?;
         }
         Ok(())
     }
@@ -775,12 +797,14 @@ impl TenantDb {
     }
 
     pub async fn set_media_status(&self, id: &str, status: &'static str) -> DbResult<()> {
-        self.q("UPDATE videos SET media_status = ?3, updated_at = ?4 WHERE tenant_id = ?1 AND id = ?2")
-            .bind(id)
-            .bind(status)
-            .bind(now())
-            .execute(&self.pool)
-            .await?;
+        self.q(
+            "UPDATE videos SET media_status = ?3, updated_at = ?4 WHERE tenant_id = ?1 AND id = ?2",
+        )
+        .bind(id)
+        .bind(status)
+        .bind(now())
+        .execute(&self.pool)
+        .await?;
         Ok(())
     }
 
@@ -831,7 +855,9 @@ impl TenantDb {
             .await?;
         let mut by: BTreeMap<String, Vec<String>> = BTreeMap::new();
         for r in rows {
-            by.entry(r.get("collection_id")).or_default().push(r.get("video_id"));
+            by.entry(r.get("collection_id"))
+                .or_default()
+                .push(r.get("video_id"));
         }
         for c in &mut cols {
             c.video_ids = by.remove(&c.id).unwrap_or_default();
@@ -839,7 +865,12 @@ impl TenantDb {
         Ok(cols)
     }
 
-    pub async fn create_collection(&self, title: &str, description: &str, kind: &str) -> DbResult<Collection> {
+    pub async fn create_collection(
+        &self,
+        title: &str,
+        description: &str,
+        kind: &str,
+    ) -> DbResult<Collection> {
         let title = clean_text(title, 200);
         if title.is_empty() {
             return Err(DbError::Invalid("title"));
@@ -878,7 +909,11 @@ impl TenantDb {
         self.attach_items(c).await
     }
 
-    pub async fn update_collection(&self, id: &str, p: &CollectionPatch) -> DbResult<Option<Collection>> {
+    pub async fn update_collection(
+        &self,
+        id: &str,
+        p: &CollectionPatch,
+    ) -> DbResult<Option<Collection>> {
         let Some(cur) = self.collection(id).await? else {
             return Ok(None);
         };
@@ -893,11 +928,15 @@ impl TenantDb {
             None => cur.title,
         };
         let kind = match &p.kind {
-            Some(k) => one_of(k, &["collection", "series"]).ok_or(DbError::Invalid("kind"))?.to_string(),
+            Some(k) => one_of(k, &["collection", "series"])
+                .ok_or(DbError::Invalid("kind"))?
+                .to_string(),
             None => cur.kind,
         };
         let state = match &p.state {
-            Some(s) => one_of(s, &["draft", "published"]).ok_or(DbError::Invalid("state"))?.to_string(),
+            Some(s) => one_of(s, &["draft", "published"])
+                .ok_or(DbError::Invalid("state"))?
+                .to_string(),
             None => cur.state,
         };
         self.q("UPDATE collections SET title = ?3, description = ?4, kind = ?5, state = ?6, position = ?7 WHERE tenant_id = ?1 AND id = ?2")
@@ -923,7 +962,11 @@ impl TenantDb {
 
     /// Replaces the ordered list of videos. Ids that are not this tenant's
     /// videos are dropped (the composite foreign key would refuse them anyway).
-    pub async fn set_collection_items(&self, id: &str, video_ids: &[String]) -> DbResult<Option<Collection>> {
+    pub async fn set_collection_items(
+        &self,
+        id: &str,
+        video_ids: &[String],
+    ) -> DbResult<Option<Collection>> {
         if self.collection(id).await?.is_none() {
             return Ok(None);
         }
@@ -956,12 +999,19 @@ impl TenantDb {
 
     // ---- plans, subscriptions, rentals
 
-    pub async fn create_plan(&self, name: &str, price_cents: i64, currency: &str, interval: &str) -> DbResult<Plan> {
+    pub async fn create_plan(
+        &self,
+        name: &str,
+        price_cents: i64,
+        currency: &str,
+        interval: &str,
+    ) -> DbResult<Plan> {
         let name = clean_text(name, 80);
         if name.is_empty() {
             return Err(DbError::Invalid("name"));
         }
-        let interval = one_of(interval, &["month", "year", "once"]).ok_or(DbError::Invalid("interval"))?;
+        let interval =
+            one_of(interval, &["month", "year", "once"]).ok_or(DbError::Invalid("interval"))?;
         let currency = currency.trim().to_ascii_uppercase();
         if currency.len() != 3 || !currency.bytes().all(|b| b.is_ascii_uppercase()) {
             return Err(DbError::Invalid("currency"));
@@ -1017,14 +1067,17 @@ impl TenantDb {
         status: &str,
         next_renewal_at: Option<i64>,
     ) -> DbResult<Option<Subscription>> {
-        let status = one_of(status, &["active", "past_due", "canceled"]).ok_or(DbError::Invalid("status"))?;
+        let status = one_of(status, &["active", "past_due", "canceled"])
+            .ok_or(DbError::Invalid("status"))?;
         if self.user(user_id).await?.is_none() || self.plan(plan_id).await?.is_none() {
             return Ok(None);
         }
-        self.q("DELETE FROM subscriptions WHERE tenant_id = ?1 AND user_id = ?2 AND source_id IS NULL")
-            .bind(user_id)
-            .execute(&self.pool)
-            .await?;
+        self.q(
+            "DELETE FROM subscriptions WHERE tenant_id = ?1 AND user_id = ?2 AND source_id IS NULL",
+        )
+        .bind(user_id)
+        .execute(&self.pool)
+        .await?;
         let id = new_id("s");
         self.q("INSERT INTO subscriptions (tenant_id, id, user_id, plan_id, status, next_renewal_at, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)")
             .bind(&id)
@@ -1141,7 +1194,12 @@ impl TenantDb {
 
     /// Saves the viewer's position and returns the seconds since their last
     /// report for this video (0 for the first), for honest watch-time metering.
-    pub async fn save_progress(&self, user_id: &str, video_id: &str, position_secs: i64) -> DbResult<i64> {
+    pub async fn save_progress(
+        &self,
+        user_id: &str,
+        video_id: &str,
+        position_secs: i64,
+    ) -> DbResult<i64> {
         let t = now();
         let prev: Option<i64> = self
             .qs("SELECT updated_at FROM watch_progress WHERE tenant_id = ?1 AND user_id = ?2 AND video_id = ?3")
@@ -1169,7 +1227,12 @@ impl TenantDb {
             .unwrap_or(0))
     }
 
-    pub async fn add_usage(&self, bandwidth_bytes: i64, watched_seconds: i64, plays: i64) -> DbResult<()> {
+    pub async fn add_usage(
+        &self,
+        bandwidth_bytes: i64,
+        watched_seconds: i64,
+        plays: i64,
+    ) -> DbResult<()> {
         self.q("INSERT INTO usage_daily (tenant_id, day, bandwidth_bytes, watched_seconds, plays) VALUES (?1, ?2, ?3, ?4, ?5) ON CONFLICT (tenant_id, day) DO UPDATE SET bandwidth_bytes = bandwidth_bytes + excluded.bandwidth_bytes, watched_seconds = watched_seconds + excluded.watched_seconds, plays = plays + excluded.plays")
             .bind(utc_day(now()))
             .bind(bandwidth_bytes)
@@ -1212,7 +1275,8 @@ impl TenantDb {
         for v in &doc.videos {
             let title = clean_text(&v.title, 200);
             if !valid_source_id(&v.source_id) || title.is_empty() {
-                rep.skipped.push(format!("video {}", clean_text(&v.source_id, 60)));
+                rep.skipped
+                    .push(format!("video {}", clean_text(&v.source_id, 60)));
                 continue;
             }
             let existing: Option<String> = self
@@ -1269,8 +1333,16 @@ impl TenantDb {
 
         for p in &doc.plans {
             let name = clean_text(&p.name, 80);
-            let interval = one_of(p.interval.as_deref().unwrap_or("month"), &["month", "year", "once"]);
-            let currency = p.currency.as_deref().unwrap_or("USD").trim().to_ascii_uppercase();
+            let interval = one_of(
+                p.interval.as_deref().unwrap_or("month"),
+                &["month", "year", "once"],
+            );
+            let currency = p
+                .currency
+                .as_deref()
+                .unwrap_or("USD")
+                .trim()
+                .to_ascii_uppercase();
             let (Some(interval), true) = (
                 interval,
                 valid_source_id(&p.source_id)
@@ -1279,7 +1351,8 @@ impl TenantDb {
                     && currency.bytes().all(|b| b.is_ascii_uppercase())
                     && (0..=100_000_000).contains(&p.price_cents),
             ) else {
-                rep.skipped.push(format!("plan {}", clean_text(&p.source_id, 60)));
+                rep.skipped
+                    .push(format!("plan {}", clean_text(&p.source_id, 60)));
                 continue;
             };
             let existing: Option<String> = self
@@ -1316,8 +1389,10 @@ impl TenantDb {
         }
 
         for m in &doc.members {
-            let (Some(email), true) = (normalize_email(&m.email), valid_source_id(&m.source_id)) else {
-                rep.skipped.push(format!("member {}", clean_text(&m.source_id, 60)));
+            let (Some(email), true) = (normalize_email(&m.email), valid_source_id(&m.source_id))
+            else {
+                rep.skipped
+                    .push(format!("member {}", clean_text(&m.source_id, 60)));
                 continue;
             };
             let by_source: Option<String> = self
@@ -1333,8 +1408,9 @@ impl TenantDb {
             match (by_source, by_email) {
                 (Some(id), other) => {
                     // Same source row again. Only move the email if nobody else holds it.
+                    // An empty imported name never erases a name.
                     if other.as_ref().is_none_or(|o| *o == id) {
-                        self.q("UPDATE users SET email = ?3, name = ?4 WHERE tenant_id = ?1 AND id = ?2")
+                        self.q("UPDATE users SET email = ?3, name = CASE WHEN ?4 = '' THEN name ELSE ?4 END WHERE tenant_id = ?1 AND id = ?2")
                             .bind(id)
                             .bind(&email)
                             .bind(clean_text(&m.name, 80))
@@ -1346,9 +1422,10 @@ impl TenantDb {
                 (None, Some(id)) => {
                     // An account with this email already exists here: link it,
                     // never change its role or password.
-                    self.q("UPDATE users SET source_id = ?3 WHERE tenant_id = ?1 AND id = ?2 AND source_id IS NULL")
+                    self.q("UPDATE users SET source_id = ?3, name = CASE WHEN ?4 = '' THEN name ELSE ?4 END WHERE tenant_id = ?1 AND id = ?2 AND source_id IS NULL")
                         .bind(id)
                         .bind(&m.source_id)
+                        .bind(clean_text(&m.name, 80))
                         .execute(&mut *tx)
                         .await?;
                     rep.members_updated += 1;
@@ -1368,7 +1445,10 @@ impl TenantDb {
         }
 
         for s in &doc.subscriptions {
-            let status = one_of(s.status.as_deref().unwrap_or("active"), &["active", "past_due", "canceled"]);
+            let status = one_of(
+                s.status.as_deref().unwrap_or("active"),
+                &["active", "past_due", "canceled"],
+            );
             let user: Option<String> = self
                 .qs("SELECT id FROM users WHERE tenant_id = ?1 AND source_id = ?2")
                 .bind(&s.member_source_id)
@@ -1379,8 +1459,11 @@ impl TenantDb {
                 .bind(&s.plan_source_id)
                 .fetch_optional(&mut *tx)
                 .await?;
-            let (Some(status), Some(user), Some(plan), true) = (status, user, plan, valid_source_id(&s.source_id)) else {
-                rep.skipped.push(format!("subscription {}", clean_text(&s.source_id, 60)));
+            let (Some(status), Some(user), Some(plan), true) =
+                (status, user, plan, valid_source_id(&s.source_id))
+            else {
+                rep.skipped
+                    .push(format!("subscription {}", clean_text(&s.source_id, 60)));
                 continue;
             };
             let existing: Option<String> = self
@@ -1426,21 +1509,45 @@ impl TenantDb {
     /// the isolation tests. `volatile` tables (sessions) can be left out.
     pub async fn debug_dump(&self) -> DbResult<BTreeMap<&'static str, Vec<String>>> {
         const TABLES: &[(&str, &str)] = &[
-            ("tenant", "SELECT id, slug, custom_domain, status FROM tenants WHERE id = (SELECT id FROM tenants WHERE tenants.id = ?1 AND ?1 IN (SELECT tenant_id FROM branding WHERE tenant_id = ?1))"),
+            (
+                "tenant",
+                "SELECT id, slug, custom_domain, status FROM tenants WHERE id = (SELECT id FROM tenants WHERE tenants.id = ?1 AND ?1 IN (SELECT tenant_id FROM branding WHERE tenant_id = ?1))",
+            ),
             ("branding", "SELECT * FROM branding WHERE tenant_id = ?1"),
             ("users", "SELECT * FROM users WHERE tenant_id = ?1"),
             ("sessions", "SELECT * FROM sessions WHERE tenant_id = ?1"),
-            ("claim_tokens", "SELECT * FROM claim_tokens WHERE tenant_id = ?1"),
+            (
+                "claim_tokens",
+                "SELECT * FROM claim_tokens WHERE tenant_id = ?1",
+            ),
             ("videos", "SELECT * FROM videos WHERE tenant_id = ?1"),
-            ("video_tags", "SELECT * FROM video_tags WHERE tenant_id = ?1"),
-            ("collections", "SELECT * FROM collections WHERE tenant_id = ?1"),
-            ("collection_items", "SELECT * FROM collection_items WHERE tenant_id = ?1"),
+            (
+                "video_tags",
+                "SELECT * FROM video_tags WHERE tenant_id = ?1",
+            ),
+            (
+                "collections",
+                "SELECT * FROM collections WHERE tenant_id = ?1",
+            ),
+            (
+                "collection_items",
+                "SELECT * FROM collection_items WHERE tenant_id = ?1",
+            ),
             ("plans", "SELECT * FROM plans WHERE tenant_id = ?1"),
-            ("subscriptions", "SELECT * FROM subscriptions WHERE tenant_id = ?1"),
+            (
+                "subscriptions",
+                "SELECT * FROM subscriptions WHERE tenant_id = ?1",
+            ),
             ("rentals", "SELECT * FROM rentals WHERE tenant_id = ?1"),
             ("jobs", "SELECT * FROM jobs WHERE tenant_id = ?1"),
-            ("watch_progress", "SELECT * FROM watch_progress WHERE tenant_id = ?1"),
-            ("usage_daily", "SELECT * FROM usage_daily WHERE tenant_id = ?1"),
+            (
+                "watch_progress",
+                "SELECT * FROM watch_progress WHERE tenant_id = ?1",
+            ),
+            (
+                "usage_daily",
+                "SELECT * FROM usage_daily WHERE tenant_id = ?1",
+            ),
         ];
         let mut out = BTreeMap::new();
         for (name, sql) in TABLES {

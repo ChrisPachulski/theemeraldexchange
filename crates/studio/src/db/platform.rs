@@ -37,7 +37,16 @@ pub struct UsageTotals {
 }
 
 const RESERVED_SLUGS: &[&str] = &[
-    "www", "admin", "api", "operator", "platform", "static", "media", "assets", "app", "mail",
+    "www",
+    "admin",
+    "api",
+    "operator",
+    "platform",
+    "static",
+    "media",
+    "assets",
+    "app",
+    "mail",
     "localhost",
 ];
 
@@ -113,12 +122,14 @@ impl PlatformDb {
             Err(e) if is_unique_violation(&e) => return Err(DbError::Conflict),
             Err(e) => return Err(e.into()),
         }
-        sqlx::query("INSERT INTO branding (tenant_id, display_name, updated_at) VALUES (?1, ?2, ?3)")
-            .bind(&id)
-            .bind(name)
-            .bind(now())
-            .execute(&mut *tx)
-            .await?;
+        sqlx::query(
+            "INSERT INTO branding (tenant_id, display_name, updated_at) VALUES (?1, ?2, ?3)",
+        )
+        .bind(&id)
+        .bind(name)
+        .bind(now())
+        .execute(&mut *tx)
+        .await?;
         tx.commit().await?;
         self.tenant_by_id(&id).await?.ok_or(DbError::NotFound)
     }

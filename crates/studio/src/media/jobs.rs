@@ -16,25 +16,38 @@ async fn run(state: &AppState, job: &ClaimedJob) -> Result<(), PackageError> {
     let tdb = state.db.tenant(&job.tenant);
     let src_key = MediaKey::source(&job.tenant, &job.video_id).ok_or(PackageError::Failed)?;
     let work = state.work_dir.join(&job.job_id);
-    tokio::fs::create_dir_all(&work).await.map_err(fail("workdir"))?;
+    tokio::fs::create_dir_all(&work)
+        .await
+        .map_err(fail("workdir"))?;
 
     // A local store hands ffmpeg the file in place; an object store is
     // downloaded into the work directory first.
     let input = match state.store.local_path(&src_key) {
         Some(p) if p.exists() => p,
         _ => {
-            let Some(mut obj) = state.store.open(&src_key, None).await.map_err(fail("open source"))? else {
+            let Some(mut obj) = state
+                .store
+                .open(&src_key, None)
+                .await
+                .map_err(fail("open source"))?
+            else {
                 return Err(PackageError::Unsupported);
             };
             let local = work.join("source");
-            let mut f = tokio::fs::File::create(&local).await.map_err(fail("create"))?;
-            tokio::io::copy(&mut obj.reader, &mut f).await.map_err(fail("download"))?;
+            let mut f = tokio::fs::File::create(&local)
+                .await
+                .map_err(fail("create"))?;
+            tokio::io::copy(&mut obj.reader, &mut f)
+                .await
+                .map_err(fail("download"))?;
             f.flush().await.map_err(fail("flush"))?;
             local
         }
     };
 
-    tdb.set_media_status(&job.video_id, "processing").await.map_err(|_| PackageError::Failed)?;
+    tdb.set_media_status(&job.video_id, "processing")
+        .await
+        .map_err(|_| PackageError::Failed)?;
     let out = package::package(
         &state.cfg.ffmpeg_bin,
         &state.cfg.ffprobe_bin,
@@ -44,8 +57,13 @@ async fn run(state: &AppState, job: &ClaimedJob) -> Result<(), PackageError> {
     )
     .await?;
 
-    let hls_prefix = MediaKey::hls_prefix(&job.tenant, &job.video_id).ok_or(PackageError::Failed)?;
-    state.store.delete_prefix(&hls_prefix).await.map_err(fail("clear old"))?;
+    let hls_prefix =
+        MediaKey::hls_prefix(&job.tenant, &job.video_id).ok_or(PackageError::Failed)?;
+    state
+        .store
+        .delete_prefix(&hls_prefix)
+        .await
+        .map_err(fail("clear old"))?;
     for rel in &out.files {
         // Only names on the allow-list are ever stored or served.
         let Some(path) = HlsPath::parse(rel) else {
@@ -59,7 +77,10 @@ async fn run(state: &AppState, job: &ClaimedJob) -> Result<(), PackageError> {
             .await
             .map_err(fail("store segment"))?;
     }
-    let video = tdb.video(&job.video_id).await.map_err(|_| PackageError::Failed)?;
+    let video = tdb
+        .video(&job.video_id)
+        .await
+        .map_err(|_| PackageError::Failed)?;
     let keep_custom_thumb = video.as_ref().is_some_and(|v| v.has_thumb);
     let mut has_thumb = false;
     if let (Some(thumb), false) = (&out.thumb, keep_custom_thumb) {
@@ -67,16 +88,26 @@ async fn run(state: &AppState, job: &ClaimedJob) -> Result<(), PackageError> {
         has_thumb = state.store.put_file(&key, thumb).await.is_ok();
     }
     let prefix = MediaKey::video_prefix(&job.tenant, &job.video_id).ok_or(PackageError::Failed)?;
-    let bytes = state.store.size_prefix(&prefix).await.map_err(fail("size"))?;
+    let bytes = state
+        .store
+        .size_prefix(&prefix)
+        .await
+        .map_err(fail("size"))?;
     let renditions = out
         .renditions
         .iter()
         .map(|r| format!("{}p", r.height))
         .collect::<Vec<_>>()
         .join(",");
-    tdb.mark_packaged(&job.video_id, out.duration_secs, bytes as i64, &renditions, has_thumb)
-        .await
-        .map_err(|_| PackageError::Failed)?;
+    tdb.mark_packaged(
+        &job.video_id,
+        out.duration_secs,
+        bytes as i64,
+        &renditions,
+        has_thumb,
+    )
+    .await
+    .map_err(|_| PackageError::Failed)?;
     Ok(())
 }
 

@@ -36,7 +36,10 @@ pub struct PasswordHasher {
 impl PasswordHasher {
     pub fn new(m_kib: u32, t: u32) -> Self {
         let params = Params::new(m_kib.max(8), t.max(1), 1, None).expect("argon2 params");
-        let mut h = PasswordHasher { params, dummy: String::new() };
+        let mut h = PasswordHasher {
+            params,
+            dummy: String::new(),
+        };
         h.dummy = h.hash_blocking(&new_secret_token());
         h
     }
@@ -60,7 +63,11 @@ impl PasswordHasher {
             None => (self.dummy.as_str(), false),
         };
         let ok = PasswordHash::new(hash)
-            .map(|parsed| self.argon().verify_password(password.as_bytes(), &parsed).is_ok())
+            .map(|parsed| {
+                self.argon()
+                    .verify_password(password.as_bytes(), &parsed)
+                    .is_ok()
+            })
             .unwrap_or(false);
         ok && real
     }
@@ -96,7 +103,11 @@ pub struct RateLimiter {
 
 impl RateLimiter {
     pub fn new(max: u32, window_secs: u64) -> Self {
-        RateLimiter { max, window: Duration::from_secs(window_secs), hits: Mutex::new(HashMap::new()) }
+        RateLimiter {
+            max,
+            window: Duration::from_secs(window_secs),
+            hits: Mutex::new(HashMap::new()),
+        }
     }
 
     /// Count one attempt for `key`. `Err(seconds to wait)` once over the limit.
@@ -113,7 +124,11 @@ impl RateLimiter {
         }
         e.0 += 1;
         if e.0 > self.max {
-            Err(self.window.saturating_sub(now.duration_since(e.1)).as_secs().max(1))
+            Err(self
+                .window
+                .saturating_sub(now.duration_since(e.1))
+                .as_secs()
+                .max(1))
         } else {
             Ok(())
         }
@@ -124,7 +139,10 @@ impl RateLimiter {
 /// `X-Forwarded-For` hop when the deployment says a trusted proxy sets it.
 pub fn client_addr(state: &AppState, parts: &Parts) -> String {
     if state.cfg.trust_proxy
-        && let Some(v) = parts.headers.get("x-forwarded-for").and_then(|v| v.to_str().ok())
+        && let Some(v) = parts
+            .headers
+            .get("x-forwarded-for")
+            .and_then(|v| v.to_str().ok())
         && let Some(last) = v.rsplit(',').next()
     {
         return last.trim().chars().take(64).collect();
@@ -137,12 +155,19 @@ pub fn client_addr(state: &AppState, parts: &Parts) -> String {
 }
 
 /// Count an auth attempt against both the caller's address and the account.
-pub fn limit_auth(state: &AppState, tenant: &TenantId, addr: &str, email: &str) -> Result<(), ApiError> {
+pub fn limit_auth(
+    state: &AppState,
+    tenant: &TenantId,
+    addr: &str,
+    email: &str,
+) -> Result<(), ApiError> {
     let by_addr = state.limiter.hit(&format!("{tenant}|a|{addr}"));
     let by_email = if email.is_empty() {
         Ok(())
     } else {
-        state.limiter.hit(&format!("{tenant}|e|{}", email.to_lowercase()))
+        state
+            .limiter
+            .hit(&format!("{tenant}|e|{}", email.to_lowercase()))
     };
     by_addr.and(by_email).map_err(ApiError::TooMany)
 }
@@ -152,7 +177,11 @@ pub fn limit_auth(state: &AppState, tenant: &TenantId, addr: &str, email: &str) 
 pub fn cookie_name(state: &AppState) -> &'static str {
     // `__Host-` forces Secure, Path=/ and no Domain: the cookie can never be
     // widened to a parent domain shared by other tenants.
-    if state.cfg.secure_cookies { "__Host-studio_session" } else { "studio_session" }
+    if state.cfg.secure_cookies {
+        "__Host-studio_session"
+    } else {
+        "studio_session"
+    }
 }
 
 pub fn session_cookie(state: &AppState, token: &str, max_age: i64) -> String {
@@ -161,7 +190,11 @@ pub fn session_cookie(state: &AppState, token: &str, max_age: i64) -> String {
         cookie_name(state),
         token,
         max_age,
-        if state.cfg.secure_cookies { "; Secure" } else { "" }
+        if state.cfg.secure_cookies {
+            "; Secure"
+        } else {
+            ""
+        }
     )
 }
 
@@ -209,7 +242,11 @@ pub struct Authed {
     pub token_hash: String,
 }
 
-async fn authenticate(state: &AppState, tenant: &TenantScope, parts: &Parts) -> Result<Option<Authed>, ApiError> {
+async fn authenticate(
+    state: &AppState,
+    tenant: &TenantScope,
+    parts: &Parts,
+) -> Result<Option<Authed>, ApiError> {
     let Some(token) = read_cookie(&parts.headers, cookie_name(state)) else {
         return Ok(None);
     };
@@ -220,12 +257,20 @@ async fn authenticate(state: &AppState, tenant: &TenantScope, parts: &Parts) -> 
     // Cookie-authenticated writes must carry the session's CSRF token, which
     // only same-origin script can read (from GET /api/session).
     if !matches!(parts.method, Method::GET | Method::HEAD | Method::OPTIONS) {
-        let sent = parts.headers.get("x-csrf-token").map(|v| v.as_bytes()).unwrap_or(b"");
+        let sent = parts
+            .headers
+            .get("x-csrf-token")
+            .map(|v| v.as_bytes())
+            .unwrap_or(b"");
         if !bool::from(sent.ct_eq(row.csrf_token.as_bytes())) {
             return Err(ApiError::Csrf);
         }
     }
-    Ok(Some(Authed { user: row.user, csrf_token: row.csrf_token, token_hash }))
+    Ok(Some(Authed {
+        user: row.user,
+        csrf_token: row.csrf_token,
+        token_hash,
+    }))
 }
 
 /// Anyone on a tenant host; signed in or not.
@@ -259,7 +304,10 @@ impl FromRequestParts<AppState> for Member {
     type Rejection = ApiError;
     async fn from_request_parts(parts: &mut Parts, state: &AppState) -> Result<Self, ApiError> {
         let v = Viewer::from_request_parts(parts, state).await?;
-        Ok(Member { tenant: v.tenant, auth: v.auth.ok_or(ApiError::Unauthorized)? })
+        Ok(Member {
+            tenant: v.tenant,
+            auth: v.auth.ok_or(ApiError::Unauthorized)?,
+        })
     }
 }
 
@@ -276,7 +324,10 @@ impl FromRequestParts<AppState> for Staff {
         if !m.auth.user.role.is_staff() {
             return Err(ApiError::Forbidden);
         }
-        Ok(Staff { tenant: m.tenant, auth: m.auth })
+        Ok(Staff {
+            tenant: m.tenant,
+            auth: m.auth,
+        })
     }
 }
 
@@ -293,7 +344,10 @@ impl FromRequestParts<AppState> for Owner {
         if m.auth.user.role != Role::Owner {
             return Err(ApiError::Forbidden);
         }
-        Ok(Owner { tenant: m.tenant, auth: m.auth })
+        Ok(Owner {
+            tenant: m.tenant,
+            auth: m.auth,
+        })
     }
 }
 
@@ -324,27 +378,47 @@ impl FromRequestParts<AppState> for Operator {
         if bool::from(a.ct_eq(&b)) {
             Ok(Operator)
         } else {
-            state.limiter.hit(&format!("op|{addr}")).map_err(ApiError::TooMany)?;
+            state
+                .limiter
+                .hit(&format!("op|{addr}"))
+                .map_err(ApiError::TooMany)?;
             Err(ApiError::Unauthorized)
         }
     }
 }
 
 /// A new session for `user`: returns the `Set-Cookie` value and CSRF token.
-pub async fn start_session(state: &AppState, tenant: &TenantScope, user_id: &str) -> Result<(String, String), ApiError> {
+pub async fn start_session(
+    state: &AppState,
+    tenant: &TenantScope,
+    user_id: &str,
+) -> Result<(String, String), ApiError> {
     let token = new_secret_token();
     let csrf = new_secret_token();
     tenant
         .db
-        .create_session(user_id, &hash_token(&tenant.id, &token), &csrf, state.cfg.session_ttl_secs)
+        .create_session(
+            user_id,
+            &hash_token(&tenant.id, &token),
+            &csrf,
+            state.cfg.session_ttl_secs,
+        )
         .await?;
-    Ok((session_cookie(state, &token, state.cfg.session_ttl_secs), csrf))
+    Ok((
+        session_cookie(state, &token, state.cfg.session_ttl_secs),
+        csrf,
+    ))
 }
 
 /// One-time "set your password" token for a member; only its hash is stored.
-pub async fn new_claim_token(tenant: &TenantId, db: &TenantDb, user_id: &str) -> Result<String, ApiError> {
+pub async fn new_claim_token(
+    tenant: &TenantId,
+    db: &TenantDb,
+    user_id: &str,
+) -> Result<String, ApiError> {
     let token = new_secret_token();
-    db.create_claim(user_id, &hash_token(tenant, &token), 7 * 86_400).await?;
+    db.create_claim(user_id, &hash_token(tenant, &token), 7 * 86_400)
+        .await?;
     Ok(token)
 }
 
@@ -379,7 +453,10 @@ mod tests {
     #[test]
     fn cookie_parsing() {
         let mut h = HeaderMap::new();
-        h.insert(header::COOKIE, "a=1; studio_session=abc; b=2".parse().unwrap());
+        h.insert(
+            header::COOKIE,
+            "a=1; studio_session=abc; b=2".parse().unwrap(),
+        );
         assert_eq!(read_cookie(&h, "studio_session").as_deref(), Some("abc"));
         assert_eq!(read_cookie(&h, "nope"), None);
     }

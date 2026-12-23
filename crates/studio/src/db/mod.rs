@@ -147,7 +147,11 @@ mod tests {
                 if path.extension().and_then(|e| e.to_str()) != Some("rs") {
                     continue;
                 }
-                let rel = path.strip_prefix(&src).unwrap().to_string_lossy().to_string();
+                let rel = path
+                    .strip_prefix(&src)
+                    .unwrap()
+                    .to_string_lossy()
+                    .to_string();
                 if rel.starts_with("db/") || rel.starts_with("db\\") {
                     continue;
                 }
@@ -157,7 +161,10 @@ mod tests {
                 }
             }
         }
-        assert!(offenders.is_empty(), "sqlx used outside src/db: {offenders:?}");
+        assert!(
+            offenders.is_empty(),
+            "sqlx used outside src/db: {offenders:?}"
+        );
     }
 
     #[test]

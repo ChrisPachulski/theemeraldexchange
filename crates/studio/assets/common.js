@@ -1,5 +1,5 @@
 // Shared helpers. Rule for every page: tenant data is only ever placed with
-// textContent or as a property (never innerHTML), and links are only set
+// textContent or as a property (never parsed as HTML), and links are only set
 // after checking they are https.
 "use strict";
 window.Studio = (() => {

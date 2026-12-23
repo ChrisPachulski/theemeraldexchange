@@ -154,7 +154,11 @@ fn stats(mut v: Vec<f64>) -> (f64, f64, f64) {
 
 #[tokio::main]
 async fn main() {
-    let dir = PathBuf::from(std::env::args().nth(1).expect("usage: baseline <media-dir>"));
+    let dir = PathBuf::from(
+        std::env::args()
+            .nth(1)
+            .expect("usage: baseline <media-dir>"),
+    );
     let scratch = std::env::temp_dir().join(format!("studio-baseline-{}", std::process::id()));
     std::fs::create_dir_all(&scratch).unwrap();
     let caps = Caps::default();
@@ -162,7 +166,9 @@ async fn main() {
         "caps: max_total={} max_cpu={} encoder=cpu(libx264) cores={}",
         caps.max_total,
         caps.max_cpu,
-        std::thread::available_parallelism().map(|n| n.get()).unwrap_or(0)
+        std::thread::available_parallelism()
+            .map(|n| n.get())
+            .unwrap_or(0)
     );
 
     println!("\n== single viewer: play request -> first playable segment (5 runs each) ==");
@@ -175,7 +181,12 @@ async fn main() {
             let (o, plan) = opts(&r, "viewer-1");
             plan_txt = match &plan {
                 TranscodePlan::DirectPlay { reason } => format!("direct play ({reason})"),
-                TranscodePlan::Transcode { video, audio, segment_format, .. } => {
+                TranscodePlan::Transcode {
+                    video,
+                    audio,
+                    segment_format,
+                    ..
+                } => {
                     format!("{video:?} / {audio:?} / {segment_format:?}")
                 }
             };
@@ -183,9 +194,16 @@ async fn main() {
             runs.push(d.as_secs_f64());
             tokio::time::sleep(Duration::from_millis(300)).await;
         }
-        let all = runs.iter().map(|s| format!("{s:.3}")).collect::<Vec<_>>().join(", ");
+        let all = runs
+            .iter()
+            .map(|s| format!("{s:.3}"))
+            .collect::<Vec<_>>()
+            .join(", ");
         let (min, med, max) = stats(runs);
-        println!("{}\n  plan: {plan_txt}\n  runs(s): {all}\n  min {min:.3}  median {med:.3}  worst {max:.3}", case.label);
+        println!(
+            "{}\n  plan: {plan_txt}\n  runs(s): {all}\n  min {min:.3}  median {med:.3}  worst {max:.3}",
+            case.label
+        );
     }
 
     println!("\n== five simultaneous viewers, five different titles ==");

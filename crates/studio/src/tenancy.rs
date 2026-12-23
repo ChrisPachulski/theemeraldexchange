@@ -32,13 +32,16 @@ pub const DEV_TENANT_HEADER: &str = "x-studio-tenant";
 pub fn clean_host(raw: &str) -> Option<String> {
     let h = raw.trim().to_ascii_lowercase();
     let h = match h.rsplit_once(':') {
-        Some((name, port)) if !port.is_empty() && port.bytes().all(|b| b.is_ascii_digit()) => name.to_string(),
+        Some((name, port)) if !port.is_empty() && port.bytes().all(|b| b.is_ascii_digit()) => {
+            name.to_string()
+        }
         _ => h,
     };
     let h = h.trim_end_matches('.').to_string();
     let ok = !h.is_empty()
         && h.len() <= 253
-        && h.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-');
+        && h.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-');
     ok.then_some(h)
 }
 
@@ -60,13 +63,22 @@ pub async fn resolve(state: &AppState, host: Option<String>, dev_slug: Option<St
     let platform = state.db.platform();
     let found = |rec: Option<crate::db::TenantRecord>| match rec {
         Some(r) if r.suspended => HostCtx::Suspended,
-        Some(r) => HostCtx::Tenant(TenantCtx { id: r.id, slug: r.slug }),
+        Some(r) => HostCtx::Tenant(TenantCtx {
+            id: r.id,
+            slug: r.slug,
+        }),
         None => HostCtx::Unknown,
     };
     if state.cfg.dev_mode
         && let Some(slug) = dev_slug
     {
-        return found(platform.tenant_by_slug(&slug.to_ascii_lowercase()).await.ok().flatten());
+        return found(
+            platform
+                .tenant_by_slug(&slug.to_ascii_lowercase())
+                .await
+                .ok()
+                .flatten(),
+        );
     }
     let Some(host) = host else {
         return HostCtx::Unknown;
@@ -98,10 +110,18 @@ fn same_origin(req: &Request) -> bool {
     {
         return false;
     }
-    let Some(origin) = req.headers().get(header::ORIGIN).and_then(|v| v.to_str().ok()) else {
+    let Some(origin) = req
+        .headers()
+        .get(header::ORIGIN)
+        .and_then(|v| v.to_str().ok())
+    else {
         return true;
     };
-    let host = req.headers().get(header::HOST).and_then(|v| v.to_str().ok()).unwrap_or("");
+    let host = req
+        .headers()
+        .get(header::HOST)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
     origin
         .split_once("://")
         .is_some_and(|(_, o)| !host.is_empty() && o.eq_ignore_ascii_case(host))
@@ -156,12 +176,24 @@ pub async fn guard(State(state): State<AppState>, mut req: Request, next: Next) 
         header::CONTENT_SECURITY_POLICY,
         HeaderValue::from_static(if is_html { PAGE_CSP } else { DATA_CSP }),
     );
-    h.insert(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
+    h.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
     h.insert(header::X_FRAME_OPTIONS, HeaderValue::from_static("DENY"));
     // Playback URLs carry a token in the path; never send them as a referrer.
-    h.insert(header::REFERRER_POLICY, HeaderValue::from_static("no-referrer"));
-    h.insert("cross-origin-resource-policy", HeaderValue::from_static("same-origin"));
-    h.insert("cross-origin-opener-policy", HeaderValue::from_static("same-origin"));
+    h.insert(
+        header::REFERRER_POLICY,
+        HeaderValue::from_static("no-referrer"),
+    );
+    h.insert(
+        "cross-origin-resource-policy",
+        HeaderValue::from_static("same-origin"),
+    );
+    h.insert(
+        "cross-origin-opener-policy",
+        HeaderValue::from_static("same-origin"),
+    );
     if state.cfg.secure_cookies {
         h.insert(
             header::STRICT_TRANSPORT_SECURITY,
@@ -193,8 +225,14 @@ mod tests {
 
     #[test]
     fn host_cleaning() {
-        assert_eq!(clean_host("Fit.Example.com:8443").as_deref(), Some("fit.example.com"));
-        assert_eq!(clean_host("fit.example.com.").as_deref(), Some("fit.example.com"));
+        assert_eq!(
+            clean_host("Fit.Example.com:8443").as_deref(),
+            Some("fit.example.com")
+        );
+        assert_eq!(
+            clean_host("fit.example.com.").as_deref(),
+            Some("fit.example.com")
+        );
         assert_eq!(clean_host("a b"), None);
         assert_eq!(clean_host("fit.example.com/evil"), None);
         assert_eq!(clean_host("fit.example.com@evil"), None);
@@ -203,7 +241,10 @@ mod tests {
 
     #[test]
     fn tokens_are_not_logged() {
-        assert_eq!(log_path("/media/hls/SECRET.SIG/v0/seg_00000.m4s"), "/media/hls/<token>/v0/seg_00000.m4s");
+        assert_eq!(
+            log_path("/media/hls/SECRET.SIG/v0/seg_00000.m4s"),
+            "/media/hls/<token>/v0/seg_00000.m4s"
+        );
         assert_eq!(log_path("/api/session"), "/api/session");
     }
 }

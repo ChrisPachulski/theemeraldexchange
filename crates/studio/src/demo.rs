@@ -46,9 +46,30 @@ const TENANTS: &[DemoTenant] = &[
         plan: ("Studio Pass", 1900, "month"),
         series: ("4-Week Kickstart", "series"),
         videos: &[
-            DemoVideo { title: "Morning Mobility Flow", description: "Ten easy minutes to loosen hips and shoulders. Free for everyone.", free: true, tags: &["mobility", "beginner"], source: "testsrc2", tone_hz: 330 },
-            DemoVideo { title: "HIIT 20: Full Body", description: "Twenty minutes, no equipment, all effort.", free: false, tags: &["hiit", "strength"], source: "smptehdbars", tone_hz: 440 },
-            DemoVideo { title: "Core Strength Basics", description: "Slow, controlled core work for week one.", free: false, tags: &["core", "beginner"], source: "rgbtestsrc", tone_hz: 550 },
+            DemoVideo {
+                title: "Morning Mobility Flow",
+                description: "Ten easy minutes to loosen hips and shoulders. Free for everyone.",
+                free: true,
+                tags: &["mobility", "beginner"],
+                source: "testsrc2",
+                tone_hz: 330,
+            },
+            DemoVideo {
+                title: "HIIT 20: Full Body",
+                description: "Twenty minutes, no equipment, all effort.",
+                free: false,
+                tags: &["hiit", "strength"],
+                source: "smptehdbars",
+                tone_hz: 440,
+            },
+            DemoVideo {
+                title: "Core Strength Basics",
+                description: "Slow, controlled core work for week one.",
+                free: false,
+                tags: &["core", "beginner"],
+                source: "rgbtestsrc",
+                tone_hz: 550,
+            },
         ],
     },
     DemoTenant {
@@ -62,9 +83,30 @@ const TENANTS: &[DemoTenant] = &[
         plan: ("Supporter", 800, "month"),
         series: ("The Quiet Hour", "series"),
         videos: &[
-            DemoVideo { title: "On Gratitude", description: "An introductory talk, open to every member.", free: true, tags: &["talks"], source: "mandelbrot", tone_hz: 262 },
-            DemoVideo { title: "The Quiet Hour, Part 1", description: "Beginning a practice of stillness.", free: false, tags: &["series", "practice"], source: "testsrc", tone_hz: 294 },
-            DemoVideo { title: "The Quiet Hour, Part 2", description: "Carrying stillness into a busy week.", free: false, tags: &["series", "practice"], source: "yuvtestsrc", tone_hz: 349 },
+            DemoVideo {
+                title: "On Gratitude",
+                description: "An introductory talk, open to every member.",
+                free: true,
+                tags: &["talks"],
+                source: "mandelbrot",
+                tone_hz: 262,
+            },
+            DemoVideo {
+                title: "The Quiet Hour, Part 1",
+                description: "Beginning a practice of stillness.",
+                free: false,
+                tags: &["series", "practice"],
+                source: "testsrc",
+                tone_hz: 294,
+            },
+            DemoVideo {
+                title: "The Quiet Hour, Part 2",
+                description: "Carrying stillness into a busy week.",
+                free: false,
+                tags: &["series", "practice"],
+                source: "yuvtestsrc",
+                tone_hz: 349,
+            },
         ],
     },
     DemoTenant {
@@ -78,9 +120,30 @@ const TENANTS: &[DemoTenant] = &[
         plan: ("All Films", 1200, "month"),
         series: ("Festival Selection", "collection"),
         videos: &[
-            DemoVideo { title: "Trailer: Winter Season", description: "A free look at this season's films.", free: true, tags: &["trailer"], source: "smptebars", tone_hz: 220 },
-            DemoVideo { title: "The Lighthouse Keeper", description: "A short film about a long night.", free: false, tags: &["short", "drama"], source: "pal75bars", tone_hz: 392 },
-            DemoVideo { title: "Harbour at Dawn", description: "Documentary. One fishing town, one morning.", free: false, tags: &["documentary"], source: "testsrc2", tone_hz: 494 },
+            DemoVideo {
+                title: "Trailer: Winter Season",
+                description: "A free look at this season's films.",
+                free: true,
+                tags: &["trailer"],
+                source: "smptebars",
+                tone_hz: 220,
+            },
+            DemoVideo {
+                title: "The Lighthouse Keeper",
+                description: "A short film about a long night.",
+                free: false,
+                tags: &["short", "drama"],
+                source: "pal75bars",
+                tone_hz: 392,
+            },
+            DemoVideo {
+                title: "Harbour at Dawn",
+                description: "Documentary. One fishing town, one morning.",
+                free: false,
+                tags: &["documentary"],
+                source: "testsrc2",
+                tone_hz: 494,
+            },
         ],
     },
 ];
@@ -89,11 +152,31 @@ const VIDEO_SECS: u32 = 20;
 
 async fn synth_video(ffmpeg: &str, out: &Path, source: &str, tone_hz: u32) -> bool {
     Command::new(ffmpeg)
-        .args(["-hide_banner", "-nostdin", "-loglevel", "error", "-y", "-f", "lavfi", "-i"])
+        .args([
+            "-hide_banner",
+            "-nostdin",
+            "-loglevel",
+            "error",
+            "-y",
+            "-f",
+            "lavfi",
+            "-i",
+        ])
         .arg(format!("{source}=size=1280x720:rate=30"))
         .args(["-f", "lavfi", "-i"])
         .arg(format!("sine=frequency={tone_hz}:duration={VIDEO_SECS}"))
-        .args(["-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-c:a", "aac", "-f", "mp4"])
+        .args([
+            "-c:v",
+            "libx264",
+            "-preset",
+            "ultrafast",
+            "-pix_fmt",
+            "yuv420p",
+            "-c:a",
+            "aac",
+            "-f",
+            "mp4",
+        ])
         .args(["-t", &VIDEO_SECS.to_string()])
         .arg(out)
         .status()
@@ -104,8 +187,20 @@ async fn synth_video(ffmpeg: &str, out: &Path, source: &str, tone_hz: u32) -> bo
 
 async fn synth_logo(ffmpeg: &str, out: &Path, color: &str) -> bool {
     Command::new(ffmpeg)
-        .args(["-hide_banner", "-nostdin", "-loglevel", "error", "-y", "-f", "lavfi", "-i"])
-        .arg(format!("color=c=0x{}:s=96x96", color.trim_start_matches('#')))
+        .args([
+            "-hide_banner",
+            "-nostdin",
+            "-loglevel",
+            "error",
+            "-y",
+            "-f",
+            "lavfi",
+            "-i",
+        ])
+        .arg(format!(
+            "color=c=0x{}:s=96x96",
+            color.trim_start_matches('#')
+        ))
         .args(["-frames:v", "1", "-f", "image2", "-c:v", "png"])
         .arg(out)
         .status()
@@ -157,7 +252,11 @@ pub async fn seed(state: &AppState, port: u16) -> Res<DemoInfo> {
     let platform = state.db.platform();
     let scratch = state.cfg.data_dir.join("demo-src");
     std::fs::create_dir_all(&scratch)?;
-    let mut lines = vec![String::new(), "Emerald Studio demo is running.".into(), String::new()];
+    let mut lines = vec![
+        String::new(),
+        "Emerald Studio demo is running.".into(),
+        String::new(),
+    ];
     let total: usize = TENANTS.iter().map(|t| t.videos.len()).sum();
     let mut done = 0;
 
@@ -188,17 +287,40 @@ pub async fn seed(state: &AppState, port: u16) -> Res<DemoInfo> {
             db.set_logo_mime(Some("image/png")).await?;
         }
 
-        db.create_user(&format!("owner@{}.example", t.slug), "Owner", Role::Owner, Some(&hash)).await?;
-        let member = db.create_user(&format!("member@{}.example", t.slug), "Sam Member", Role::Member, Some(&hash)).await?;
-        db.create_user(&format!("guest@{}.example", t.slug), "Gus Guest", Role::Member, Some(&hash)).await?;
+        db.create_user(
+            &format!("owner@{}.example", t.slug),
+            "Owner",
+            Role::Owner,
+            Some(&hash),
+        )
+        .await?;
+        let member = db
+            .create_user(
+                &format!("member@{}.example", t.slug),
+                "Sam Member",
+                Role::Member,
+                Some(&hash),
+            )
+            .await?;
+        db.create_user(
+            &format!("guest@{}.example", t.slug),
+            "Gus Guest",
+            Role::Member,
+            Some(&hash),
+        )
+        .await?;
         let plan = db.create_plan(t.plan.0, t.plan.1, "USD", t.plan.2).await?;
-        db.set_subscription(&member.id, &plan.id, "active", Some(now() + 30 * 86_400)).await?;
+        db.set_subscription(&member.id, &plan.id, "active", Some(now() + 30 * 86_400))
+            .await?;
 
         let series = db.create_collection(t.series.0, "", t.series.1).await?;
         let mut series_ids = Vec::new();
         for v in t.videos {
             done += 1;
-            eprintln!("  [{done}/{total}] {}: making and converting \"{}\"", t.name, v.title);
+            eprintln!(
+                "  [{done}/{total}] {}: making and converting \"{}\"",
+                t.name, v.title
+            );
             let video = db.create_video(v.title, v.description, v.free).await?;
             let tags: Vec<String> = v.tags.iter().map(|s| s.to_string()).collect();
             let src = scratch.join(format!("{}.mp4", video.id));
@@ -211,7 +333,11 @@ pub async fn seed(state: &AppState, port: u16) -> Res<DemoInfo> {
             jobs::drain(state).await;
             db.update_video(
                 &video.id,
-                &VideoPatch { state: Some("published".into()), tags: Some(tags), ..Default::default() },
+                &VideoPatch {
+                    state: Some("published".into()),
+                    tags: Some(tags),
+                    ..Default::default()
+                },
             )
             .await?;
             if !v.free {
@@ -221,29 +347,60 @@ pub async fn seed(state: &AppState, port: u16) -> Res<DemoInfo> {
         db.set_collection_items(&series.id, &series_ids).await?;
         db.update_collection(
             &series.id,
-            &crate::db::CollectionPatch { state: Some("published".into()), ..Default::default() },
+            &crate::db::CollectionPatch {
+                state: Some("published".into()),
+                ..Default::default()
+            },
         )
         .await?;
 
         let site = format!("http://{}.localhost:{port}", t.slug);
         lines.push(format!("  {} ({})", t.name, t.kind));
-        lines.push(format!("    site    {site}/      catalogue: {}", if t.visibility == "public" { "anyone can browse" } else { "members only" }));
+        lines.push(format!(
+            "    site    {site}/      catalogue: {}",
+            if t.visibility == "public" {
+                "anyone can browse"
+            } else {
+                "members only"
+            }
+        ));
         lines.push(format!("    admin   {site}/admin"));
-        lines.push(format!("    owner   owner@{}.example    (admin; can watch everything)", t.slug));
-        lines.push(format!("    member  member@{}.example   (subscribed)", t.slug));
-        lines.push(format!("    member  guest@{}.example    (no subscription: free titles only)", t.slug));
+        lines.push(format!(
+            "    owner   owner@{}.example    (admin; can watch everything)",
+            t.slug
+        ));
+        lines.push(format!(
+            "    member  member@{}.example   (subscribed)",
+            t.slug
+        ));
+        lines.push(format!(
+            "    member  guest@{}.example    (no subscription: free titles only)",
+            t.slug
+        ));
         lines.push(String::new());
     }
     let _ = std::fs::remove_dir_all(&scratch);
     lines.push(format!("  Password for every demo account:  {password}"));
     lines.push(String::new());
-    lines.push(format!("  Platform operator page  http://localhost:{port}/"));
-    lines.push(format!("    operator token        {}", state.cfg.operator_token.as_deref().unwrap_or("")));
+    lines.push(format!(
+        "  Platform operator page  http://localhost:{port}/"
+    ));
+    lines.push(format!(
+        "    operator token        {}",
+        state.cfg.operator_token.as_deref().unwrap_or("")
+    ));
     lines.push(String::new());
-    lines.push("  If your browser will not open *.localhost addresses, add them to your hosts".into());
-    lines.push("  file (127.0.0.1 pulse.localhost stillwater.localhost lantern.localhost), or use".into());
-    lines.push(format!("  the dev header:  curl -H 'X-Studio-Tenant: pulse' http://localhost:{port}/api/branding"));
+    lines.push(
+        "  If your browser will not open *.localhost addresses, add them to your hosts".into(),
+    );
+    lines.push(
+        "  file (127.0.0.1 pulse.localhost stillwater.localhost lantern.localhost), or use".into(),
+    );
+    lines.push(format!(
+        "  the dev header:  curl -H 'X-Studio-Tenant: pulse' http://localhost:{port}/api/branding"
+    ));
     lines.push(String::new());
-    lines.push("  Press Ctrl-C to stop. Demo data is deleted the next time the demo starts.".into());
+    lines
+        .push("  Press Ctrl-C to stop. Demo data is deleted the next time the demo starts.".into());
     Ok(DemoInfo { lines })
 }

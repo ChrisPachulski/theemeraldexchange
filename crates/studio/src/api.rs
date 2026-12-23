@@ -6,7 +6,8 @@ use crate::auth::{
 };
 use crate::branding;
 use crate::db::{
-    BrandingPatch, Collection, CollectionPatch, ImportDoc, Role, User, Video, VideoPatch, normalize_email,
+    BrandingPatch, Collection, CollectionPatch, ImportDoc, Role, User, Video, VideoPatch,
+    normalize_email,
 };
 use crate::entitlements::Decision;
 use crate::error::{ApiError, ApiResult, json_response};
@@ -38,7 +39,11 @@ async fn read_json<T: DeserializeOwned>(req: Request, limit: usize) -> Result<T,
         .headers()
         .get(header::CONTENT_TYPE)
         .and_then(|v| v.to_str().ok())
-        .is_some_and(|v| v.trim_start().to_ascii_lowercase().starts_with("application/json"));
+        .is_some_and(|v| {
+            v.trim_start()
+                .to_ascii_lowercase()
+                .starts_with("application/json")
+        });
     if !is_json {
         return Err(ApiError::BadRequest("content_type"));
     }
@@ -142,7 +147,12 @@ async fn branding_json(tenant: &TenantScope) -> ApiResult<Value> {
     let b = tenant.db.branding().await?;
     let mut v = serde_json::to_value(&b).map_err(|_| ApiError::Internal)?;
     v["has_logo"] = json!(b.logo_mime.is_some());
-    v["fonts"] = json!(branding::SAFE_FONTS.iter().map(|(k, _)| *k).collect::<Vec<_>>());
+    v["fonts"] = json!(
+        branding::SAFE_FONTS
+            .iter()
+            .map(|(k, _)| *k)
+            .collect::<Vec<_>>()
+    );
     Ok(v)
 }
 
@@ -155,15 +165,24 @@ pub async fn theme_css(tenant: TenantScope) -> ApiResult<Response> {
     Ok(([(header::CONTENT_TYPE, "text/css; charset=utf-8")], css).into_response())
 }
 
-async fn serve_object(state: &AppState, key: &MediaKey, content_type: &'static str) -> ApiResult<Response> {
+async fn serve_object(
+    state: &AppState,
+    key: &MediaKey,
+    content_type: &'static str,
+) -> ApiResult<Response> {
     let Some(obj) = state.store.open(key, None).await? else {
         return Err(ApiError::NotFound);
     };
-    let mut res = Response::new(Body::from_stream(tokio_util::io::ReaderStream::new(obj.reader)));
+    let mut res = Response::new(Body::from_stream(tokio_util::io::ReaderStream::new(
+        obj.reader,
+    )));
     let h = res.headers_mut();
     h.insert(header::CONTENT_TYPE, HeaderValue::from_static(content_type));
     h.insert(header::CONTENT_LENGTH, HeaderValue::from(obj.len));
-    h.insert(header::CACHE_CONTROL, HeaderValue::from_static("private, max-age=300"));
+    h.insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("private, max-age=300"),
+    );
     Ok(res)
 }
 
@@ -222,7 +241,13 @@ pub async fn catalogue(
     let all_live: std::collections::HashSet<String> = if q.q.is_empty() && q.tag.is_empty() {
         videos.iter().map(|x| x.id.clone()).collect()
     } else {
-        v.tenant.db.list_live_videos(at, "", "").await?.into_iter().map(|x| x.id).collect()
+        v.tenant
+            .db
+            .list_live_videos(at, "", "")
+            .await?
+            .into_iter()
+            .map(|x| x.id)
+            .collect()
     };
     let collections: Vec<Value> = v
         .tenant
@@ -250,11 +275,23 @@ fn public_collection(c: &Collection, live: &std::collections::HashSet<String>) -
     })
 }
 
-pub async fn get_video(State(state): State<AppState>, v: Viewer, Id(id): Id) -> ApiResult<Response> {
+pub async fn get_video(
+    State(state): State<AppState>,
+    v: Viewer,
+    Id(id): Id,
+) -> ApiResult<Response> {
     require_catalogue(&v).await?;
     let at = now();
-    let video = v.tenant.db.live_video(&id, at).await?.ok_or(ApiError::NotFound)?;
-    let decision = state.entitlements.can_watch(&v.tenant.db, v.user(), &video, at).await?;
+    let video = v
+        .tenant
+        .db
+        .live_video(&id, at)
+        .await?
+        .ok_or(ApiError::NotFound)?;
+    let decision = state
+        .entitlements
+        .can_watch(&v.tenant.db, v.user(), &video, at)
+        .await?;
     let resume = match v.user() {
         Some(u) => v.tenant.db.progress(&u.id, &video.id).await?,
         None => 0,
@@ -271,7 +308,9 @@ pub async fn thumb(State(state): State<AppState>, v: Viewer, Id(id): Id) -> ApiR
     let video = if staff {
         v.tenant.db.video(&id).await?
     } else {
-        require_catalogue(&v).await.map_err(|_| ApiError::NotFound)?;
+        require_catalogue(&v)
+            .await
+            .map_err(|_| ApiError::NotFound)?;
         v.tenant.db.live_video(&id, now()).await?
     };
     let video = video.filter(|x| x.has_thumb).ok_or(ApiError::NotFound)?;
@@ -291,8 +330,16 @@ pub struct SignupBody {
 
 /// Always answers the same way, whether or not the address already had an
 /// account here, and does the same (expensive) hashing work either way.
-pub async fn signup(State(state): State<AppState>, tenant: TenantScope, parts: Parts, J(b): J<SignupBody>) -> ApiResult<Response> {
+pub async fn signup(
+    State(state): State<AppState>,
+    tenant: TenantScope,
+    parts: Parts,
+    J(b): J<SignupBody>,
+) -> ApiResult<Response> {
     limit_auth(&state, &tenant.id, &client_addr(&state, &parts), &b.email)?;
+    if tenant.db.branding().await?.signup_mode != "open" {
+        return Err(ApiError::Forbidden);
+    }
     if normalize_email(&b.email).is_none() {
         return Err(ApiError::BadRequest("email"));
     }
@@ -300,7 +347,11 @@ pub async fn signup(State(state): State<AppState>, tenant: TenantScope, parts: P
         return Err(ApiError::BadRequest("password"));
     }
     let hash = state.hasher.hash(&b.password).await;
-    match tenant.db.create_user(&b.email, &b.name, Role::Member, Some(&hash)).await {
+    match tenant
+        .db
+        .create_user(&b.email, &b.name, Role::Member, Some(&hash))
+        .await
+    {
         Ok(_) | Err(crate::db::DbError::Conflict) => Ok(ok(json!({ "ok": true }))),
         Err(e) => Err(e.into()),
     }
@@ -313,12 +364,24 @@ pub struct LoginBody {
 }
 
 fn invalid_credentials() -> Response {
-    json_response(StatusCode::UNAUTHORIZED, json!({ "error": "invalid_credentials" }).to_string())
+    json_response(
+        StatusCode::UNAUTHORIZED,
+        json!({ "error": "invalid_credentials" }).to_string(),
+    )
 }
 
-pub async fn login(State(state): State<AppState>, tenant: TenantScope, parts: Parts, J(b): J<LoginBody>) -> ApiResult<Response> {
+pub async fn login(
+    State(state): State<AppState>,
+    tenant: TenantScope,
+    parts: Parts,
+    J(b): J<LoginBody>,
+) -> ApiResult<Response> {
     limit_auth(&state, &tenant.id, &client_addr(&state, &parts), &b.email)?;
-    let user = tenant.db.user_by_email(&b.email).await?.filter(|u| u.active);
+    let user = tenant
+        .db
+        .user_by_email(&b.email)
+        .await?
+        .filter(|u| u.active);
     let hash = user.as_ref().and_then(|u| u.password_hash.clone());
     let pw: String = b.password.chars().take(auth::MAX_PASSWORD_LEN).collect();
     if !state.hasher.verify(&pw, hash).await {
@@ -339,7 +402,8 @@ pub async fn logout(State(state): State<AppState>, m: Member) -> ApiResult<Respo
     let mut res = ok(json!({ "ok": true }));
     res.headers_mut().insert(
         header::SET_COOKIE,
-        HeaderValue::from_str(&auth::session_cookie(&state, "", 0)).map_err(|_| ApiError::Internal)?,
+        HeaderValue::from_str(&auth::session_cookie(&state, "", 0))
+            .map_err(|_| ApiError::Internal)?,
     );
     Ok(res)
 }
@@ -351,14 +415,23 @@ pub struct ClaimBody {
 }
 
 /// Set a password with a one-time link (imported or staff-created accounts).
-pub async fn claim(State(state): State<AppState>, tenant: TenantScope, parts: Parts, J(b): J<ClaimBody>) -> ApiResult<Response> {
+pub async fn claim(
+    State(state): State<AppState>,
+    tenant: TenantScope,
+    parts: Parts,
+    J(b): J<ClaimBody>,
+) -> ApiResult<Response> {
     limit_auth(&state, &tenant.id, &client_addr(&state, &parts), "")?;
     if !password_ok(&b.password) {
         return Err(ApiError::BadRequest("password"));
     }
     let hash = state.hasher.hash(&b.password).await;
     let token: String = b.token.chars().take(128).collect();
-    let Some(user_id) = tenant.db.consume_claim(&hash_token(&tenant.id, &token)).await? else {
+    let Some(user_id) = tenant
+        .db
+        .consume_claim(&hash_token(&tenant.id, &token))
+        .await?
+    else {
         return Err(ApiError::BadRequest("token"));
     };
     tenant.db.set_password_hash(&user_id, &hash).await?;
@@ -404,7 +477,11 @@ pub struct PasswordBody {
     new: String,
 }
 
-pub async fn change_password(State(state): State<AppState>, m: Member, J(b): J<PasswordBody>) -> ApiResult<Response> {
+pub async fn change_password(
+    State(state): State<AppState>,
+    m: Member,
+    J(b): J<PasswordBody>,
+) -> ApiResult<Response> {
     state
         .limiter
         .hit(&format!("{}|pw|{}", m.tenant.id, m.auth.user.id))
@@ -412,11 +489,18 @@ pub async fn change_password(State(state): State<AppState>, m: Member, J(b): J<P
     if !password_ok(&b.new) {
         return Err(ApiError::BadRequest("new"));
     }
-    if !state.hasher.verify(&b.current, m.auth.user.password_hash.clone()).await {
+    if !state
+        .hasher
+        .verify(&b.current, m.auth.user.password_hash.clone())
+        .await
+    {
         return Err(ApiError::BadRequest("current"));
     }
     let hash = state.hasher.hash(&b.new).await;
-    m.tenant.db.set_password_hash(&m.auth.user.id, &hash).await?;
+    m.tenant
+        .db
+        .set_password_hash(&m.auth.user.id, &hash)
+        .await?;
     Ok(ok(json!({ "ok": true })))
 }
 
@@ -432,8 +516,17 @@ fn grant_ttl(duration_secs: i64) -> i64 {
 pub async fn play(State(state): State<AppState>, v: Viewer, Id(id): Id) -> ApiResult<Response> {
     let at = now();
     require_catalogue(&v).await?;
-    let video = v.tenant.db.live_video(&id, at).await?.ok_or(ApiError::NotFound)?;
-    match state.entitlements.can_watch(&v.tenant.db, v.user(), &video, at).await? {
+    let video = v
+        .tenant
+        .db
+        .live_video(&id, at)
+        .await?
+        .ok_or(ApiError::NotFound)?;
+    match state
+        .entitlements
+        .can_watch(&v.tenant.db, v.user(), &video, at)
+        .await?
+    {
         d if d.allowed() => {}
         Decision::DenySignIn => return Err(ApiError::Unauthorized),
         _ => return Err(ApiError::PaymentRequired),
@@ -441,7 +534,10 @@ pub async fn play(State(state): State<AppState>, v: Viewer, Id(id): Id) -> ApiRe
     let expires_at = at + grant_ttl(video.duration_secs);
     let claims = PlaybackClaims {
         video_id: video.id.clone(),
-        member: v.user().map(|u| u.id.clone()).unwrap_or_else(|| "anon".into()),
+        member: v
+            .user()
+            .map(|u| u.id.clone())
+            .unwrap_or_else(|| "anon".into()),
         expires_at,
     };
     let token = token::sign(&state.secret, &v.tenant.id, &claims);
@@ -461,7 +557,11 @@ fn parse_range(headers: &HeaderMap) -> Option<(u64, Option<u64>)> {
     let v = headers.get(header::RANGE)?.to_str().ok()?;
     let (a, b) = v.strip_prefix("bytes=")?.split_once('-')?;
     let start = a.trim().parse().ok()?;
-    let end = if b.trim().is_empty() { None } else { Some(b.trim().parse().ok()?) };
+    let end = if b.trim().is_empty() {
+        None
+    } else {
+        Some(b.trim().parse().ok()?)
+    };
     Some((start, end))
 }
 
@@ -479,10 +579,16 @@ pub async fn media_hls(
     let hls = HlsPath::parse(&file).ok_or(ApiError::NotFound)?;
     let key = MediaKey::hls(&tenant.id, &claims.video_id, &hls).ok_or(ApiError::NotFound)?;
     let range = parse_range(&headers);
-    let obj = state.store.open(&key, range).await?.ok_or(ApiError::NotFound)?;
+    let obj = state
+        .store
+        .open(&key, range)
+        .await?
+        .ok_or(ApiError::NotFound)?;
     state.usage.add_bandwidth(&tenant.id, obj.len);
     let (total, len) = (obj.total_len, obj.len);
-    let mut res = Response::new(Body::from_stream(tokio_util::io::ReaderStream::new(obj.reader)));
+    let mut res = Response::new(Body::from_stream(tokio_util::io::ReaderStream::new(
+        obj.reader,
+    )));
     if let Some((start, _)) = range {
         if len == 0 {
             return Ok(StatusCode::RANGE_NOT_SATISFIABLE.into_response());
@@ -495,12 +601,19 @@ pub async fn media_hls(
         );
     }
     let h = res.headers_mut();
-    h.insert(header::CONTENT_TYPE, HeaderValue::from_static(hls.content_type()));
+    h.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static(hls.content_type()),
+    );
     h.insert(header::CONTENT_LENGTH, HeaderValue::from(len));
     h.insert(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
     h.insert(
         header::CACHE_CONTROL,
-        HeaderValue::from_static(if hls.is_playlist() { "private, max-age=60" } else { "private, max-age=3600" }),
+        HeaderValue::from_static(if hls.is_playlist() {
+            "private, max-age=60"
+        } else {
+            "private, max-age=3600"
+        }),
     );
     Ok(res)
 }
@@ -513,14 +626,33 @@ pub struct ProgressBody {
 /// The player reports its position every few seconds while playing. Watch
 /// time is the wall-clock gap between reports, capped, so a client cannot
 /// inflate (or be billed for) more than real time.
-pub async fn progress(State(state): State<AppState>, m: Member, Id(id): Id, J(b): J<ProgressBody>) -> ApiResult<Response> {
+pub async fn progress(
+    State(state): State<AppState>,
+    m: Member,
+    Id(id): Id,
+    J(b): J<ProgressBody>,
+) -> ApiResult<Response> {
     let at = now();
-    let video = m.tenant.db.live_video(&id, at).await?.ok_or(ApiError::NotFound)?;
-    if !state.entitlements.can_watch(&m.tenant.db, Some(&m.auth.user), &video, at).await?.allowed() {
+    let video = m
+        .tenant
+        .db
+        .live_video(&id, at)
+        .await?
+        .ok_or(ApiError::NotFound)?;
+    if !state
+        .entitlements
+        .can_watch(&m.tenant.db, Some(&m.auth.user), &video, at)
+        .await?
+        .allowed()
+    {
         return Err(ApiError::PaymentRequired);
     }
     let position = b.position_secs.clamp(0, video.duration_secs.max(0));
-    let gap = m.tenant.db.save_progress(&m.auth.user.id, &video.id, position).await?;
+    let gap = m
+        .tenant
+        .db
+        .save_progress(&m.auth.user.id, &video.id, position)
+        .await?;
     let watched = if gap <= 60 { gap } else { 0 };
     if watched > 0 {
         m.tenant.db.add_usage(0, watched, 0).await?;
@@ -546,7 +678,11 @@ pub struct NewVideo {
 }
 
 pub async fn admin_create_video(s: Staff, J(b): J<NewVideo>) -> ApiResult<Response> {
-    let v = s.tenant.db.create_video(&b.title, &b.description, b.free).await?;
+    let v = s
+        .tenant
+        .db
+        .create_video(&b.title, &b.description, b.free)
+        .await?;
     s.tenant.db.set_tags(&v.id, &b.tags).await?;
     let v = s.tenant.db.video(&v.id).await?.ok_or(ApiError::NotFound)?;
     Ok(json_response(StatusCode::CREATED, json!(v).to_string()))
@@ -558,11 +694,20 @@ pub async fn admin_get_video(s: Staff, Id(id): Id) -> ApiResult<Response> {
 }
 
 pub async fn admin_update_video(s: Staff, Id(id): Id, J(p): J<VideoPatch>) -> ApiResult<Response> {
-    let v = s.tenant.db.update_video(&id, &p).await?.ok_or(ApiError::NotFound)?;
+    let v = s
+        .tenant
+        .db
+        .update_video(&id, &p)
+        .await?
+        .ok_or(ApiError::NotFound)?;
     Ok(ok(json!(v)))
 }
 
-pub async fn admin_delete_video(State(state): State<AppState>, s: Staff, Id(id): Id) -> ApiResult<Response> {
+pub async fn admin_delete_video(
+    State(state): State<AppState>,
+    s: Staff,
+    Id(id): Id,
+) -> ApiResult<Response> {
     let v = s.tenant.db.video(&id).await?.ok_or(ApiError::NotFound)?;
     s.tenant.db.delete_video(&v.id).await?;
     if let Some(prefix) = MediaKey::video_prefix(&s.tenant.id, &v.id) {
@@ -573,7 +718,9 @@ pub async fn admin_delete_video(State(state): State<AppState>, s: Staff, Id(id):
 
 /// Stream a request body to a temp file, refusing anything over `max`.
 async fn spool(state: &AppState, body: Body, max: u64) -> ApiResult<(std::path::PathBuf, u64)> {
-    let path = state.work_dir.join(format!("upload-{}", crate::ids::new_id("tmp")));
+    let path = state
+        .work_dir
+        .join(format!("upload-{}", crate::ids::new_id("tmp")));
     let mut file = tokio::fs::File::create(&path).await?;
     let mut stream = body.into_data_stream();
     let mut total = 0u64;
@@ -596,7 +743,12 @@ async fn spool(state: &AppState, body: Body, max: u64) -> ApiResult<(std::path::
 /// Upload the source file (raw request body) and queue the one-time
 /// conversion. The storage key comes from the tenant and the video row,
 /// never from the request.
-pub async fn admin_upload_source(State(state): State<AppState>, s: Staff, Id(id): Id, body: Body) -> ApiResult<Response> {
+pub async fn admin_upload_source(
+    State(state): State<AppState>,
+    s: Staff,
+    Id(id): Id,
+    body: Body,
+) -> ApiResult<Response> {
     let v = s.tenant.db.video(&id).await?.ok_or(ApiError::NotFound)?;
     let (tmp, bytes) = spool(&state, body, state.cfg.max_upload_bytes).await?;
     if bytes == 0 {
@@ -610,9 +762,16 @@ pub async fn admin_upload_source(State(state): State<AppState>, s: Staff, Id(id)
     ))
 }
 
-pub async fn admin_upload_thumb(State(state): State<AppState>, s: Staff, Id(id): Id, body: Body) -> ApiResult<Response> {
+pub async fn admin_upload_thumb(
+    State(state): State<AppState>,
+    s: Staff,
+    Id(id): Id,
+    body: Body,
+) -> ApiResult<Response> {
     let v = s.tenant.db.video(&id).await?.ok_or(ApiError::NotFound)?;
-    let bytes = axum::body::to_bytes(body, 2 * 1024 * 1024).await.map_err(|_| ApiError::TooLarge)?;
+    let bytes = axum::body::to_bytes(body, 2 * 1024 * 1024)
+        .await
+        .map_err(|_| ApiError::TooLarge)?;
     if branding::sniff_image(&bytes) != Some("image/jpeg") {
         return Err(ApiError::BadRequest("image"));
     }
@@ -627,7 +786,9 @@ pub async fn admin_jobs(s: Staff) -> ApiResult<Response> {
 }
 
 pub async fn admin_list_collections(s: Staff) -> ApiResult<Response> {
-    Ok(ok(json!({ "collections": s.tenant.db.list_collections(false).await? })))
+    Ok(ok(
+        json!({ "collections": s.tenant.db.list_collections(false).await? }),
+    ))
 }
 
 #[derive(Deserialize)]
@@ -643,13 +804,26 @@ pub async fn admin_create_collection(s: Staff, J(b): J<NewCollection>) -> ApiRes
     let c = s
         .tenant
         .db
-        .create_collection(&b.title, &b.description, b.kind.as_deref().unwrap_or("collection"))
+        .create_collection(
+            &b.title,
+            &b.description,
+            b.kind.as_deref().unwrap_or("collection"),
+        )
         .await?;
     Ok(json_response(StatusCode::CREATED, json!(c).to_string()))
 }
 
-pub async fn admin_update_collection(s: Staff, Id(id): Id, J(p): J<CollectionPatch>) -> ApiResult<Response> {
-    let c = s.tenant.db.update_collection(&id, &p).await?.ok_or(ApiError::NotFound)?;
+pub async fn admin_update_collection(
+    s: Staff,
+    Id(id): Id,
+    J(p): J<CollectionPatch>,
+) -> ApiResult<Response> {
+    let c = s
+        .tenant
+        .db
+        .update_collection(&id, &p)
+        .await?
+        .ok_or(ApiError::NotFound)?;
     Ok(ok(json!(c)))
 }
 
@@ -665,7 +839,11 @@ pub struct ItemsBody {
     video_ids: Vec<String>,
 }
 
-pub async fn admin_set_collection_items(s: Staff, Id(id): Id, J(b): J<ItemsBody>) -> ApiResult<Response> {
+pub async fn admin_set_collection_items(
+    s: Staff,
+    Id(id): Id,
+    J(b): J<ItemsBody>,
+) -> ApiResult<Response> {
     let c = s
         .tenant
         .db
@@ -685,7 +863,9 @@ pub async fn admin_list_members(s: Staff) -> ApiResult<Response> {
         .iter()
         .map(|u| {
             let active = subs.iter().any(|x| {
-                x.user_id == u.id && x.status == "active" && x.next_renewal_at.is_none_or(|t| t > at)
+                x.user_id == u.id
+                    && x.status == "active"
+                    && x.next_renewal_at.is_none_or(|t| t > at)
             });
             json!({
                 "id": u.id, "email": u.email, "name": u.name, "role": u.role.as_str(),
@@ -715,7 +895,11 @@ pub async fn admin_create_member(s: Staff, J(b): J<NewMember>) -> ApiResult<Resp
         Some("staff") => return Err(ApiError::Forbidden),
         _ => return Err(ApiError::BadRequest("role")),
     };
-    let u = s.tenant.db.create_user(&b.email, &b.name, role, None).await?;
+    let u = s
+        .tenant
+        .db
+        .create_user(&b.email, &b.name, role, None)
+        .await?;
     let token = auth::new_claim_token(&s.tenant.id, &s.tenant.db, &u.id).await?;
     Ok(json_response(
         StatusCode::CREATED,
@@ -743,7 +927,11 @@ pub struct MemberPatch {
     active: bool,
 }
 
-pub async fn admin_update_member(s: Staff, Id(id): Id, J(b): J<MemberPatch>) -> ApiResult<Response> {
+pub async fn admin_update_member(
+    s: Staff,
+    Id(id): Id,
+    J(b): J<MemberPatch>,
+) -> ApiResult<Response> {
     let target = manageable(&s, &id).await?;
     s.tenant.db.set_user_active(&target.id, b.active).await?;
     Ok(ok(json!({ "ok": true })))
@@ -764,11 +952,20 @@ pub struct SubscriptionBody {
     next_renewal_at: Option<i64>,
 }
 
-pub async fn admin_set_subscription(s: Staff, Id(id): Id, J(b): J<SubscriptionBody>) -> ApiResult<Response> {
+pub async fn admin_set_subscription(
+    s: Staff,
+    Id(id): Id,
+    J(b): J<SubscriptionBody>,
+) -> ApiResult<Response> {
     let sub = s
         .tenant
         .db
-        .set_subscription(&id, &b.plan_id, b.status.as_deref().unwrap_or("active"), b.next_renewal_at)
+        .set_subscription(
+            &id,
+            &b.plan_id,
+            b.status.as_deref().unwrap_or("active"),
+            b.next_renewal_at,
+        )
         .await?
         .ok_or(ApiError::NotFound)?;
     Ok(ok(json!(sub)))
@@ -779,8 +976,17 @@ pub struct RentalBody {
     until: i64,
 }
 
-pub async fn admin_grant_rental(s: Staff, Id2(user_id, video_id): Id2, J(b): J<RentalBody>) -> ApiResult<Response> {
-    if !s.tenant.db.grant_rental(&user_id, &video_id, b.until).await? {
+pub async fn admin_grant_rental(
+    s: Staff,
+    Id2(user_id, video_id): Id2,
+    J(b): J<RentalBody>,
+) -> ApiResult<Response> {
+    if !s
+        .tenant
+        .db
+        .grant_rental(&user_id, &video_id, b.until)
+        .await?
+    {
         return Err(ApiError::NotFound);
     }
     Ok(ok(json!({ "ok": true })))
@@ -839,8 +1045,14 @@ pub async fn admin_update_branding(o: Owner, J(p): J<BrandingPatch>) -> ApiResul
     Ok(ok(branding_json(&o.tenant).await?))
 }
 
-pub async fn admin_upload_logo(State(state): State<AppState>, o: Owner, body: Body) -> ApiResult<Response> {
-    let bytes = axum::body::to_bytes(body, 512 * 1024).await.map_err(|_| ApiError::TooLarge)?;
+pub async fn admin_upload_logo(
+    State(state): State<AppState>,
+    o: Owner,
+    body: Body,
+) -> ApiResult<Response> {
+    let bytes = axum::body::to_bytes(body, 512 * 1024)
+        .await
+        .map_err(|_| ApiError::TooLarge)?;
     let mime = branding::sniff_image(&bytes).ok_or(ApiError::BadRequest("image"))?;
     let key = MediaKey::logo(&o.tenant.id).ok_or(ApiError::Internal)?;
     state.store.put_bytes(&key, &bytes).await?;
@@ -862,7 +1074,10 @@ pub async fn admin_import(o: Owner, ImportBody(doc): ImportBody) -> ApiResult<Re
 
 // --------------------------------------------------------------- platform
 
-pub async fn platform_list_tenants(State(state): State<AppState>, _: Operator) -> ApiResult<Response> {
+pub async fn platform_list_tenants(
+    State(state): State<AppState>,
+    _: Operator,
+) -> ApiResult<Response> {
     state.flush_usage().await;
     let rows = state.db.platform().usage_by_tenant().await?;
     let tenants: Vec<Value> = rows
@@ -875,7 +1090,9 @@ pub async fn platform_list_tenants(State(state): State<AppState>, _: Operator) -
             })
         })
         .collect();
-    Ok(ok(json!({ "tenants": tenants, "base_domain": state.cfg.base_domain })))
+    Ok(ok(
+        json!({ "tenants": tenants, "base_domain": state.cfg.base_domain }),
+    ))
 }
 
 #[derive(Deserialize)]
@@ -885,13 +1102,23 @@ pub struct NewTenant {
     owner_email: String,
 }
 
-pub async fn platform_create_tenant(State(state): State<AppState>, _: Operator, J(b): J<NewTenant>) -> ApiResult<Response> {
+pub async fn platform_create_tenant(
+    State(state): State<AppState>,
+    _: Operator,
+    J(b): J<NewTenant>,
+) -> ApiResult<Response> {
     if normalize_email(&b.owner_email).is_none() {
         return Err(ApiError::BadRequest("owner_email"));
     }
-    let t = state.db.platform().create_tenant(&b.slug, &b.display_name).await?;
+    let t = state
+        .db
+        .platform()
+        .create_tenant(&b.slug, &b.display_name)
+        .await?;
     let tdb = state.db.tenant(&t.id);
-    let owner = tdb.create_user(&b.owner_email, "", Role::Owner, None).await?;
+    let owner = tdb
+        .create_user(&b.owner_email, "", Role::Owner, None)
+        .await?;
     let token = auth::new_claim_token(&t.id, &tdb, &owner.id).await?;
     Ok(json_response(
         StatusCode::CREATED,
@@ -913,7 +1140,12 @@ pub struct TenantPatch {
     custom_domain: Option<String>,
 }
 
-pub async fn platform_update_tenant(State(state): State<AppState>, _: Operator, Id(id): Id, J(b): J<TenantPatch>) -> ApiResult<Response> {
+pub async fn platform_update_tenant(
+    State(state): State<AppState>,
+    _: Operator,
+    Id(id): Id,
+    J(b): J<TenantPatch>,
+) -> ApiResult<Response> {
     let p = state.db.platform();
     let t = p.tenant_by_id(&id).await?.ok_or(ApiError::NotFound)?;
     if let Some(s) = b.suspended {
@@ -925,14 +1157,25 @@ pub async fn platform_update_tenant(State(state): State<AppState>, _: Operator, 
         if d == base || d.ends_with(&format!(".{base}")) {
             return Err(ApiError::BadRequest("custom_domain"));
         }
-        p.set_custom_domain(&t.id, (!d.is_empty()).then_some(d)).await?;
+        p.set_custom_domain(&t.id, (!d.is_empty()).then_some(d))
+            .await?;
     }
     Ok(ok(json!({ "ok": true })))
 }
 
 /// The entry point the mover will call next phase: import one tenant's
 /// document, named by the operator.
-pub async fn platform_import(State(state): State<AppState>, _: Operator, Id(id): Id, ImportBody(doc): ImportBody) -> ApiResult<Response> {
-    let t = state.db.platform().tenant_by_id(&id).await?.ok_or(ApiError::NotFound)?;
+pub async fn platform_import(
+    State(state): State<AppState>,
+    _: Operator,
+    Id(id): Id,
+    ImportBody(doc): ImportBody,
+) -> ApiResult<Response> {
+    let t = state
+        .db
+        .platform()
+        .tenant_by_id(&id)
+        .await?
+        .ok_or(ApiError::NotFound)?;
     Ok(ok(json!(state.db.tenant(&t.id).import(&doc).await?)))
 }

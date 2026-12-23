@@ -8,13 +8,31 @@ use crate::error::ApiError;
 
 /// Font key -> CSS font stack. Tenants pick a key; they never write CSS.
 pub const SAFE_FONTS: &[(&str, &str)] = &[
-    ("system", "system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif"),
+    (
+        "system",
+        "system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif",
+    ),
     ("serif", "Georgia, 'Times New Roman', serif"),
-    ("humanist", "Seravek, 'Gill Sans Nova', Ubuntu, Calibri, sans-serif"),
-    ("geometric", "Avenir, Montserrat, Corbel, 'URW Gothic', sans-serif"),
-    ("slab", "Rockwell, 'Rockwell Nova', 'Roboto Slab', 'DejaVu Serif', serif"),
-    ("mono", "ui-monospace, 'Cascadia Code', Menlo, Consolas, monospace"),
-    ("rounded", "ui-rounded, 'Hiragino Maru Gothic ProN', Quicksand, Comfortaa, sans-serif"),
+    (
+        "humanist",
+        "Seravek, 'Gill Sans Nova', Ubuntu, Calibri, sans-serif",
+    ),
+    (
+        "geometric",
+        "Avenir, Montserrat, Corbel, 'URW Gothic', sans-serif",
+    ),
+    (
+        "slab",
+        "Rockwell, 'Rockwell Nova', 'Roboto Slab', 'DejaVu Serif', serif",
+    ),
+    (
+        "mono",
+        "ui-monospace, 'Cascadia Code', Menlo, Consolas, monospace",
+    ),
+    (
+        "rounded",
+        "ui-rounded, 'Hiragino Maru Gothic ProN', Quicksand, Comfortaa, sans-serif",
+    ),
 ];
 
 pub fn is_hex_color(s: &str) -> bool {
@@ -44,7 +62,8 @@ pub fn is_safe_https_url(s: &str) -> bool {
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-' || b == b':')
         && s.bytes().all(|b| {
-            b.is_ascii_graphic() && !matches!(b, b'"' | b'\'' | b'<' | b'>' | b'\\' | b'`' | b'(' | b')')
+            b.is_ascii_graphic()
+                && !matches!(b, b'"' | b'\'' | b'<' | b'>' | b'\\' | b'`' | b'(' | b')')
         })
 }
 
@@ -118,6 +137,12 @@ pub fn apply_patch(mut cur: Branding, p: &BrandingPatch) -> Result<Branding, Api
         }
         cur.catalogue_visibility = v.clone();
     }
+    if let Some(v) = &p.signup_mode {
+        if v != "open" && v != "invite" {
+            return Err(ApiError::BadRequest("signup_mode"));
+        }
+        cur.signup_mode = v.clone();
+    }
     Ok(cur)
 }
 
@@ -169,6 +194,7 @@ mod tests {
             privacy_url: None,
             support_email: None,
             catalogue_visibility: "members".into(),
+            signup_mode: "open".into(),
         }
     }
 
@@ -181,10 +207,16 @@ mod tests {
             "#000000;}body{background:url(https://evil.example/x)}",
             "expression(alert(1))",
         ] {
-            let p = BrandingPatch { color_primary: Some(bad.into()), ..Default::default() };
+            let p = BrandingPatch {
+                color_primary: Some(bad.into()),
+                ..Default::default()
+            };
             assert!(apply_patch(base(), &p).is_err(), "{bad}");
         }
-        let p = BrandingPatch { font: Some("x; } * { display:none".into()), ..Default::default() };
+        let p = BrandingPatch {
+            font: Some("x; } * { display:none".into()),
+            ..Default::default()
+        };
         assert!(apply_patch(base(), &p).is_err());
         for bad in [
             "javascript:alert(1)",
@@ -195,10 +227,16 @@ mod tests {
             "data:text/html,x",
             "https://",
         ] {
-            let p = BrandingPatch { terms_url: Some(bad.into()), ..Default::default() };
+            let p = BrandingPatch {
+                terms_url: Some(bad.into()),
+                ..Default::default()
+            };
             assert!(apply_patch(base(), &p).is_err(), "{bad}");
         }
-        let p = BrandingPatch { terms_url: Some("https://example.com/terms?x=1".into()), ..Default::default() };
+        let p = BrandingPatch {
+            terms_url: Some("https://example.com/terms?x=1".into()),
+            ..Default::default()
+        };
         assert!(apply_patch(base(), &p).is_ok());
     }
 
@@ -215,7 +253,10 @@ mod tests {
 
     #[test]
     fn image_sniffing() {
-        assert_eq!(sniff_image(&[0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a, 0]), Some("image/png"));
+        assert_eq!(
+            sniff_image(&[0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a, 0]),
+            Some("image/png")
+        );
         assert_eq!(sniff_image(b"<svg onload=alert(1)>"), None);
     }
 }

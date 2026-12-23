@@ -136,7 +136,9 @@ pub struct LocalStore {
 impl LocalStore {
     pub fn new(root: PathBuf) -> io::Result<LocalStore> {
         std::fs::create_dir_all(&root)?;
-        Ok(LocalStore { root: root.canonicalize()? })
+        Ok(LocalStore {
+            root: root.canonicalize()?,
+        })
     }
 
     /// Keys contain only validated components, but check again here: no key
@@ -160,7 +162,11 @@ fn dir_size(path: &Path) -> u64 {
     rd.filter_map(Result::ok)
         .map(|e| {
             let p = e.path();
-            if p.is_dir() { dir_size(&p) } else { e.metadata().map(|m| m.len()).unwrap_or(0) }
+            if p.is_dir() {
+                dir_size(&p)
+            } else {
+                e.metadata().map(|m| m.len()).unwrap_or(0)
+            }
         })
         .sum()
 }
@@ -261,7 +267,12 @@ mod tests {
 
     #[test]
     fn hls_path_allow_list() {
-        for ok in ["master.m3u8", "v0/index.m3u8", "v3/init_3.mp4", "v1/seg_00042.m4s"] {
+        for ok in [
+            "master.m3u8",
+            "v0/index.m3u8",
+            "v3/init_3.mp4",
+            "v1/seg_00042.m4s",
+        ] {
             assert!(HlsPath::parse(ok).is_some(), "{ok}");
         }
         for bad in [

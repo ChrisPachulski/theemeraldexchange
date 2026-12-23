@@ -12,7 +12,13 @@ use tokio::process::Command;
 
 pub const SEGMENT_SECS: u32 = 4;
 const DEMUXERS: &str = "mov,matroska,mpegts,avi,mpeg";
-const FORMAT_NAMES: &[&str] = &["mov,mp4,m4a,3gp,3g2,mj2", "matroska,webm", "mpegts", "avi", "mpeg"];
+const FORMAT_NAMES: &[&str] = &[
+    "mov,mp4,m4a,3gp,3g2,mj2",
+    "matroska,webm",
+    "mpegts",
+    "avi",
+    "mpeg",
+];
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Probe {
@@ -55,10 +61,22 @@ impl PackageError {
 }
 
 const LADDER: &[Rendition] = &[
-    Rendition { height: 1080, video_kbps: 5000 },
-    Rendition { height: 720, video_kbps: 2800 },
-    Rendition { height: 480, video_kbps: 1400 },
-    Rendition { height: 360, video_kbps: 800 },
+    Rendition {
+        height: 1080,
+        video_kbps: 5000,
+    },
+    Rendition {
+        height: 720,
+        video_kbps: 2800,
+    },
+    Rendition {
+        height: 480,
+        video_kbps: 1400,
+    },
+    Rendition {
+        height: 360,
+        video_kbps: 800,
+    },
 ];
 
 /// Never upscale: only rungs at or below the source height. A source smaller
@@ -70,7 +88,10 @@ pub fn ladder(source_height: u32) -> Vec<Rendition> {
         .filter(|r| r.height <= source_height)
         .collect();
     if rungs.is_empty() {
-        vec![Rendition { height: (source_height.max(2) / 2) * 2, video_kbps: 600 }]
+        vec![Rendition {
+            height: (source_height.max(2) / 2) * 2,
+            video_kbps: 600,
+        }]
     } else {
         rungs
     }
@@ -78,8 +99,18 @@ pub fn ladder(source_height: u32) -> Vec<Rendition> {
 
 pub async fn probe(ffprobe: &str, input: &Path) -> Result<Probe, PackageError> {
     let out = Command::new(ffprobe)
-        .args(["-v", "error", "-protocol_whitelist", "file", "-format_whitelist", DEMUXERS])
-        .args(["-show_entries", "format=format_name,duration:stream=codec_type,width,height"])
+        .args([
+            "-v",
+            "error",
+            "-protocol_whitelist",
+            "file",
+            "-format_whitelist",
+            DEMUXERS,
+        ])
+        .args([
+            "-show_entries",
+            "format=format_name,duration:stream=codec_type,width,height",
+        ])
         .args(["-of", "json"])
         .arg(input)
         .stdin(Stdio::null())
@@ -93,7 +124,8 @@ pub async fn probe(ffprobe: &str, input: &Path) -> Result<Probe, PackageError> {
     if !out.status.success() {
         return Err(PackageError::Unsupported);
     }
-    let v: serde_json::Value = serde_json::from_slice(&out.stdout).map_err(|_| PackageError::Unsupported)?;
+    let v: serde_json::Value =
+        serde_json::from_slice(&out.stdout).map_err(|_| PackageError::Unsupported)?;
     let format = v["format"]["format_name"].as_str().unwrap_or("");
     if !FORMAT_NAMES.contains(&format) {
         return Err(PackageError::Unsupported);
@@ -147,38 +179,68 @@ pub fn ffmpeg_args(input: &Path, probe: &Probe, rungs: &[Rendition], preset: &st
         }
     }
     a.extend([
-        "-c:v".into(), "libx264".into(),
-        "-preset".into(), preset.into(),
-        "-pix_fmt".into(), "yuv420p".into(),
-        "-sc_threshold".into(), "0".into(),
+        "-c:v".into(),
+        "libx264".into(),
+        "-preset".into(),
+        preset.into(),
+        "-pix_fmt".into(),
+        "yuv420p".into(),
+        "-sc_threshold".into(),
+        "0".into(),
         // A keyframe exactly every SEGMENT_SECS in every rendition, so the
         // segments line up and the player can switch quality at any boundary.
-        "-force_key_frames".into(), format!("expr:gte(t,n_forced*{SEGMENT_SECS})"),
+        "-force_key_frames".into(),
+        format!("expr:gte(t,n_forced*{SEGMENT_SECS})"),
     ]);
     for (i, r) in rungs.iter().enumerate() {
         a.extend([
-            format!("-b:v:{i}"), format!("{}k", r.video_kbps),
-            format!("-maxrate:v:{i}"), format!("{}k", r.video_kbps * 11 / 10),
-            format!("-bufsize:v:{i}"), format!("{}k", r.video_kbps * 2),
+            format!("-b:v:{i}"),
+            format!("{}k", r.video_kbps),
+            format!("-maxrate:v:{i}"),
+            format!("{}k", r.video_kbps * 11 / 10),
+            format!("-bufsize:v:{i}"),
+            format!("{}k", r.video_kbps * 2),
         ]);
     }
     if probe.has_audio {
-        a.extend(["-c:a".into(), "aac".into(), "-b:a".into(), "128k".into(), "-ac".into(), "2".into()]);
+        a.extend([
+            "-c:a".into(),
+            "aac".into(),
+            "-b:a".into(),
+            "128k".into(),
+            "-ac".into(),
+            "2".into(),
+        ]);
     }
     let map = (0..n)
-        .map(|i| if probe.has_audio { format!("v:{i},a:{i}") } else { format!("v:{i}") })
+        .map(|i| {
+            if probe.has_audio {
+                format!("v:{i},a:{i}")
+            } else {
+                format!("v:{i}")
+            }
+        })
         .collect::<Vec<_>>()
         .join(" ");
     a.extend([
-        "-f".into(), "hls".into(),
-        "-hls_time".into(), SEGMENT_SECS.to_string(),
-        "-hls_playlist_type".into(), "vod".into(),
-        "-hls_segment_type".into(), "fmp4".into(),
-        "-hls_flags".into(), "independent_segments".into(),
-        "-hls_fmp4_init_filename".into(), "init.mp4".into(),
-        "-hls_segment_filename".into(), "v%v/seg_%05d.m4s".into(),
-        "-master_pl_name".into(), "master.m3u8".into(),
-        "-var_stream_map".into(), map,
+        "-f".into(),
+        "hls".into(),
+        "-hls_time".into(),
+        SEGMENT_SECS.to_string(),
+        "-hls_playlist_type".into(),
+        "vod".into(),
+        "-hls_segment_type".into(),
+        "fmp4".into(),
+        "-hls_flags".into(),
+        "independent_segments".into(),
+        "-hls_fmp4_init_filename".into(),
+        "init.mp4".into(),
+        "-hls_segment_filename".into(),
+        "v%v/seg_%05d.m4s".into(),
+        "-master_pl_name".into(),
+        "master.m3u8".into(),
+        "-var_stream_map".into(),
+        map,
         "v%v/index.m3u8".into(),
     ]);
     a
@@ -214,7 +276,9 @@ pub async fn package(
     let _ = tokio::fs::remove_dir_all(outdir).await;
     let hls_dir = outdir.join("hls");
     for i in 0..rungs.len() {
-        tokio::fs::create_dir_all(hls_dir.join(format!("v{i}"))).await.map_err(io_fail)?;
+        tokio::fs::create_dir_all(hls_dir.join(format!("v{i}")))
+            .await
+            .map_err(io_fail)?;
     }
     let input_abs = input.canonicalize().map_err(io_fail)?;
     let args = ffmpeg_args(&input_abs, &p, &rungs, preset);
@@ -282,15 +346,32 @@ mod tests {
     #[test]
     fn ladder_never_upscales() {
         assert_eq!(ladder(1080).len(), 4);
-        assert_eq!(ladder(720).iter().map(|r| r.height).collect::<Vec<_>>(), vec![720, 480, 360]);
-        assert_eq!(ladder(400).iter().map(|r| r.height).collect::<Vec<_>>(), vec![360]);
-        assert_eq!(ladder(241), vec![Rendition { height: 240, video_kbps: 600 }]);
+        assert_eq!(
+            ladder(720).iter().map(|r| r.height).collect::<Vec<_>>(),
+            vec![720, 480, 360]
+        );
+        assert_eq!(
+            ladder(400).iter().map(|r| r.height).collect::<Vec<_>>(),
+            vec![360]
+        );
+        assert_eq!(
+            ladder(241),
+            vec![Rendition {
+                height: 240,
+                video_kbps: 600
+            }]
+        );
         assert_eq!(ladder(2160).len(), 4);
     }
 
     #[test]
     fn args_restrict_protocols_and_align_keyframes() {
-        let p = Probe { width: 1280, height: 720, duration_secs: 10.0, has_audio: true };
+        let p = Probe {
+            width: 1280,
+            height: 720,
+            duration_secs: 10.0,
+            has_audio: true,
+        };
         let a = ffmpeg_args(Path::new("/x/source"), &p, &ladder(720), "veryfast");
         let s = a.join(" ");
         assert!(s.contains("-protocol_whitelist file"));
@@ -298,7 +379,10 @@ mod tests {
         assert!(s.contains("expr:gte(t,n_forced*4)"));
         assert!(s.contains("v:0,a:0 v:1,a:1 v:2,a:2"));
         assert!(s.contains("-hls_segment_type fmp4"));
-        let silent = Probe { has_audio: false, ..p };
+        let silent = Probe {
+            has_audio: false,
+            ..p
+        };
         let s = ffmpeg_args(Path::new("/x/source"), &silent, &ladder(360), "veryfast").join(" ");
         assert!(!s.contains("0:a:0") && s.contains("-var_stream_map v:0"));
     }

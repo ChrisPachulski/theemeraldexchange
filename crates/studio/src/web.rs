@@ -40,7 +40,10 @@ pub async fn admin_page(Extension(ctx): Extension<HostCtx>) -> Result<Response, 
     }
 }
 
-pub async fn asset(Extension(ctx): Extension<HostCtx>, Path(file): Path<String>) -> Result<Response, ApiError> {
+pub async fn asset(
+    Extension(ctx): Extension<HostCtx>,
+    Path(file): Path<String>,
+) -> Result<Response, ApiError> {
     if matches!(ctx, HostCtx::Unknown) {
         return Err(ApiError::NotFound);
     }
@@ -54,7 +57,9 @@ pub async fn asset(Extension(ctx): Extension<HostCtx>, Path(file): Path<String>)
         _ => return Err(ApiError::NotFound),
     };
     let mut res = ([(header::CONTENT_TYPE, ctype)], body).into_response();
-    res.headers_mut()
-        .insert(header::CACHE_CONTROL, HeaderValue::from_static("public, max-age=300"));
+    res.headers_mut().insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("public, max-age=300"),
+    );
     Ok(res)
 }

@@ -23,7 +23,8 @@
       if (state.user.role !== "member") nav.append(el("a", { href: "/admin", text: "Admin" }));
       nav.append(el("a", { href: "#/account", text: "Account" }));
     } else {
-      nav.append(el("a", { href: "#/signin", text: "Sign in" }), el("a", { href: "#/signup", text: "Sign up" }));
+      nav.append(el("a", { href: "#/signin", text: "Sign in" }));
+      if (!b || b.signup_mode === "open") nav.append(el("a", { href: "#/signup", text: "Sign up" }));
     }
     const footer = clear(document.getElementById("footer"));
     if (!b) return;
@@ -57,7 +58,8 @@
     if (b.tagline) main.append(el("p", { class: "muted", text: b.tagline }));
     if (r.status === 401) {
       main.append(el("div", { class: "notice" }, "Sign in to see the catalogue. ",
-        el("a", { href: "#/signin", text: "Sign in" }), " or ", el("a", { href: "#/signup", text: "create an account" }), "."));
+        el("a", { href: "#/signin", text: "Sign in" }),
+        b.signup_mode === "open" ? " or " : null, b.signup_mode === "open" ? el("a", { href: "#/signup", text: "create an account" }) : null, "."));
       return;
     }
     if (!r.ok) { main.append(el("p", { class: "error", text: errorText(r) })); return; }

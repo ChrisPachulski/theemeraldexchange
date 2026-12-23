@@ -83,13 +83,15 @@
       color_text: el("input", { type: "color", value: b.color_text }),
       font: el("select", {}, (b.fonts || []).map((k) => el("option", { value: k, text: k }))),
       catalogue_visibility: el("select", {}, el("option", { value: "members", text: "Members only" }), el("option", { value: "public", text: "Anyone can browse" })),
+      signup_mode: el("select", {}, el("option", { value: "open", text: "Anyone can sign up" }), el("option", { value: "invite", text: "Invite only" })),
       terms_url: el("input", { type: "url", value: b.terms_url || "", placeholder: "https://" }),
       privacy_url: el("input", { type: "url", value: b.privacy_url || "", placeholder: "https://" }),
       support_email: el("input", { type: "email", value: b.support_email || "" }),
     };
     f.font.value = b.font;
     f.catalogue_visibility.value = b.catalogue_visibility;
-    const labels = { display_name: "Name", tagline: "Tagline", color_primary: "Main colour", color_accent: "Accent colour", color_bg: "Background", color_text: "Text", font: "Font", catalogue_visibility: "Catalogue", terms_url: "Terms link", privacy_url: "Privacy link", support_email: "Support email" };
+    f.signup_mode.value = b.signup_mode;
+    const labels = { display_name: "Name", tagline: "Tagline", color_primary: "Main colour", color_accent: "Accent colour", color_bg: "Background", color_text: "Text", font: "Font", catalogue_visibility: "Catalogue", signup_mode: "Sign-up", terms_url: "Terms link", privacy_url: "Privacy link", support_email: "Support email" };
     const logo = el("input", { type: "file", accept: "image/png,image/jpeg,image/webp" });
     root.append(el("h2", { text: "Look" }),
       el("form", { class: "stack", onsubmit: async (e) => {

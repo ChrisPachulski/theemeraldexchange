@@ -28,4 +28,3 @@ impl std::fmt::Display for TenantId {
         f.write_str(&self.0)
     }
 }
-

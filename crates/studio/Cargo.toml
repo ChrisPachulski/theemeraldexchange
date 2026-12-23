@@ -29,7 +29,6 @@ required-features = ["baseline"]
 axum = { version = "0.8", features = ["json", "query", "macros"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "process", "fs", "signal", "net", "time", "sync", "io-util"] }
 tokio-util = { version = "0.7", features = ["io"] }
-tower = { version = "0.5", features = ["util"] }
 futures-util = "0.3"
 sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "sqlite", "derive"] }
 serde.workspace = true
@@ -47,5 +46,6 @@ transcoder = { path = "../transcoder", optional = true }
 media-core = { path = "../media-core", optional = true }
 
 [dev-dependencies]
+tower = { version = "0.5", features = ["util"] }
 tempfile = "3"
 proptest.workspace = true

@@ -46,7 +46,12 @@ pub fn sign(secret: &[u8; 32], tenant: &TenantId, claims: &PlaybackClaims) -> St
 }
 
 /// `Some` only for a token signed for THIS tenant that has not expired.
-pub fn verify(secret: &[u8; 32], tenant: &TenantId, token: &str, now: i64) -> Option<PlaybackClaims> {
+pub fn verify(
+    secret: &[u8; 32],
+    tenant: &TenantId,
+    token: &str,
+    now: i64,
+) -> Option<PlaybackClaims> {
     if token.len() > 512 {
         return None;
     }
@@ -67,7 +72,11 @@ pub fn verify(secret: &[u8; 32], tenant: &TenantId, token: &str, now: i64) -> Op
     if parts.next().is_some() || expires_at <= now {
         return None;
     }
-    Some(PlaybackClaims { video_id, member, expires_at })
+    Some(PlaybackClaims {
+        video_id,
+        member,
+        expires_at,
+    })
 }
 
 /// SHA-256 hex of a secret token, for storage (sessions, claim links). The
