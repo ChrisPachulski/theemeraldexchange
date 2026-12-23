@@ -7,6 +7,8 @@ export type Direction = 'up' | 'down' | 'left' | 'right'
 export type Box = { left: number; top: number; right: number; bottom: number }
 
 const EPS = 1
+/** Scores from here up are for boxes outside the origin's row or column. */
+export const OFF_AXIS = 100_000
 
 function overlap(a0: number, a1: number, b0: number, b1: number): number {
   return Math.min(a1, b1) - Math.max(a0, b0)
@@ -80,7 +82,7 @@ export function score(from: Box, to: Box, dir: Direction): number {
   // nearest wins (travel plus how far it sits off to the side), so Up from
   // a control bar lands on the row just above, not on a far corner button.
   const gap = -shared
-  return 100_000 + travel + gap + cross * 0.25
+  return OFF_AXIS + travel + gap + cross * 0.25
 }
 
 /** Index of the best candidate, or -1. */

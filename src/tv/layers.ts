@@ -3,7 +3,7 @@
 // Plain DOM (no React) so they work over any field in any screen, inside a
 // native <dialog>'s top layer or a fullscreen player alike.
 
-export type TvLayer = HTMLElement & { tvClose?: () => void; tvAnchor?: HTMLElement }
+export type TvLayer = HTMLElement & { tvClose?: () => void; tvAnchor?: HTMLElement; tvType?: (key: string) => void }
 
 const LAYER_ATTR = 'data-tv-layer'
 
@@ -141,6 +141,12 @@ export function openOsk(field: HTMLInputElement | HTMLTextAreaElement): TvLayer 
   actions.appendChild(key('Clear', () => type(''), 'tv-osk__key--wide'))
   actions.appendChild(key('Done', () => layer.tvClose?.(), 'tv-osk__key--wide tv-osk__key--done'))
   panel.appendChild(actions)
+  // A real keyboard, or the one in a phone's remote app, types here too. The
+  // highlight goes to Done, so its Enter finishes instead of adding a letter.
+  layer.tvType = (typed) => {
+    type(typed === 'Backspace' ? field.value.slice(0, -1) : field.value + typed)
+    panel.querySelector<HTMLElement>('.tv-osk__key--done')?.focus()
+  }
   layer.appendChild(readout)
   layer.appendChild(panel)
   show()

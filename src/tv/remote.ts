@@ -18,7 +18,7 @@ import { isBackspace, registerPlatformKeys, remoteKey, type RemoteKey } from './
 import { dropOrphanLayers, isTvLayer, openOsk, openPicker, type TvLayer } from './layers'
 import { prefersNativeIme } from './mode'
 import { apiQuiet, installPendingTracker } from './pending'
-import { score, type Box, type Direction } from './spatial'
+import { OFF_AXIS, score, type Box, type Direction } from './spatial'
 
 const CONTROL_SEL =
   'a[href],button,input,select,textarea,summary,[role=button],[role=link],[role=tab],[role=menuitem],' +
@@ -108,6 +108,12 @@ function box(el: Element): Box {
 
 let ownFocus = false
 
+/** Whether all of it is on screen with room for its ring. */
+function comfortablyVisible(el: Element): boolean {
+  const r = el.getBoundingClientRect()
+  return r.height > 0 && r.top >= 60 && r.bottom <= window.innerHeight - 60 && r.left >= 40 && r.right <= window.innerWidth - 40
+}
+
 function focusEl(el: HTMLElement, record = true) {
   // A text field is parked read-only while it merely holds focus, so a TV's
   // own keyboard does not pop up on every pass over it; Enter opens ours.
@@ -121,10 +127,14 @@ function focusEl(el: HTMLElement, record = true) {
   } finally {
     ownFocus = false
   }
-  try {
-    el.scrollIntoView({ block: 'center', inline: 'center' })
-  } catch {
-    el.scrollIntoView()
+  // A sheet opens at its top, title first: it is only scrolled for its opening
+  // highlight if that would otherwise be out of sight.
+  if (record || !topOverlay() || !comfortablyVisible(el)) {
+    try {
+      el.scrollIntoView({ block: 'center', inline: 'center' })
+    } catch {
+      el.scrollIntoView()
+    }
   }
   // Only where the viewer went, never where the app put the highlight.
   if (record && userActed && !topOverlay()) lastFocus.set(routeKey(), placeOf(el))
@@ -246,10 +256,12 @@ function tryMove(from: Box, origin: HTMLElement | null, scope: ParentNode, dir: 
     const elLayer = fixedLayer(el)
     if (elLayer !== layer) {
       if (sameLayerOnly) continue
-      // From one piece of pinned chrome to another (the account control to
-      // the section buttons) is a move within the chrome; page content that
-      // happens to have scrolled underneath it must not get in between.
-      if (!(layer && elLayer)) s += OTHER_LAYER
+      // Pinned chrome side by side in one band (the account control and the
+      // section buttons) is one row: page content that has scrolled
+      // underneath must not get in between. Chrome elsewhere has no such
+      // claim, or Left from the letter index would skip the film beside it.
+      const sameRow = !!layer && !!elLayer && (dir === 'left' || dir === 'right') && s < OFF_AXIS
+      if (!sameRow) s += OTHER_LAYER
     }
     if (s < bestScore) {
       bestScore = s
@@ -571,8 +583,31 @@ function swallow(e: KeyboardEvent) {
   e.stopImmediatePropagation()
 }
 
+/** Letters from a real keyboard, or the one in a phone's remote app: they go
+ *  into our on-screen keyboard's field, or into the highlighted text field. */
+function typedOnKeyboard(e: KeyboardEvent): boolean {
+  const printable = !!e.key && e.key.length === 1
+  const layer = topOverlay()
+  if (isTvLayer(layer) && layer.tvType) {
+    if (!printable && !isBackspace(e)) return false
+    swallow(e)
+    layer.tvType(printable ? e.key : 'Backspace')
+    return true
+  }
+  const active = document.activeElement
+  if (!printable || !isTextField(active) || !active.hasAttribute('data-tv-parked')) return false
+  unpark(active)
+  return true // the browser inserts the letter
+}
+
+function unpark(field: HTMLInputElement | HTMLTextAreaElement) {
+  field.readOnly = false
+  field.removeAttribute('data-tv-parked')
+}
+
 function onKeyDown(e: KeyboardEvent) {
   if (synthesizing || e.ctrlKey || e.metaKey || e.altKey) return
+  if (typedOnKeyboard(e)) return
   const k = remoteKey(e)
   if (!k) return
   userActed = true
@@ -687,7 +722,7 @@ const promptsSeen = new WeakSet<Element>()
 // quiet after the last one. Then, or after SETTLE_MS at the latest, the
 // highlight is placed once. From then on only the viewer moves it; if the
 // control it is on goes away, the nearest sensible control takes over.
-const SETTLE_MS = 3000
+const SETTLE_MS = 1500
 const HOLD_MS = 200
 type Pending = { key: string; since: number; choice: HTMLElement | null; seen: boolean }
 let pending: Pending | null = null
@@ -885,11 +920,8 @@ export function installRemote() {
   document.addEventListener(
     'focusout',
     (e) => {
-      const el = e.target as HTMLElement | null
-      if (el && el.hasAttribute && el.hasAttribute('data-tv-parked') && !document.querySelector('[data-tv-layer]')) {
-        ;(el as HTMLInputElement).readOnly = false
-        el.removeAttribute('data-tv-parked')
-      }
+      const el = e.target as HTMLInputElement | null
+      if (el && el.hasAttribute && el.hasAttribute('data-tv-parked') && !document.querySelector('[data-tv-layer]')) unpark(el)
     },
     true,
   )

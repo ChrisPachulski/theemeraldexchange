@@ -106,7 +106,7 @@ describe('the opening highlight', () => {
     await open(`<main><button id="search" style="position:fixed" data-box="400,20,120,40">Search</button></main>`)
     
     void window.fetch('/api/media/watch') // never answers
-    await tick(2500)
+    await tick(1200)
     expect(active()).toBe('BODY')
     await tick(1000)
     expect(active()).toBe('search')
@@ -356,5 +356,56 @@ describe('player', () => {
     // Down from the picture goes to the controls.
     key('ArrowDown')
     expect(active()).toBe('pp')
+  })
+})
+
+describe('pinned chrome and the page under it', () => {
+  const pinned = 'style="position:fixed"'
+  const PAGE = `<main>
+    <button id="film" data-box="1268,575,568,238">Glass Meridian</button>
+    <button id="under" data-box="1560,30,90,60">Scrolled under the top band</button>
+    <button id="letter" ${pinned} data-box="1864,634,28,22">T</button>
+    <button id="account" ${pinned} data-box="1665,27,206,32">Account</button>
+    <button id="users" ${pinned} data-box="1434,27,114,62">Users</button></main>`
+
+  it('Left from the letter index is the film beside it, not chrome in another band', async () => {
+    await open(PAGE)
+    await tick(600)
+    el('letter').focus()
+    key('ArrowLeft')
+    expect(active()).toBe('film')
+  })
+
+  it('Left from the account control is the next section button, whatever scrolled underneath', async () => {
+    await open(PAGE)
+    await tick(600)
+    el('account').focus()
+    key('ArrowLeft')
+    expect(active()).toBe('users')
+  })
+})
+
+describe('a real keyboard, or the one in a phone remote app', () => {
+  const FIELD = `<main><input id="q" type="text" aria-label="Search" data-box="84,204,1752,92"></main>`
+
+  it('makes the highlighted field editable, so the letter lands in it', async () => {
+    await open(FIELD)
+    await tick(600)
+    expect(active()).toBe('q')
+    expect((el('q') as HTMLInputElement).readOnly).toBe(true)
+    const e = key('h')
+    expect((el('q') as HTMLInputElement).readOnly).toBe(false)
+    expect(e.defaultPrevented).toBe(false)
+  })
+
+  it('types into the on-screen keyboard; Backspace deletes and Enter is Done', async () => {
+    await open(FIELD)
+    await tick(600)
+    key('Enter')
+    for (const ch of ['h', 'a', 'x']) key(ch)
+    key('Backspace')
+    expect((el('q') as HTMLInputElement).value).toBe('ha')
+    expect(document.querySelector('[data-tv-layer]')).not.toBeNull()
+    expect(document.activeElement?.textContent).toBe('Done')
   })
 })
