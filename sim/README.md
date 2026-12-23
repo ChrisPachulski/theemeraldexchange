@@ -1,0 +1,151 @@
+# sim — seed-driven fault simulator
+
+Runs the **real built server binaries** (gateway, iptv, transcoder, media-core)
+as black-box processes with throwaway state, the **real ffmpeg**, a fake live
+provider written here, and, for one scenario kind, the **real web player** (the
+repo's own SPA build) in headless Chromium. One integer seed picks a workload
+and a fault schedule; invariants are checked during and after the run.
+
+Nothing here imports server code. The simulator knows only binary names, env
+vars, HTTP routes and the session-cookie format the e2e tier already documents
+(`tests/e2e/helpers/session.ts`).
+
+## Commands
+
+```sh
+export CARGO_TARGET_DIR=...            # wherever the binaries were built (or SIM_BIN_DIR=<dir with the 4 binaries>)
+cargo build -p gateway -p iptv -p transcoder -p media-core --bins
+
+sim/run.sh --seed 42                   # one scenario: verdict, trace path; exit 0 pass / 1 violation / 2 harness-error
+sim/run.sh --seeds 1..50 --jobs 3      # batch; writes sim/out/summary.json (batches accumulate in it)
+sim/run.sh --seeds 1..20 --twice       # every seed twice; reports the share with identical canonical traces
+sim/run.sh --replay 42                 # re-run and diff against sim/out/traces/seed-42.trace; exit 3 = nondeterministic
+sim/run.sh --minimize 42               # drop faults one at a time while the violation persists
+sim/run.sh --plan sim/out/minimal/seed-42.plan.json   # run an explicit (e.g. minimized) schedule
+sim/run.sh --seed 42 --print-plan      # show the plan without running anything
+sim/run.sh --seed 42 --kind vod        # force a workload kind (changes the plan: not the same scenario as plain --seed 42)
+```
+
+Output, all under `sim/out/` (gitignored):
+
+- `traces/seed-N.trace` — canonical trace; `traces/seed-N.json` — verdict and violation details.
+- `runs/seed-N-*/` — `notes.log` (timed, human detail), `logs/<service>.log`, `plan.json`; state dirs are kept for non-passing runs.
+- `summary.json` — per seed: verdict, violated invariants, scenario kind, wall duration, simulated seconds.
+- `minimal/seed-N.json` — original and minimal fault schedule.
+
+Needs: `node` >= 20, `ffmpeg`/`ffprobe`, `python3` (sqlite `integrity_check`),
+and for `browser_live` seeds `playwright` resolvable by node plus the repo's
+`node_modules` (to build the SPA with vite). Root is needed only for the
+full-disk tmpfs.
+
+## Running on another commit
+
+Copy `sim/` into that checkout, build the four binaries there, point
+`CARGO_TARGET_DIR` (or `SIM_BIN_DIR`) at them and run the same commands.
+`SIM_REPO` overrides the repo root (default: the parent of `sim/`), `SIM_OUT`
+the output dir. What the simulator assumes about the commit:
+
+- binaries named `eex-gateway`, `iptv`, `transcoder`, `media-core` (a few aliases are tried);
+- health on one of `/api/health`, `/health`, `/healthz` (probed, first 200 wins);
+- config via the env names in `lib/stack.js` (unknown names are ignored by a binary that predates them);
+- routes: `POST /api/iptv/stream/live/{id}/grant?client=avplayer`, the manifest URL that grant returns,
+  `DELETE /api/iptv/sessions/{id}`, `GET /api/iptv/live`, `GET /api/media/movies`,
+  `POST /api/media/playback/movie/{id}` (`force_hls`, `start_secs`) and the `url`/`stopUrl`/`heartbeatUrl` it returns,
+  `GET|POST /api/dvr/recordings`;
+- the `eex.session` cookie: JWE `dir`/`A256GCM` under HKDF-SHA256(`SESSION_SECRET`, info `eex/session/v1`), admin via `ADMIN_SUBS`.
+
+When one of these does not hold (binary missing, service never healthy at
+boot, catalog never appears, a route answers in an unknown shape, the SPA has
+no channel tile) the run ends as **`harness-error`**, never as a violation. A
+commit where a whole feature does not exist yet shows up as harness errors for
+that scenario kind only.
+
+## Workloads (chosen by the seed)
+
+| kind | what the client does |
+| --- | --- |
+| `live_watch` | grant a live channel, poll manifest + newest segment; optional duplicate racing grants, reconnect storm, stop/restart |
+| `live_disk` | the same with the remux dir on a 6 MB tmpfs that a fault fills |
+| `zap` | one viewer hops 4-7 channels, some hops without waiting for the previous channel |
+| `concurrent` | two members on two channels, a third pushes past the upstream cap |
+| `vod` | media-core -> transcoder session through the gateway: start, fetch, seek, seek spam, duplicate starts, a second viewer |
+| `dvr` | schedule a recording, check it mid-window and after the window |
+| `browser_live` | the real SPA in Chromium clicks a channel in the Live tab |
+
+Every scenario ends the same way: clear every fault, bring every service back,
+then require the same channel/file to reach a decoded frame again, then stop
+(or vanish without stopping) and check teardown.
+
+## Faults
+
+- **Service**: `kill -9` + restart (0 / 0.5 / 2 s down), `SIGSTOP` 2-6 s then `SIGCONT`; fired 0-1.5 s into the step they are bound to, so they land mid-operation.
+- **ffmpeg** via `lib/ffwrap.sh`, installed as the service's ffmpeg (`IPTV_FFMPEG_BIN`, `TRANSCODER_FFMPEG_BIN`); it always `exec`s the real ffmpeg: start slowly, die immediately, hang (never start), die N s after starting; plus `kill -9` of every running ffmpeg.
+- **Upstream feed** (`lib/provider.js`; a real ffmpeg-encoded H.264/AAC clip looped with PTS/DTS/PCR/continuity restamped in JS): HTTP 5xx, 404, connection reset mid-stream, stall (socket open, no bytes), slow trickle (8 % of realtime), PTS jump back 30 s, PTS jump forward 2 h, 33-bit timestamp wrap, discontinuity storm (40 alternating jumps with broken continuity counters), missing audio, codec + resolution change mid-stream (H.264 320x180 -> MPEG-2 640x360), clean EOF, redirect, wrong content-type, redirect to an HLS playlist, HLS playlist that stops updating, account endpoint 5xx.
+- **Client**: vanish without stop, reconnect storm, duplicate racing starts, seek spam with abandoned sessions.
+- **Full disk**: a small tmpfs mounted over the remux / scratch dir, filled to ENOSPC by a fault and freed when it clears. If `mount` is refused the fault is skipped and `notes.log` says so.
+
+Not implemented: **clock jump**. No service exposes a clock knob through env or
+HTTP and libfaketime is not installed; the only time a client controls is the
+DVR window it schedules. Upstream faults are bound to the live TS path because
+that is what the server dials; the server's SSRF guard refuses loopback for
+provider HLS VOD/catch-up, so those upstream paths are not exercised.
+
+## Invariants
+
+| name | meaning |
+| --- | --- |
+| `request-never-hangs` | every player HTTP request returns within 35 s, faults or not |
+| `start-playable` | with no fault active, a start reaches a decoded frame within 50 s |
+| `self-heal` | after faults clear, the same channel/file reaches a decoded frame within 90 s |
+| `healthy-channel-unaffected` | channel 103, never faulted, plays for another member afterwards |
+| `manifest-segments-exist` | the newest segment a manifest lists is fetchable; 4 consecutive misses with no fault active is a violation |
+| `no-ffmpeg-outlives-session` | no ffmpeg of this run is alive 25 s after stop (125 s live / 60 s VOD after a vanish: the server's own idle reapers plus margin) |
+| `no-ffmpeg-after-shutdown` | none alive after SIGTERM of the services |
+| `zap-leaves-one-ffmpeg` | one zapping viewer ends with at most one tuner |
+| `dir-growth-bounded`, `temp-dirs-cleaned` | remux <= 48 MB / scratch <= 256 MB at any sample; <= 512 KB left after all sessions ended |
+| `sqlite-integrity` | `PRAGMA integrity_check` = ok on every `*.db` after shutdown |
+| `no-panic` | no panic/backtrace line in any service log |
+| `health:<svc>` | the service answers health after kill+restart and after faults clear |
+| `dvr-starts`, `dvr-resumes`, `dvr-not-complete-while-partial`, `dvr-finalizes`, `dvr-complete-is-playable` | a recording starts, is running again inside its window after faults clear, is never `completed` before its window closes, leaves `recording` within 50 s after it, and a `completed` file decodes |
+| `player-plays`, `player-recovers`, `player-no-page-error` | `<video>.currentTime` advances in the real player; resumes without a reload after faults clear; no uncaught page error |
+
+"Decoded frame" means the real ffmpeg decoded one video frame from the segment
+bytes the gateway returned (init segment prepended for fMP4).
+
+## Determinism: what is and is not controlled
+
+Deterministic, from the seed alone: workload kind, steps and their
+parameters, the fault list, each fault's step index, hold length and nominal
+delay. `--print-plan` shows all of it.
+
+The **canonical trace** is the ordered list of steps, injected faults, fault
+clears and invariant verdicts. It contains no wall-clock time, ids, ports or
+HTTP statuses. Steps that run while a fault is active record only that they
+were bounded, because whether a start wins or loses a race against a fault is
+not something v1 controls. Two runs of a seed give byte-identical traces when
+the server gives the same verdicts; `--replay` and `--twice` report any
+difference as `nondeterministic` and keep both traces.
+
+Not controlled in v1:
+
+- OS scheduling of the real processes, ffmpeg and Chromium; a fault lands
+  "0-1.5 s into step N", not at an instruction.
+- Real time. Timeouts inside the servers (15 s manifest wait, 30/90 s reapers,
+  20 s DVR tick) run on the wall clock, and so do the simulator's bounds. A
+  loaded machine can turn a pass into a bound violation; that shows up as a
+  nondeterministic seed, and FINDINGS.md only lists violations that reproduce.
+- Ports, pids, tokens and session ids (excluded from the trace).
+- "Simulated time" in the summary is the sum of nominal step durations, a
+  measure of scripted viewing time, not a virtual clock.
+
+## Layout
+
+- `run.sh`, `sim.js` — CLI: single seed, batch, replay, minimize.
+- `lib/scenario.js` — seed -> plan (pure).
+- `lib/run.js` — executor and invariants.
+- `lib/stack.js` — process management, env, cookie, `/proc` scan for ffmpeg by run marker.
+- `lib/provider.js` — fake provider and TS restamper.
+- `lib/ffwrap.sh` — ffmpeg fault wrapper.
+- `lib/fixtures.js` — clips and a two-movie library generated with real ffmpeg.
+- `lib/browser.js` — SPA build and the Chromium viewer.
+- `FINDINGS.md` — violations found on main, with seeds and evidence.

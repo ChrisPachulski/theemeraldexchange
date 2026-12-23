@@ -123,3 +123,5 @@ scripts/security/exposure-drift.log
 # Playback rig: generated fixtures, npm cache, work dirs and reports
 /rig/.cache/
 /rig/out/
+# Fault simulator output (traces, run dirs, fixtures)
+sim/out/
