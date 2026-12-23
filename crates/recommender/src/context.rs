@@ -526,15 +526,30 @@ pub async fn select_model_config_for_context(
     ctx: &UserContext,
     model_config: Option<ModelConfig>,
 ) -> Result<ModelConfig> {
-    if is_cold_start(config, ctx) {
-        return Ok((
+    let thin = is_cold_start(config, ctx);
+    let cold = || {
+        (
             "cold-start".into(),
             "cold_start_trending".into(),
             Params::new(),
-        ));
+        )
+    };
+    let active = match model_config {
+        Some(m) => m,
+        None => get_active_model_config(pool, config).await?,
+    };
+    if !thin {
+        return Ok(active);
     }
-    match model_config {
-        Some(m) => Ok(m),
-        None => get_active_model_config(pool, config).await,
+    // ranker_prior serves a thin household itself (day-one picks from the
+    // public prior), but only once a prior is loaded for the kind; until then
+    // it cold-starts like every other recipe.
+    if active.1 == recipes::ranker_prior::NAME
+        && crate::prior::store::generation(pool, ctx.kind)
+            .await?
+            .is_some()
+    {
+        return Ok(active);
     }
+    Ok(cold())
 }

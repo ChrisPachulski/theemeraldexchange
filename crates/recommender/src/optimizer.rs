@@ -41,11 +41,14 @@ const MAX_EVAL_FAILURE_RATE: f64 = 0.10;
 /// Picked by orchestration (cold start), never proposed.
 const ORCHESTRATION_ONLY: &[&str] = &["cold_start_trending"];
 
+/// Activated by the owner only: the optimizer neither proposes nor tunes them.
+const OWNER_ACTIVATED: &[&str] = &[recipes::ranker_prior::NAME];
+
 pub fn eligible_recipes() -> Vec<&'static str> {
     recipes::REGISTRY
         .iter()
         .map(|r| r.name)
-        .filter(|n| !ORCHESTRATION_ONLY.contains(n))
+        .filter(|n| !ORCHESTRATION_ONLY.contains(n) && !OWNER_ACTIVATED.contains(n))
         .collect()
 }
 

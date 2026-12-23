@@ -18,25 +18,25 @@ use crate::db::{EMBED_DIM, encode_vec_rowid, serialize_f32};
 use crate::http::validate::{LibraryItem, Score};
 use crate::retrieval::{VEC_KNN_MAX_K, bounded_exclusions, cold_start_pool};
 
-const SUB: &str = "plex:494190801";
+pub(super) const SUB: &str = "plex:494190801";
 
-const LIB_A1: i64 = 101; // "Emerald Heist", action cluster, in library
-const LIB_A2: i64 = 102; // action cluster, in library
-const CAND_NEAR: i64 = 201; // action cluster: ranks high
+pub(super) const LIB_A1: i64 = 101; // "Emerald Heist", action cluster, in library
+pub(super) const LIB_A2: i64 = 102; // action cluster, in library
+pub(super) const CAND_NEAR: i64 = 201; // action cluster: ranks high
 const CAND_NEAR2: i64 = 202; // action cluster, slightly farther
-const CAND_FAR: i64 = 301; // comedy cluster: ranks low
-const VETOED: i64 = 401; // household_rejections; the closest match, never surfaces
-const DISLIKED: i64 = 402;
-const SHOWN: i64 = 403; // recently_shown
+pub(super) const CAND_FAR: i64 = 301; // comedy cluster: ranks low
+pub(super) const VETOED: i64 = 401; // household_rejections; the closest match, never surfaces
+pub(super) const DISLIKED: i64 = 402;
+pub(super) const SHOWN: i64 = 403; // recently_shown
 const FRANCHISE: i64 = 404; // "Emerald Heist: Part Two"
-const LOW_VOTE: i64 = 405;
-const UNRELEASED: i64 = 406;
+pub(super) const LOW_VOTE: i64 = 405;
+pub(super) const UNRELEASED: i64 = 406;
 const CAST_RARE: i64 = 601;
 const CAST_COMMON: i64 = 602;
 const RARE_PERSON: i64 = 9001;
 const COMMON_PERSON: i64 = 9002;
 
-fn axis_vec(weights: &[(usize, f32)]) -> Vec<f32> {
+pub(super) fn axis_vec(weights: &[(usize, f32)]) -> Vec<f32> {
     let mut v = vec![0f32; EMBED_DIM];
     for &(i, w) in weights {
         v[i] = w;
@@ -45,17 +45,17 @@ fn axis_vec(weights: &[(usize, f32)]) -> Vec<f32> {
 }
 
 #[derive(Clone, Copy)]
-struct T {
-    popularity: f64,
-    vote_count: i64,
-    genres: &'static [i64],
-    release_date: &'static str,
-    status: &'static str,
-    cast: &'static [i64],
-    crew: &'static [(i64, &'static str)],
+pub(super) struct T {
+    pub(super) popularity: f64,
+    pub(super) vote_count: i64,
+    pub(super) genres: &'static [i64],
+    pub(super) release_date: &'static str,
+    pub(super) status: &'static str,
+    pub(super) cast: &'static [i64],
+    pub(super) crew: &'static [(i64, &'static str)],
 }
 
-const DEF: T = T {
+pub(super) const DEF: T = T {
     popularity: 10.0,
     vote_count: 500,
     genres: &[28],
@@ -69,7 +69,7 @@ const COMMON: T = T {
     ..DEF
 };
 
-async fn add_title(pool: &SqlitePool, tmdb_id: i64, title: &str, vec: &[f32], t: T) {
+pub(super) async fn add_title(pool: &SqlitePool, tmdb_id: i64, title: &str, vec: &[f32], t: T) {
     sqlx::query(
         "INSERT INTO titles(tmdb_id, kind, title, year, release_date, overview, poster_path,
                             vote_average, vote_count, popularity, status, adult, fetched_at)
@@ -128,12 +128,12 @@ async fn add_title(pool: &SqlitePool, tmdb_id: i64, title: &str, vec: &[f32], t:
         .unwrap();
 }
 
-struct Fx {
+pub(super) struct Fx {
     _dir: tempfile::TempDir,
-    pool: SqlitePool,
+    pub(super) pool: SqlitePool,
 }
 
-async fn fixture() -> Fx {
+pub(super) async fn fixture() -> Fx {
     let dir = tempfile::tempdir().unwrap();
     let pool = crate::db::open(&dir.path().join("exchange.db"))
         .await
@@ -217,7 +217,7 @@ async fn fixture() -> Fx {
     Fx { _dir: dir, pool }
 }
 
-fn req() -> Score {
+pub(super) fn req() -> Score {
     Score {
         sub: SUB.into(),
         kind: "movie",
@@ -229,7 +229,7 @@ fn req() -> Score {
     }
 }
 
-fn lib(items: &[(i64, &str)]) -> Option<Vec<LibraryItem>> {
+pub(super) fn lib(items: &[(i64, &str)]) -> Option<Vec<LibraryItem>> {
     Some(
         items
             .iter()
@@ -241,15 +241,15 @@ fn lib(items: &[(i64, &str)]) -> Option<Vec<LibraryItem>> {
     )
 }
 
-async fn ctx_with(pool: &SqlitePool, r: Score) -> UserContext {
+pub(super) async fn ctx_with(pool: &SqlitePool, r: Score) -> UserContext {
     load_user_context(pool, &r, true).await.unwrap()
 }
 
-async fn ctx(pool: &SqlitePool) -> UserContext {
+pub(super) async fn ctx(pool: &SqlitePool) -> UserContext {
     ctx_with(pool, req()).await
 }
 
-fn cold(mut r: Score) -> Score {
+pub(super) fn cold(mut r: Score) -> Score {
     r.library = Some(vec![]);
     r.feedback = Some(vec![]);
     r.household_rejections = Some(vec![]);
@@ -284,7 +284,7 @@ fn pos(ids: &[i64], id: i64) -> usize {
         .unwrap_or_else(|| panic!("{id} not in {ids:?}"))
 }
 
-fn ids_of(r: &RecipeResult) -> Vec<i64> {
+pub(super) fn ids_of(r: &RecipeResult) -> Vec<i64> {
     r.items.iter().map(|i| i.tmdb_id).collect()
 }
 
@@ -857,7 +857,8 @@ fn registry_holds_only_ported_recipes() {
             "mmr_diverse",
             "cold_start_trending",
             "fused",
-            "ranker"
+            "ranker",
+            "ranker_prior"
         ]
     );
     assert!(get("item_knn").is_none());

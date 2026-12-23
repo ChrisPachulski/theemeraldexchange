@@ -14,6 +14,7 @@ pub mod ingest;
 pub mod interleave;
 pub mod metrics;
 pub mod optimizer;
+pub mod prior;
 pub mod reasons;
 pub mod recipes;
 pub mod replay_eval;

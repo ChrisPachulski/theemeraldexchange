@@ -1210,7 +1210,7 @@ pub struct Opts {
     pub summary: Option<PathBuf>,
 }
 
-pub const USAGE: &str = "eex-recommender rolling-eval [--snap DIR] [--recipe ranker|fused] \
+pub const USAGE: &str = "eex-recommender rolling-eval [--snap DIR] [--recipe ranker|ranker_prior|fused] \
     [--versus RECIPE] [--params JSON] [--versus-params JSON] [--kind movie|tv|both] \
     [--from YYYY-MM-DD] [--to YYYY-MM-DD] [--step-days N] [--horizon-days H] \
     (--seal-after YYYY-MM-DD [--grader] | --unsealed) [--resamples N] [--seed N] \

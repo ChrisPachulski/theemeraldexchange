@@ -16,16 +16,22 @@ const PROD_LEDGER: [&str; 8] = [
 
 type SchemaRow = (String, String, String, Option<String>);
 
+/// The Python-era schema (migrations 1 to 8), which the goldens pin. Tables
+/// added since (0011's title_prior*) have their own tests beside their code.
 async fn schema(pool: &SqlitePool) -> Vec<SchemaRow> {
-    sqlx::query_as("SELECT type, name, tbl_name, sql FROM sqlite_master ORDER BY type, name")
-        .fetch_all(pool)
-        .await
-        .unwrap()
+    sqlx::query_as(
+        "SELECT type, name, tbl_name, sql FROM sqlite_master
+         WHERE tbl_name NOT LIKE 'title_prior%' ORDER BY type, name",
+    )
+    .fetch_all(pool)
+    .await
+    .unwrap()
 }
 
 async fn ledger(pool: &SqlitePool) -> Vec<(i64, String, String)> {
     sqlx::query_as(
-        "SELECT version, checksum, COALESCE(applied_at, '') FROM schema_migrations ORDER BY version",
+        "SELECT version, checksum, COALESCE(applied_at, '') FROM schema_migrations
+         WHERE version <= 8 ORDER BY version",
     )
     .fetch_all(pool)
     .await
