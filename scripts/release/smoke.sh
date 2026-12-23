@@ -142,7 +142,9 @@ smoke_kind() {
   port=$(free_port)
   INST="$dir"
   say "sh install.sh <media folder>"
-  ( cd "$dir" && EMERALD_BUNDLE="$kind" EMERALD_PORT="$port" EMERALD_PULL="$pull" \
+  # One container is what install.sh does by itself, so that run names nothing.
+  local choice=(); [[ "$kind" == one ]] || choice=("EMERALD_BUNDLE=$kind")
+  ( cd "$dir" && env -u EMERALD_BUNDLE ${choice[@]+"${choice[@]}"} EMERALD_PORT="$port" EMERALD_PULL="$pull" \
       timeout "$TIMEOUT" sh ./install.sh "$WORK/media" </dev/null > "$WORK/$kind.log" 2>&1 ) \
     || { sed 's/^/[smoke]   install: /' "$WORK/$kind.log"; die "install.sh failed (an image that is missing or private, or a container that never gets healthy, fails here)"; }
   local code; code=$(cd "$dir" && docker compose -f "$FILE" exec -T "$svc" cat "$code_file") || die "a fresh install has no claim code"

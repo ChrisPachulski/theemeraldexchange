@@ -1,4 +1,4 @@
-# The Emerald Exchange — ONE-CONTAINER self-host compose.
+# The Emerald Exchange — self-host compose, ONE CONTAINER (the default).
 #
 # The same server as docker-compose.yml, but as the single program `emerald`
 # (crates/emerald; Dockerfile target `emerald`): the gateway, media-core, the
@@ -6,15 +6,16 @@
 # with the web app built in. One image to pull, one volume, and no secrets in
 # .env at all: they are generated into the data volume on the first start.
 #
-#   EMERALD_BUNDLE=one sh install.sh /path/to/media
+#   sh install.sh /path/to/media
 #   # or, with no installer:
 #   MEDIA_PATH=/path/to/media docker compose -f docker-compose.one.yml up -d --wait
 #
-# Open http://<host>:3001.
+# Open http://<host>:3001. To watch away from home as well, add
+# EMERALD_REMOTE=1 (now or later): a private Tailscale address, no open port.
 #
-# Not in this image (use the multi-container docker-compose.yml for these):
-# trailers (no yt-dlp/eex-ytresolve), Whisper subtitles, the recommender's
-# MiniLM embedding model, and Intel VAAPI hardware transcoding.
+# Only the five-container docker-compose.yml (EMERALD_BUNDLE=services) has
+# trailers, Whisper subtitles, the recommender's text model and Intel hardware
+# conversion.
 
 services:
   emerald:
@@ -80,5 +81,79 @@ services:
       XTREAM_PASSWORD: "${XTREAM_PASSWORD:-}"
       DVR_ENABLED: "${DVR_ENABLED:-}"
 
+  # ── PRIVATE remote access (EMERALD_REMOTE=1 sh install.sh) ───────────────
+  # Tailscale Serve: https://<TS_HOSTNAME>.<your-tailnet>.ts.net, visible to
+  # YOUR tailnet devices only, never the public internet. It dials out; no port
+  # is published. It sits on this project's network and forwards to the server
+  # by name, so either container can restart without the other.
+  tailscale:
+    image: tailscale/tailscale:v1.94.1@sha256:21df0b5a84efa35c0a507f4dd2340e1b1295683634a28968707354d5bd991d9c
+    container_name: emerald-tailscale
+    restart: unless-stopped
+    profiles: ["remote"]
+    security_opt:
+      - "no-new-privileges:true"
+    cap_drop:
+      - ALL
+    # Sign in first, then hand over to the image's own start program. On its own
+    # that program allows 60 seconds for the whole sign-in and then restarts,
+    # which kills the link it printed while you are still typing a password.
+    # A key that is refused (used, expired) falls back to the link as well.
+    command:
+      - sh
+      - -c
+      - |
+        sock=/tmp/tailscaled.sock
+        mkdir -p /var/run/tailscale && ln -sf $$sock /var/run/tailscale/tailscaled.sock
+        state() { tailscale status --json 2>/dev/null | sed -n 's/^  "BackendState": "\(.*\)",$$/\1/p'; }
+        login() { tailscale up --accept-dns=false --hostname="$$TS_HOSTNAME" $$TS_EXTRA_ARGS "$$@"; }
+        tailscaled --socket=$$sock --statedir="$$TS_STATE_DIR" --tun=userspace-networking &
+        daemon=$$!
+        trap 'kill $$daemon; wait $$daemon; exit 0' TERM INT
+        while s=$$(state); [ -z "$$s" ] || [ "$$s" = NoState ]; do
+          kill -0 $$daemon || exit 1
+          sleep 0.2
+        done
+        if [ "$$s" = NeedsLogin ]; then
+          if [ -n "$$TS_AUTHKEY" ]; then
+            printf %s "$$TS_AUTHKEY" | login --auth-key=file:/dev/stdin --timeout=30s & wait $$!
+          fi
+          if [ "$$(state)" != Running ]; then
+            [ -z "$$TS_AUTHKEY" ] || echo "emerald: auth key not accepted; sign in with a link"
+            login & wait $$! || exit 1
+          fi
+        fi
+        kill $$daemon; wait $$daemon
+        trap - TERM INT
+        unset TS_AUTHKEY
+        # What to serve: https on the private address, forwarded to the server.
+        # The start program fills in the certificate name and applies this once
+        # the network has HTTPS certificates switched on.
+        mkdir -p /tmp/serve
+        cat > "$$TS_SERVE_CONFIG" <<'JSON'
+        {
+          "TCP": { "443": { "HTTPS": true } },
+          "Web": { "$${TS_CERT_DOMAIN}:443": { "Handlers": { "/": { "Proxy": "http://emerald:3001" } } } }
+        }
+        JSON
+        exec containerboot
+    environment:
+      # Optional: without a key the sign-in link is the way in (install.sh
+      # prints it; so does `docker compose exec tailscale tailscale status`).
+      TS_AUTHKEY: "${TS_AUTHKEY:-}"
+      # Sign in once. Otherwise the key is presented again at every start, long
+      # after it was used up or has expired.
+      TS_AUTH_ONCE: "true"
+      TS_HOSTNAME: "${TS_HOSTNAME:-emerald}"
+      TS_STATE_DIR: "/var/lib/tailscale"
+      TS_SERVE_CONFIG: "/tmp/serve/serve.json"
+      TS_USERSPACE: "true"
+    volumes:
+      - tailscale-state:/var/lib/tailscale
+    depends_on:
+      emerald:
+        condition: service_healthy
+
 volumes:
   emerald-data:
+  tailscale-state:

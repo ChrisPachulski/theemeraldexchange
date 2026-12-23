@@ -48,16 +48,16 @@ admin panels use them.
 
 ## Quick start: run your own Emerald server
 
-Like running a Jellyfin server: prebuilt multi-arch images (amd64 + arm64), no accounts, no
-domain, no build. On any box with Docker and its Compose plugin (and a POSIX shell with curl):
+Like running a Jellyfin server: one prebuilt multi-arch image (amd64 + arm64), one container, no
+accounts, no domain, no build. On any box with Docker and its Compose plugin (and a POSIX shell with curl):
 
 ```bash
 mkdir emerald && cd emerald
 curl -fsSL https://raw.githubusercontent.com/ChrisPachulski/theemeraldexchange/main/selfhost/install.sh | sh -s -- /path/to/media
 ```
 
-One command, one input (your media folder; leave it off and the installer asks). It generates
-every secret, pulls the images, starts the server and waits until it is healthy; nothing in
+One command, one input (your media folder; leave it off and the installer asks). It pulls the
+image, starts the server and waits until it is healthy; nothing in
 `.env` needs a hand edit.
 
 ```bash
@@ -71,12 +71,25 @@ the avatar menu. No sign-in provider is needed. Until it is claimed the server a
 claim screen and the claim itself. (Listing a provider sub (`workos:user_…`, `plex:<id>`,
 `apple:<subject>` or `google:<subject>`) in `ADMIN_SUBS` still works and turns the claim off.)
 
-<details>
-<summary>Other ways to run it: one container, or one program with no Docker</summary>
+**Watch away from home.** Put `EMERALD_REMOTE=1` before `sh`, now, or later in the folder of a server you already have:
 
-- **One container** instead of five: `EMERALD_BUNDLE=one` before `sh` runs
-  [`selfhost/docker-compose.one.yml`](selfhost/docker-compose.one.yml), the whole server as a
-  single program in a single container (no trailers, Whisper subtitles or VAAPI in that image).
+```bash
+curl -fsSL https://raw.githubusercontent.com/ChrisPachulski/theemeraldexchange/main/selfhost/install.sh | EMERALD_REMOTE=1 sh
+```
+
+It prints a link to sign in to [Tailscale](https://tailscale.com) (a free account is enough) and
+then the private `https` address to open on a phone that has the Tailscale app. There is no port to
+open and no domain to buy, and only your own devices can reach it. If your Tailscale network has
+HTTPS certificates switched off, the installer says so and where to switch them on.
+(On a new server add the media folder as above: `... | EMERALD_REMOTE=1 sh -s -- /path/to/media`.)
+
+<details>
+<summary>Other ways to run it: five containers, or one program with no Docker</summary>
+
+- **Five containers** instead of one: `EMERALD_BUNDLE=services` before `sh` runs
+  [`selfhost/docker-compose.yml`](selfhost/docker-compose.yml). Only it has trailers, Whisper
+  subtitles, the recommender's text model and Intel hardware conversion. An install keeps the
+  bundle it was made with; the installer refuses to switch it.
 - **One program, no Docker**: `emerald --media /path/to/media` (the `emerald` crate) runs the
   gateway, media-core, transcoder, IPTV and recommender in one process, serves the web app it
   embeds, keeps its data in your per-user data folder and prints the address to open. It needs
@@ -130,7 +143,7 @@ Everything else is opt-in, one row each:
 
 | Capability | Turn it on with |
 |---|---|
-| Remote access (private, via your [Tailscale](https://tailscale.com) tailnet) | `COMPOSE_PROFILES=remote` + `TS_AUTHKEY` |
+| Watching away from home (private, via [Tailscale](https://tailscale.com)) | `EMERALD_REMOTE=1` when running the installer, now or later; add `TS_AUTHKEY=…` to skip the sign-in link |
 | Remote access (public, via Cloudflare Tunnel + your domain) | `COMPOSE_PROFILES=remote-cloudflare` + `TUNNEL_TOKEN` — **owner deployment only** (root `docker-compose.yml`); not in the self-host bundle |
 | Richer metadata & discovery | `TMDB_READ_ACCESS_TOKEN` (free key) |
 | IMDb / Rotten Tomatoes / Metacritic scores on cards | `OMDB_API_KEY` (free key) |
