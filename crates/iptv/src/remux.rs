@@ -1072,10 +1072,10 @@ async fn supervise(
             loop {
                 // The last lines say why it died, and the exit can be seen before
                 // they are read: finish them first. After a kill they are ignored.
-                if killed || !stderr_open {
-                    if let Some(st) = exited.take() {
-                        break st;
-                    }
+                if (killed || !stderr_open)
+                    && let Some(st) = exited.take()
+                {
+                    break st;
                 }
                 let running = exited.is_none();
                 tokio::select! {
