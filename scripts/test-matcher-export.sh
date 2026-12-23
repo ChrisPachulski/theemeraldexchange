@@ -50,5 +50,11 @@ check plex_count "SELECT count(*) FROM plex_items" "2"
 check plex_movie "SELECT path||'|'||(ids LIKE '%tmdb://603%')||'|'||(ids LIKE '%imdb://tt0133093%')||'|'||(ids NOT LIKE '%Drama%') FROM plex_items WHERE kind='movie'" "/media/movies/A (1999)/A.mkv|1|1|1"
 check plex_episode "SELECT path||'|'||season||'|'||episode||'|'||show_ids||'|'||show_title FROM plex_items WHERE kind='episode'" "/media/tv/B/Season 01/B - S01E02.mkv|1|2|tvdb://81189|B"
 if "$here/matcher-export.sh" "$out" >/dev/null 2>&1; then echo "FAIL: overwrote an existing export"; fail=1; fi
+score="$(python3 "$here/matcher_score.py" "$out" --list 5)"
+want_line() { grep -qF -- "$1" <<<"$score" || { echo "FAIL score: missing '$1'"; printf '%s\n' "$score"; fail=1; }; }
+want_line "films agreeing with Plex  1 of 1 (100.0%)"
+want_line "episodes agreeing         1 of 1 (100.0%)"
+want_line "with no title row         1 of 3 (33.3%)"
+want_line "overrides honoured        1 of 1 (100.0%)"
 [ "$fail" = 0 ] && echo "matcher-export: ok"
 exit "$fail"
