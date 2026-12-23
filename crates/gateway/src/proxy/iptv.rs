@@ -13,8 +13,8 @@
 //! - everything else: the session, then the live section except on the
 //!   caller's own sessions and playlist-token list, then the rating cap on
 //!   every grant and playlist mint (live TV carries no certification).
-//! - /api/dvr: recordings belong to the live section; scheduling and
-//!   deleting are admin-only, the grant needs an uncapped profile, and play
+//! - /api/dvr: recordings and series rules belong to the live section;
+//!   scheduling, editing, deleting and rule previews are admin-only, the grant needs an uncapped profile, and play
 //!   takes a `?t=` recording token or the session with the grant's gates.
 
 use std::sync::OnceLock;
@@ -67,9 +67,21 @@ pub fn router(st: &AppState) -> Router<AppState> {
     if st.config.dvr_mounted() {
         r = r
             .route("/api/dvr/recordings", get(dvr_list).post(dvr_admin))
-            .route("/api/dvr/recordings/{id}", get(dvr_list).delete(dvr_admin))
+            .route(
+                "/api/dvr/recordings/{id}",
+                get(dvr_list).patch(dvr_admin).delete(dvr_admin),
+            )
             .route("/api/dvr/recordings/{id}/grant", post(dvr_grant))
-            .route("/api/dvr/recordings/{id}/play", get(dvr_play));
+            .route("/api/dvr/recordings/{id}/play", get(dvr_play))
+            .route("/api/dvr/conflicts", get(dvr_list))
+            .route("/api/dvr/rules", get(dvr_list).post(dvr_admin))
+            .route("/api/dvr/rules/preview", post(dvr_admin))
+            .route("/api/dvr/rules/from-programme", post(dvr_admin))
+            .route(
+                "/api/dvr/rules/{id}",
+                get(dvr_list).patch(dvr_admin).delete(dvr_admin),
+            )
+            .route("/api/dvr/rules/{id}/upcoming", get(dvr_list));
     }
     r
 }

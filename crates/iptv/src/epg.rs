@@ -31,6 +31,20 @@ const STALE: chrono::TimeDelta = chrono::TimeDelta::hours(24);
 const HORIZON: chrono::TimeDelta = chrono::TimeDelta::days(7);
 const WEST_DELAY: chrono::TimeDelta = chrono::TimeDelta::hours(3);
 // Bytes handed to the parser per push, about what a Node stream chunk was.
+/// Bumped whenever guide rows change, so the DVR's rule expander knows to
+/// look again without the sync having to call into it.
+static GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// How many times the guide has changed since boot.
+pub fn generation() -> u64 {
+    GENERATION.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Call after writing guide rows outside [`refresh`].
+pub fn bump_generation() {
+    GENERATION.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+}
+
 const PUSH_BYTES: usize = 64 * 1024;
 const STAGE_BATCH: usize = 1_000;
 
@@ -188,7 +202,10 @@ impl Stage {
         sqlx::raw_sql(
             "DROP TABLE IF EXISTS temp.epg_stage;
              CREATE TEMP TABLE epg_stage (channel_id TEXT NOT NULL, start_utc TEXT NOT NULL,
-               stop_utc TEXT NOT NULL, title TEXT, description TEXT, PRIMARY KEY (channel_id, start_utc))",
+               stop_utc TEXT NOT NULL, title TEXT, description TEXT, sub_title TEXT, season INTEGER,
+               episode INTEGER, is_new INTEGER, is_repeat INTEGER, is_live INTEGER, category TEXT,
+               series_id TEXT, program_id TEXT, original_air_date TEXT,
+               PRIMARY KEY (channel_id, start_utc))",
         )
         .execute(&mut *conn)
         .await
@@ -235,9 +252,14 @@ impl Stage {
         let rows = serde_json::to_string(&self.batch).expect("rows serialize");
         self.batch.clear();
         sqlx::query(
-            "INSERT OR REPLACE INTO temp.epg_stage (channel_id, start_utc, stop_utc, title, description)
+            "INSERT OR REPLACE INTO temp.epg_stage (channel_id, start_utc, stop_utc, title, description,
+               sub_title, season, episode, is_new, is_repeat, is_live, category, series_id, program_id,
+               original_air_date)
              SELECT value->>'channel_id', value->>'start_utc', value->>'stop_utc', value->>'title',
-               value->>'description' FROM json_each(?1)",
+               value->>'description', value->>'sub_title', value->>'season', value->>'episode',
+               COALESCE(value->>'is_new', 0), COALESCE(value->>'is_repeat', 0),
+               COALESCE(value->>'is_live', 0), value->>'category', value->>'series_id',
+               value->>'program_id', value->>'original_air_date' FROM json_each(?1)",
         )
         .bind(rows)
         .execute(&mut *self.conn)
@@ -263,8 +285,12 @@ impl Stage {
         .await
         .map_err(db_err)?;
         sqlx::raw_sql(
-            "INSERT INTO epg_programs (channel_id, start_utc, stop_utc, title, description)
-               SELECT channel_id, start_utc, stop_utc, title, description FROM temp.epg_stage;
+            "INSERT INTO epg_programs (channel_id, start_utc, stop_utc, title, description,
+                 sub_title, season, episode, is_new, is_repeat, is_live, category, series_id,
+                 program_id, original_air_date)
+               SELECT channel_id, start_utc, stop_utc, title, description, sub_title, season,
+                 episode, is_new, is_repeat, is_live, category, series_id, program_id,
+                 original_air_date FROM temp.epg_stage;
              DROP TABLE temp.epg_stage",
         )
         .execute(&mut *tx)
@@ -758,6 +784,7 @@ pub async fn refresh(pool: &SqlitePool, cfg: &Config, now: DateTime<Utc>) -> Res
             tracing::warn!(result = ?r, "external epg failed");
         }
     }
+    bump_generation();
     Ok(stored)
 }
 

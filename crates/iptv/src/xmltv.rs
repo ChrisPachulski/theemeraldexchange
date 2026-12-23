@@ -39,13 +39,34 @@ static CHANNEL_RE: LazyLock<Regex> = LazyLock::new(|| {
 static DISPLAY_NAME_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?-u)<display-name[^>]*>([^<]+)</display-name>").unwrap());
 
-#[derive(Serialize, Debug, Clone, PartialEq)]
+#[derive(Serialize, Debug, Clone, PartialEq, Default)]
 pub struct Programme {
     pub channel_id: String,
     pub start_utc: String,
     pub stop_utc: String,
     pub title: Option<String>,
     pub description: Option<String>,
+    // Episode metadata for series recording rules (dvr/rules.rs). A feed that
+    // carries none of it leaves every field empty.
+    /// `<sub-title>`: the episode title.
+    pub sub_title: Option<String>,
+    /// 1-based, from `<episode-num>` (xmltv_ns, else an onscreen "S02E05").
+    pub season: Option<i64>,
+    pub episode: Option<i64>,
+    /// `<new/>` or `<premiere>`.
+    pub is_new: bool,
+    /// `<previously-shown>`.
+    pub is_repeat: bool,
+    /// `<live/>`.
+    pub is_live: bool,
+    /// Every `<category>`, '|'-joined.
+    pub category: Option<String>,
+    /// The feed's series id (the show part of a dd_progid).
+    pub series_id: Option<String>,
+    /// The feed's programme id (dd_progid without the dot).
+    pub program_id: Option<String>,
+    /// YYYYMMDD from `<previously-shown start>` or a full `<date>`.
+    pub original_air_date: Option<String>,
 }
 
 #[derive(Serialize, Debug, Clone, PartialEq)]
@@ -81,8 +102,21 @@ struct Machine {
     in_title: bool,
     in_desc: bool,
     text: String,
+    // The open episode-metadata element and its text, apart from title/desc
+    // so their sax-compatible handling is untouched.
+    extra: Option<Extra>,
+    xtext: String,
     // Normalized channel ids to keep; None keeps every channel.
     keep: Option<Arc<HashSet<String>>>,
+}
+
+#[derive(Clone, PartialEq)]
+enum Extra {
+    SubTitle,
+    Category,
+    Date,
+    /// `<episode-num system=...>`.
+    EpisodeNum(String),
 }
 
 impl Parser {
@@ -253,7 +287,7 @@ impl Machine {
     }
 
     fn is_clean(&self) -> bool {
-        self.cur.is_none() && !self.in_title && !self.in_desc
+        self.cur.is_none() && !self.in_title && !self.in_desc && self.extra.is_none()
     }
 
     fn parse(&mut self, fragment: &str, out: &mut Vec<Programme>) -> Result<(), String> {
@@ -279,7 +313,14 @@ impl Machine {
                             self.close(e.name().as_ref(), out);
                         }
                         Event::End(e) => self.close(e.name().as_ref(), out),
-                        Event::CData(c) if self.in_title || self.in_desc => self.text.push_str(&c),
+                        Event::CData(c) => {
+                            if self.in_title || self.in_desc {
+                                self.text.push_str(&c);
+                            }
+                            if self.extra.is_some() {
+                                self.xtext.push_str(&c);
+                            }
+                        }
                         Event::Eof => return Ok(()),
                         _ => {}
                     }
@@ -294,6 +335,12 @@ impl Machine {
             return;
         }
         let trimmed = node.trim_matches(js_ws);
+        if !trimmed.is_empty() && self.extra.is_some() {
+            if !self.xtext.is_empty() {
+                self.xtext.push(' ');
+            }
+            self.xtext.push_str(trimmed);
+        }
         if !trimmed.is_empty() && (self.in_title || self.in_desc) {
             let mut prev_ws = false;
             for c in trimmed.chars() {
@@ -317,19 +364,20 @@ impl Machine {
         // Every attribute is unescaped, as sax did, so a bad entity anywhere
         // fails. Only the three a programme uses are kept, and a repeated one
         // overwrites the earlier, as in sax's attribute object.
-        let (mut start, mut stop, mut channel) = (None, None, None);
+        let (mut start, mut stop, mut channel, mut system) = (None, None, None, None);
+        let wants_start = programme || name.as_ref() == "previously-shown";
+        let episode_num = name.as_ref() == "episode-num";
         for a in e.attributes().with_checks(false) {
             let a = a.map_err(|e| format!("xmltv_parse:{e}"))?;
             let value = unescape(&a.value).map_err(|e| format!("xmltv_parse:{e}"))?;
-            if programme {
-                let slot = match a.key.as_ref() {
-                    "start" => &mut start,
-                    "stop" => &mut stop,
-                    "channel" => &mut channel,
-                    _ => continue,
-                };
-                *slot = Some(value.into_owned());
-            }
+            let slot = match a.key.as_ref() {
+                "start" if wants_start => &mut start,
+                "stop" if programme => &mut stop,
+                "channel" if programme => &mut channel,
+                "system" if episode_num => &mut system,
+                _ => continue,
+            };
+            *slot = Some(value.into_owned());
         }
         match name.as_ref() {
             "programme" => {
@@ -349,8 +397,7 @@ impl Machine {
                         channel_id,
                         start_utc,
                         stop_utc,
-                        title: None,
-                        description: None,
+                        ..Programme::default()
                     }),
                     _ => None,
                 };
@@ -363,7 +410,37 @@ impl Machine {
                 self.in_desc = true;
                 self.text.clear();
             }
-            _ => {}
+            other => {
+                let Some(cur) = &mut self.cur else {
+                    return Ok(());
+                };
+                let extra = match other {
+                    "new" | "premiere" => {
+                        cur.is_new = true;
+                        return Ok(());
+                    }
+                    "live" => {
+                        cur.is_live = true;
+                        return Ok(());
+                    }
+                    "previously-shown" => {
+                        cur.is_repeat = true;
+                        if let Some(d) = start.as_deref().and_then(air_date) {
+                            cur.original_air_date = Some(d);
+                        }
+                        return Ok(());
+                    }
+                    "sub-title" => Extra::SubTitle,
+                    "category" => Extra::Category,
+                    "date" => Extra::Date,
+                    "episode-num" => {
+                        Extra::EpisodeNum(system.unwrap_or_default().trim().to_ascii_lowercase())
+                    }
+                    _ => return Ok(()),
+                };
+                self.extra = Some(extra);
+                self.xtext.clear();
+            }
         }
         Ok(())
     }
@@ -381,13 +458,133 @@ impl Machine {
                 self.in_desc = false;
             }
             "programme" => {
+                self.extra = None;
                 if let Some(p) = self.cur.take().filter(|p| !p.channel_id.is_empty()) {
                     out.push(p);
+                }
+            }
+            "sub-title" | "category" | "date" | "episode-num" => {
+                let Some(extra) = self.extra.take() else {
+                    return;
+                };
+                let value = std::mem::take(&mut self.xtext);
+                let value = value.trim_matches(js_ws);
+                if value.is_empty() {
+                    return;
+                }
+                match extra {
+                    Extra::SubTitle => cur.sub_title = Some(value.to_owned()),
+                    Extra::Category => match &mut cur.category {
+                        Some(c) if c.len() < MAX_CATEGORY_LEN => {
+                            c.push('|');
+                            c.push_str(value);
+                        }
+                        Some(_) => {}
+                        None => cur.category = Some(value.to_owned()),
+                    },
+                    // A bare year is the production year, not an air date.
+                    Extra::Date => {
+                        if cur.original_air_date.is_none() {
+                            cur.original_air_date = air_date(value);
+                        }
+                    }
+                    Extra::EpisodeNum(system) => episode_num(cur, &system, value),
                 }
             }
             _ => {}
         }
     }
+}
+
+// A programme with a dozen categories is still one row.
+const MAX_CATEGORY_LEN: usize = 200;
+
+/// The first eight digits of an XMLTV date ("20261017", "20261017030000
+/// +0000") as YYYYMMDD; None for a bare year or anything else.
+fn air_date(s: &str) -> Option<String> {
+    let s = s.trim_matches(js_ws);
+    let d = s.get(..8)?;
+    d.bytes().all(|b| b.is_ascii_digit()).then(|| d.to_owned())
+}
+
+/// One `<episode-num>`: xmltv_ns ("1.4.0/1", zero-based, each part optional
+/// and "a/b" meaning a of b), onscreen ("S02E05", "2x05"), or dd_progid
+/// ("EP01234567.0123"). xmltv_ns wins over onscreen whichever comes first.
+fn episode_num(cur: &mut Programme, system: &str, value: &str) {
+    match system {
+        "xmltv_ns" => {
+            let mut parts = value.split('.').map(|p| {
+                p.split('/')
+                    .next()
+                    .and_then(|n| n.trim_matches(js_ws).parse::<i64>().ok())
+                    .filter(|n| (0..100_000).contains(n))
+                    .map(|n| n + 1)
+            });
+            let (season, episode) = (parts.next().flatten(), parts.next().flatten());
+            if season.is_some() || episode.is_some() {
+                cur.season = season;
+                cur.episode = episode;
+            }
+        }
+        "dd_progid" => {
+            let id: String = value
+                .chars()
+                .filter(|c| c.is_ascii_alphanumeric())
+                .collect::<String>()
+                .to_ascii_uppercase();
+            // EP/SH + eight digits name the series; an EP id's last four
+            // digits name the episode.
+            if id.len() >= 10 && (id.starts_with("EP") || id.starts_with("SH")) {
+                cur.series_id = Some(id[2..10].to_owned());
+            }
+            if !id.is_empty() {
+                cur.program_id = Some(id);
+            }
+        }
+        // "onscreen" and feeds that omit the system.
+        _ => {
+            if cur.season.is_none()
+                && cur.episode.is_none()
+                && let Some((s, e)) = onscreen_episode(value)
+            {
+                cur.season = s;
+                cur.episode = Some(e);
+            }
+        }
+    }
+}
+
+/// "S02E05", "s2 e5", "S02 Ep05", "2x05", "E12" or "Ep. 12": (season, episode).
+pub fn onscreen_episode(value: &str) -> Option<(Option<i64>, i64)> {
+    let v = value.trim_matches(js_ws).to_ascii_lowercase();
+    let b = v.as_bytes();
+    let number = |from: usize| -> Option<(i64, usize)> {
+        let end = from + b[from..].iter().take_while(|c| c.is_ascii_digit()).count();
+        (end > from && end - from <= 5).then(|| (v[from..end].parse().unwrap(), end))
+    };
+    let skip = |mut i: usize, set: &[u8]| {
+        while i < b.len() && set.contains(&b[i]) {
+            i += 1;
+        }
+        i
+    };
+    let episode_at = |i: usize| -> Option<i64> {
+        let i = b.get(i).filter(|c| **c == b'e').map(|_| i + 1)?;
+        let i = if b.get(i) == Some(&b'p') { i + 1 } else { i };
+        number(skip(i, b". ")).map(|(n, _)| n)
+    };
+    if b.first() == Some(&b's') {
+        let (season, i) = number(1)?;
+        return episode_at(skip(i, b" .-:")).map(|e| (Some(season), e));
+    }
+    if b.first() == Some(&b'e') {
+        return episode_at(0).map(|e| (None, e));
+    }
+    let (season, i) = number(0)?;
+    if b.get(i) == Some(&b'x') {
+        return number(i + 1).map(|(e, _)| (Some(season), e));
+    }
+    None
 }
 
 fn push_ref(node: &mut String, r: &BytesRef) -> Result<(), String> {
@@ -607,14 +804,13 @@ mod tests {
                     start_utc: "2026-10-17T03:00:00.000Z".into(),
                     stop_utc: "2026-10-17T04:00:00.000Z".into(),
                     title: Some("Second & AB raw  cdata ".into()),
-                    description: None,
+                    ..Programme::default()
                 },
                 Programme {
                     channel_id: "empty.us".into(),
                     start_utc: "2026-10-16T00:00:00.000Z".into(),
                     stop_utc: "2026-10-16T01:00:00.000Z".into(),
-                    title: None,
-                    description: None,
+                    ..Programme::default()
                 },
             ]
         );
@@ -631,6 +827,75 @@ mod tests {
                 },
             ]
         );
+    }
+
+    const EPISODES: &str = "<tv>\
+        <programme channel=\"wews.us\" start=\"20261017000000 +0000\" stop=\"20261017010000 +0000\">\
+          <title>The Show</title><sub-title> Pilot &amp;  <![CDATA[ More]]> </sub-title><desc>d</desc>\
+          <date>20261016</date><category>Series</category><category lang=\"en\">Drama</category>\
+          <episode-num system=\"onscreen\">S09E09</episode-num>\
+          <episode-num system=\"dd_progid\">EP01234567.0123</episode-num>\
+          <episode-num system=\"xmltv_ns\"> 1 . 4/12 . 0/1 </episode-num><new/></programme>\
+        <programme channel=\"wews.us\" start=\"20261017010000 +0000\" stop=\"20261017020000 +0000\">\
+          <title>The Show</title><episode-num system=\"onscreen\">S02 E05</episode-num>\
+          <previously-shown start=\"20250102030405 +0000\" channel=\"x\"/></programme>\
+        <programme channel=\"wews.us\" start=\"20261017020000 +0000\" stop=\"20261017050000 +0000\">\
+          <title>Football</title><date>2026</date><category>Sports</category>\
+          <episode-num system=\"dd_progid\">SH00998877.0000</episode-num><live></live><premiere>First</premiere></programme>\
+        <programme channel=\"wews.us\" start=\"20261017050000 +0000\" stop=\"20261017060000 +0000\">\
+          <title>Plain</title><sub-title></sub-title><episode-num>junk</episode-num><previously-shown/></programme></tv>";
+
+    #[test]
+    fn keeps_episode_metadata_for_series_rules() {
+        let (progs, _) = run(EPISODES.as_bytes(), 1 << 20);
+        let p = &progs[0];
+        assert_eq!(p.sub_title.as_deref(), Some("Pilot & More"));
+        // xmltv_ns (zero-based) wins over the onscreen form before it.
+        assert_eq!((p.season, p.episode), (Some(2), Some(5)));
+        assert_eq!(p.category.as_deref(), Some("Series|Drama"));
+        assert_eq!(p.program_id.as_deref(), Some("EP012345670123"));
+        assert_eq!(p.series_id.as_deref(), Some("01234567"));
+        assert_eq!(p.original_air_date.as_deref(), Some("20261016"));
+        assert!(p.is_new && !p.is_repeat && !p.is_live);
+        assert_eq!(p.description.as_deref(), Some("d"));
+
+        let p = &progs[1];
+        assert_eq!((p.season, p.episode), (Some(2), Some(5)));
+        assert!(p.is_repeat && !p.is_new);
+        assert_eq!(p.original_air_date.as_deref(), Some("20250102"));
+
+        let p = &progs[2];
+        assert!(p.is_live && p.is_new);
+        assert_eq!(p.category.as_deref(), Some("Sports"));
+        assert_eq!(p.series_id.as_deref(), Some("00998877"));
+        // A bare year is not an air date.
+        assert_eq!(p.original_air_date, None);
+
+        let p = &progs[3];
+        assert_eq!(p.title.as_deref(), Some("Plain"));
+        assert_eq!(
+            (p.sub_title.clone(), p.season, p.episode),
+            (None, None, None)
+        );
+        assert!(p.is_repeat);
+        assert_eq!(p.original_air_date, None);
+        // Chunk boundaries inside the new elements change nothing.
+        for chunk in [1, 5, 33] {
+            assert_eq!(run(EPISODES.as_bytes(), chunk).0, progs, "chunk {chunk}");
+        }
+    }
+
+    #[test]
+    fn onscreen_episode_forms() {
+        assert_eq!(onscreen_episode("S02E05"), Some((Some(2), 5)));
+        assert_eq!(onscreen_episode("s2 e5"), Some((Some(2), 5)));
+        assert_eq!(onscreen_episode("S02 Ep. 05"), Some((Some(2), 5)));
+        assert_eq!(onscreen_episode("2x05"), Some((Some(2), 5)));
+        assert_eq!(onscreen_episode("E12"), Some((None, 12)));
+        assert_eq!(onscreen_episode("Ep 12"), Some((None, 12)));
+        for junk in ["", "junk", "S", "Sx", "12", "episode"] {
+            assert_eq!(onscreen_episode(junk), None, "{junk}");
+        }
     }
 
     #[test]

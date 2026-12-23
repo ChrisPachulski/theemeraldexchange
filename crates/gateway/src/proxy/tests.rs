@@ -412,6 +412,56 @@ async fn media_and_transcode_404_without_media_core() {
     }
 }
 
+/// Every /api/dvr route the iptv service mounts is enumerated here with its
+/// gate: reads need a session, every mutation (and the rule preview) an
+/// admin. Nothing listens upstream, so a request that clears its gate fails
+/// at the forward instead.
+#[tokio::test]
+async fn dvr_series_routes_are_gated_reads_for_members_mutations_for_admins() {
+    let dir = tempfile::tempdir().unwrap();
+    let st = state_in(&dir, &[("DVR_ENABLED", "1")]).await;
+    let user = member(&st, ALICE, "alice", "user").await;
+    let app = crate::router(st);
+    let reads = [
+        "/api/dvr/conflicts",
+        "/api/dvr/rules",
+        "/api/dvr/rules/r1",
+        "/api/dvr/rules/r1/upcoming",
+    ];
+    let writes = [
+        ("PATCH", "/api/dvr/recordings/x"),
+        ("POST", "/api/dvr/rules"),
+        ("POST", "/api/dvr/rules/preview"),
+        ("POST", "/api/dvr/rules/from-programme"),
+        ("PATCH", "/api/dvr/rules/r1"),
+        ("DELETE", "/api/dvr/rules/r1"),
+    ];
+    for path in reads {
+        let r = send(&app, json_req("GET", path, None, None)).await;
+        assert_eq!(r.status, 401, "{path}");
+        let r = send(&app, json_req("GET", path, Some(&user), None)).await;
+        assert!(
+            ![401, 403, 404, 405].contains(&r.status.as_u16()),
+            "{path}: {}",
+            r.status
+        );
+    }
+    let body = serde_json::json!({});
+    for (method, path) in writes {
+        let r = send(&app, json_req(method, path, None, Some(&body))).await;
+        assert_eq!(r.status, 401, "{method} {path}");
+        let r = send(&app, json_req(method, path, Some(&user), Some(&body))).await;
+        assert_eq!(r.status, 403, "{method} {path}");
+    }
+    // Not enumerated: not routed.
+    let r = send(
+        &app,
+        json_req("GET", "/api/dvr/rules/r1/other", Some(&user), None),
+    )
+    .await;
+    assert_eq!(r.status, 404);
+}
+
 #[tokio::test]
 async fn iptv_and_dvr_404_when_disabled_and_dvr_needs_its_flag() {
     let dir = tempfile::tempdir().unwrap();
