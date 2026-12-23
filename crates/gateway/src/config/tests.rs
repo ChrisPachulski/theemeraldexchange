@@ -291,6 +291,12 @@ fn numeric_vars_fail_closed() {
 fn defaults() {
     let c = build(&baseline(), &[]).unwrap();
     assert_eq!(c.port, 3001);
+    // Every interface unless told otherwise; a name or a typo fails the boot.
+    assert_eq!(c.host.to_string(), "0.0.0.0");
+    let host = |v| build(&baseline(), &[("GATEWAY_HOST", v)]);
+    assert!(host("127.0.0.1").unwrap().host.is_loopback());
+    assert_eq!(host(" ").unwrap().host.to_string(), "0.0.0.0");
+    assert!(host("localhost").is_err());
     assert_eq!(
         (c.min_free_gb, c.max_movie_gb, c.max_tv_gb_per_episode),
         (100.0, 10.0, 5.0)

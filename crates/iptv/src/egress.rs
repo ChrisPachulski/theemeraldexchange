@@ -80,7 +80,7 @@ fn listen(
 }
 
 /// `URL.host`: hostname plus a non-default port.
-fn authority(u: &Url) -> String {
+pub(crate) fn authority(u: &Url) -> String {
     match (u.host_str(), u.port()) {
         (Some(h), Some(p)) => format!("{h}:{p}"),
         (Some(h), None) => h.to_string(),

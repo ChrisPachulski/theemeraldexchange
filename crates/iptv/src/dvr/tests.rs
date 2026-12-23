@@ -3,21 +3,25 @@
 //! the section, rating and membership gates stay Hono's). ffmpeg is a shell
 //! stub that logs its argv and runs a scripted behaviour, so nothing dials.
 
+use super::capture::{Clock, Tuning, record_session_id};
 use super::*;
 use crate::api::{AppState, router};
 use crate::catalog::tests::pool;
+use crate::concurrency::{Acquire, Kind};
 use crate::config::test_config;
 use axum::Router;
+use axum::body::Body;
 use axum::http::Method;
 use emerald_contracts::internal_principal::{self, InternalClaims};
 use std::os::unix::fs::PermissionsExt;
+use std::sync::{Arc, Mutex};
 use tower::ServiceExt;
 
-const NOW: &str = "2026-06-17T12:00:00.000Z";
-const AFTER_WINDOW: &str = "2026-06-17T13:30:00.000Z";
+pub(super) const NOW: &str = "2026-06-17T12:00:00.000Z";
+pub(super) const AFTER_WINDOW: &str = "2026-06-17T13:30:00.000Z";
 const PRINCIPAL_SECRET: &str = "pppppppppppppppppppppppppppppppppppppppp";
 
-fn t(s: &str) -> DateTime<Utc> {
+pub(super) fn t(s: &str) -> DateTime<Utc> {
     DateTime::parse_from_rfc3339(s).unwrap().with_timezone(&Utc)
 }
 
@@ -28,6 +32,11 @@ fn input(channel: f64, start: &str, stop: &str) -> NewRecording {
         title: "The News at Ten".into(),
         start_utc: start.into(),
         stop_utc: stop.into(),
+        // Sent, as a client that wants padding sends it: a provider channel
+        // gets none by default.
+        pad_start_secs: Some(60),
+        pad_stop_secs: Some(180),
+        ..NewRecording::default()
     }
 }
 
@@ -63,6 +72,13 @@ async fn recording_soon_sees_a_running_one_and_one_about_to_start() {
         .await
         .unwrap();
     assert!(recording_soon(path).await.unwrap(), "recording now");
+    sqlx::query("UPDATE dvr_recordings SET stop_utc = ?, pad_stop_secs = 600 WHERE id = ?")
+        .bind(at(-5))
+        .bind(&live.id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert!(recording_soon(path).await.unwrap(), "in its end padding");
 }
 
 // ---- validate -----------------------------------------------------------------------
@@ -199,10 +215,9 @@ fn row(id: &str, status: &str, start: &str, stop: &str) -> Recording {
         start_utc: start.into(),
         stop_utc: stop.into(),
         status: status.into(),
-        file_path: None,
-        error: None,
         created_at: NOW.into(),
         updated_at: NOW.into(),
+        ..Recording::default()
     }
 }
 
@@ -298,51 +313,12 @@ async fn crud_round_trips_cancels_and_deletes() {
 
 // ---- build_record_args / live_url ---------------------------------------------------
 
-fn proxy() -> Vec<String> {
+pub(super) fn proxy() -> Vec<String> {
     vec!["-http_proxy".into(), "http://127.0.0.1:9".into()]
 }
 
-fn after<'a>(a: &'a [String], flag: &str) -> &'a str {
+pub(super) fn after<'a>(a: &'a [String], flag: &str) -> &'a str {
     &a[a.iter().position(|x| x == flag).unwrap() + 1]
-}
-
-#[test]
-fn record_args_copy_to_mpegts_bounded_overwriting_and_proxied() {
-    let file = Output::File("/rec/r.ts");
-    let a = build_record_args("https://x/live/u/p/42.ts", file, 1800.7, &proxy());
-    assert_eq!(after(&a, "-i"), "https://x/live/u/p/42.ts");
-    assert_eq!(after(&a, "-c"), "copy");
-    assert_eq!(after(&a, "-f"), "mpegts");
-    assert_eq!(after(&a, "-t"), "1800");
-    // An <id>.ts with nothing in it may be there already: overwrite it.
-    assert_eq!(&a[a.len() - 2..], ["-y", "/rec/r.ts"]);
-    let a = build_record_args("u", Output::File("f"), 0.0, &proxy());
-    assert_eq!(after(&a, "-t"), "1");
-    let wl = after(&a, "-protocol_whitelist");
-    assert!(!wl.contains("file") && !wl.contains("pipe"));
-    assert_eq!(after(&a, "-http_proxy"), "http://127.0.0.1:9");
-    let pos = |f: &str| a.iter().position(|x| x == f).unwrap();
-    assert!(pos("-http_proxy") < pos("-i"));
-}
-
-#[test]
-fn record_args_of_a_resume_go_on_from_the_offset_on_stdout() {
-    let out = Output::Append { offset_secs: 88.7 };
-    let a = build_record_args("u", out, 60.0, &proxy());
-    assert_eq!(after(&a, "-output_ts_offset"), "88.700");
-    assert_eq!(after(&a, "-mpegts_flags"), "+initial_discontinuity");
-    assert_eq!(a.last().unwrap(), "pipe:1");
-    assert!(!a.contains(&"-y".to_string()));
-}
-
-#[test]
-fn live_url_is_the_xtream_live_ts_url() {
-    let c = Creds {
-        host: "https://prov.example".into(),
-        username: "u".into(),
-        password: "p".into(),
-    };
-    assert_eq!(live_url(&c, 42), "https://prov.example/live/u/p/42.ts");
 }
 
 // ---- tick (fake recorder) -----------------------------------------------------------
@@ -353,8 +329,28 @@ struct FakeRecorder {
     stopped: Arc<Mutex<Vec<String>>>,
     run: Arc<Mutex<HashSet<String>>>,
     throw_on_start: bool,
-    /// The file `start` reports instead of `/rec/<id>.ts`.
+    /// (id, until) of each start and extend.
+    untils: Arc<Mutex<Vec<(String, String)>>>,
+    /// Tuners; None is unlimited.
+    cap: Option<usize>,
+    /// Tuners of one source group, where it differs from `cap`.
+    caps: HashMap<String, usize>,
+    /// The same channel on other devices, by stream id.
+    twins: HashMap<i64, Vec<(i64, String)>>,
+    /// Cancel the row while its capture is being started, as a request that
+    /// lands in the middle of a tick does.
+    cancel_in_start: Option<SqlitePool>,
+    /// The ids of each `prepare` call.
+    prepared: Arc<Mutex<Vec<Vec<String>>>>,
+    dir: Option<PathBuf>,
+    /// The file `start` reports instead of [`a_file`].
     file: Option<String>,
+}
+
+/// A file that exists and holds something.
+fn a_file() -> String {
+    let exe = std::env::current_exe().unwrap();
+    exe.to_string_lossy().into_owned()
 }
 
 /// A file with a few bytes in it, and its path.
@@ -374,18 +370,50 @@ impl FakeRecorder {
     }
 }
 
-impl Recorder for FakeRecorder {
-    fn start(&self, rec: &Recording) -> Result<Option<String>, String> {
+impl FakeRecorder {
+    fn start_now(&self, rec: &Recording, until: DateTime<Utc>) -> Result<Option<String>, String> {
         if self.throw_on_start {
             return Err("spawn_failed".into());
         }
+        self.untils
+            .lock()
+            .unwrap()
+            .push((rec.id.clone(), iso(until)));
         self.started.lock().unwrap().push(rec.id.clone());
         self.run.lock().unwrap().insert(rec.id.clone());
-        Ok(Some(
-            self.file
-                .clone()
-                .unwrap_or_else(|| format!("/rec/{}.ts", rec.id)),
-        ))
+        Ok(Some(self.file.clone().unwrap_or_else(a_file)))
+    }
+}
+
+impl Recorder for FakeRecorder {
+    fn start(
+        &self,
+        rec: &Recording,
+        until: DateTime<Utc>,
+    ) -> impl Future<Output = Result<Option<String>, String>> + Send {
+        let out = self.start_now(rec, until);
+        let (cancel, id) = (self.cancel_in_start.clone(), rec.id.clone());
+        async move {
+            if let Some(pool) = cancel {
+                sqlx::query("UPDATE dvr_recordings SET status = 'cancelled' WHERE id = ?")
+                    .bind(&id)
+                    .execute(&pool)
+                    .await
+                    .unwrap();
+            }
+            out
+        }
+    }
+    fn prepare(&self, soon: &[Recording]) -> impl Future<Output = ()> + Send {
+        self.prepared
+            .lock()
+            .unwrap()
+            .push(soon.iter().map(|r| r.id.clone()).collect());
+        async {}
+    }
+    fn elsewhere(&self, stream_id: i64) -> impl Future<Output = Vec<(i64, String)>> + Send {
+        let twins = self.twins.get(&stream_id).cloned().unwrap_or_default();
+        async move { twins }
     }
     fn stop(&self, id: &str) -> impl Future<Output = ()> + Send {
         self.stopped.lock().unwrap().push(id.into());
@@ -395,6 +423,19 @@ impl Recorder for FakeRecorder {
     fn running(&self) -> HashSet<String> {
         self.run.lock().unwrap().clone()
     }
+    fn extend(&self, id: &str, until: DateTime<Utc>) {
+        self.untils.lock().unwrap().push((id.into(), iso(until)));
+    }
+    fn capacity(&self, group: &str) -> usize {
+        self.caps
+            .get(group)
+            .copied()
+            .or(self.cap)
+            .unwrap_or(usize::MAX)
+    }
+    fn dvr_dir(&self) -> Option<PathBuf> {
+        self.dir.clone()
+    }
 }
 
 async fn sched(pool: &SqlitePool, channel: i64, start: &str, stop: &str) -> Recording {
@@ -403,12 +444,12 @@ async fn sched(pool: &SqlitePool, channel: i64, start: &str, stop: &str) -> Reco
         .unwrap()
 }
 
-async fn status(pool: &SqlitePool, id: &str) -> Recording {
+pub(super) async fn status(pool: &SqlitePool, id: &str) -> Recording {
     get_recording(pool, id).await.unwrap().unwrap()
 }
 
-const S11: &str = "2026-06-17T11:00:00.000Z";
-const S13: &str = "2026-06-17T13:00:00.000Z";
+pub(super) const S11: &str = "2026-06-17T11:00:00.000Z";
+pub(super) const S13: &str = "2026-06-17T13:00:00.000Z";
 
 #[tokio::test]
 async fn tick_starts_due_stops_finished_marks_missed() {
@@ -437,7 +478,7 @@ async fn tick_starts_due_stops_finished_marks_missed() {
     assert_eq!(rec.started(), vec![a.id.clone()]);
     let got = status(&pool, &a.id).await;
     assert_eq!(got.status, "recording");
-    assert_eq!(got.file_path, Some(format!("/rec/{}.ts", a.id)));
+    assert_eq!(got.file_path, Some(a_file()));
     assert_eq!(rec.stopped(), vec![b.id.clone()]);
     assert_eq!(status(&pool, &b.id).await.status, "completed");
     assert_eq!(status(&pool, &c.id).await.status, "missed");
@@ -475,6 +516,172 @@ async fn tick_resumes_an_orphan_then_completes_it_when_the_window_closes() {
     tick(&pool, &rec, t(AFTER_WINDOW)).await.unwrap();
     assert_eq!(rec.stopped(), vec![a.id.clone()]);
     assert_eq!(status(&pool, &a.id).await.status, "completed");
+}
+
+#[tokio::test]
+async fn a_recording_cancelled_while_it_was_being_started_is_stopped() {
+    // The row was read, then cancelled, then its capture started: marking it
+    // `recording` changes no row, and nothing pending carries its id again.
+    let (pool, _d) = pool().await;
+    let a = sched(&pool, 1, S11, S13).await;
+    let rec = FakeRecorder {
+        cancel_in_start: Some(pool.clone()),
+        ..Default::default()
+    };
+    tick(&pool, &rec, t(NOW)).await.unwrap();
+    assert_eq!(status(&pool, &a.id).await.status, "cancelled");
+    assert_eq!(rec.started(), vec![a.id.clone()]);
+    assert_eq!(rec.stopped(), vec![a.id.clone()]);
+    assert!(rec.running().is_empty());
+}
+
+#[tokio::test]
+async fn a_tick_stops_every_capture_that_is_not_of_a_pending_recording() {
+    let (pool, _d) = pool().await;
+    let live = sched(&pool, 1, S11, S13).await;
+    mark_status(
+        &pool,
+        &live.id,
+        "recording",
+        Some("/rec/a.ts"),
+        None,
+        t(NOW),
+    )
+    .await
+    .unwrap();
+    let gone = sched(&pool, 2, S11, S13).await;
+    cancel(&pool, &gone.id, t(NOW)).await.unwrap();
+    let rec = FakeRecorder::default();
+    for id in [live.id.as_str(), gone.id.as_str(), "deleted-row"] {
+        rec.run.lock().unwrap().insert(id.to_string());
+    }
+    tick(&pool, &rec, t(NOW)).await.unwrap();
+    let mut stopped = rec.stopped();
+    stopped.sort();
+    let mut want = vec![gone.id.clone(), "deleted-row".to_string()];
+    want.sort();
+    assert_eq!(stopped, want);
+    assert_eq!(rec.running(), HashSet::from([live.id.clone()]));
+}
+
+#[tokio::test]
+async fn a_recording_in_progress_whose_resume_errors_is_retried_not_failed() {
+    let (pool, _d) = pool().await;
+    let a = sched(&pool, 1, S11, S13).await;
+    mark_status(&pool, &a.id, "recording", Some(&a_file()), None, t(NOW))
+        .await
+        .unwrap();
+    let rec = FakeRecorder {
+        throw_on_start: true,
+        ..Default::default()
+    };
+    tick(&pool, &rec, t(NOW)).await.unwrap();
+    let got = status(&pool, &a.id).await;
+    assert_eq!((got.status.as_str(), got.error), ("recording", None));
+    // The window closes: settled (by the recorder, from disk), not failed by
+    // the start that did not work.
+    tick(&pool, &rec, t(AFTER_WINDOW)).await.unwrap();
+    assert_eq!(status(&pool, &a.id).await.status, "completed");
+}
+
+#[tokio::test]
+async fn padding_nobody_sent_is_for_tuner_channels_only() {
+    let (pool, _d) = pool().await;
+    let plain = |channel: i64, start: &str, stop: &str| NewRecording {
+        channel_stream_id: channel as f64,
+        channel_name: "c".into(),
+        title: "t".into(),
+        start_utc: start.into(),
+        stop_utc: stop.into(),
+        ..NewRecording::default()
+    };
+    let sports = rules::GuideRow {
+        category: Some("Sports".into()),
+        ..rules::GuideRow::default()
+    };
+    let pads = |r: Recording| (r.pad_start_secs, r.pad_stop_secs, r.extend_secs);
+    // A provider channel: each minute holds one of the account's connections.
+    let provider = schedule(&pool, &plain(7, S11, S13), t(NOW)).await.unwrap();
+    assert_eq!(pads(provider), (0, 0, 0));
+    let game = NewRecording {
+        programme: Some(sports.clone()),
+        ..plain(8, S11, S13)
+    };
+    assert_eq!(
+        pads(schedule(&pool, &game, t(NOW)).await.unwrap()),
+        (0, 0, 0)
+    );
+    // Sent, it is kept.
+    let sent = NewRecording {
+        pad_start_secs: Some(30),
+        pad_stop_secs: Some(40),
+        extend_secs: Some(50),
+        ..plain(9, S11, S13)
+    };
+    assert_eq!(
+        pads(schedule(&pool, &sent, t(NOW)).await.unwrap()),
+        (30, 40, 50)
+    );
+    // A tuner channel keeps the defaults.
+    let antenna = crate::tuner::TUNER_ID_BASE + 5_001;
+    assert_eq!(
+        pads(
+            schedule(&pool, &plain(antenna, S11, S13), t(NOW))
+                .await
+                .unwrap()
+        ),
+        (60, 180, 0)
+    );
+    let game = NewRecording {
+        programme: Some(sports),
+        ..plain(antenna + 1, S11, S13)
+    };
+    assert_eq!(
+        pads(schedule(&pool, &game, t(NOW)).await.unwrap()),
+        (60, 180, 3600)
+    );
+}
+
+#[tokio::test]
+async fn a_tuner_channel_is_asked_for_ahead_of_its_recording_and_started_at_its_time() {
+    let (pool, _d) = pool().await;
+    let unpadded = |channel: i64, start: &str| NewRecording {
+        pad_start_secs: Some(0),
+        pad_stop_secs: Some(0),
+        ..input(channel as f64, start, S13)
+    };
+    let antenna = crate::tuner::TUNER_ID_BASE + 5_001;
+    let (in_10s, in_60s) = ("2026-06-17T12:00:10.000Z", "2026-06-17T12:01:00.000Z");
+    let soon = schedule(&pool, &unpadded(antenna, in_10s), t(NOW))
+        .await
+        .unwrap();
+    let later = schedule(&pool, &unpadded(antenna + 1, in_60s), t(NOW))
+        .await
+        .unwrap();
+    // A provider channel is dialled at its start, not before.
+    schedule(&pool, &unpadded(7, in_10s), t(NOW)).await.unwrap();
+    let rec = FakeRecorder::default();
+    let info = tick(&pool, &rec, t(NOW)).await.unwrap();
+    assert_eq!(*rec.prepared.lock().unwrap(), [vec![soon.id.clone()]]);
+    assert!(rec.started().is_empty());
+    // Back at the first one's start, exactly.
+    assert_eq!(info.next_due, Some(t(in_10s)));
+    // Then for the other one's lead, not only for its start.
+    let info = tick(&pool, &rec, t(in_10s)).await.unwrap();
+    assert_eq!(rec.started().len(), 2);
+    assert_eq!(rec.prepared.lock().unwrap()[1], Vec::<String>::new());
+    assert_eq!(
+        info.next_due,
+        Some(t(in_60s) - chrono::TimeDelta::milliseconds(TUNE_LEAD_MS))
+    );
+    let info = tick(&pool, &rec, t("2026-06-17T12:00:45.000Z"))
+        .await
+        .unwrap();
+    assert_eq!(
+        rec.prepared.lock().unwrap()[2],
+        std::slice::from_ref(&later.id)
+    );
+    assert_eq!(info.next_due, Some(t(in_60s)));
 }
 
 #[tokio::test]
@@ -549,15 +756,15 @@ pub(crate) async fn wait_for(mut f: impl FnMut() -> bool) {
 // never signals a shell that has not installed them yet (Rig::ready).
 
 /// Runs until signalled; dies of SIGTERM.
-const UNTIL_TERM: &str = "touch \"$c/ready\"\nexec sleep 30\n";
+const UNTIL_TERM: &str = "echo x > \"$out\"\ntouch \"$c/ready\"\nexec sleep 30\n";
 /// Like real ffmpeg: traps SIGTERM, exits 255 (no signal).
-const TRAP_255: &str =
-    "trap 'kill $! 2>/dev/null; exit 255' TERM\ntouch \"$c/ready\"\nsleep 30 &\nwait\n";
+const TRAP_255: &str = "echo x > \"$out\"\ntrap 'kill $! 2>/dev/null; exit 255' TERM\n\
+    touch \"$c/ready\"\nsleep 30 &\nwait\n";
 /// ffmpeg flushing the file: on SIGTERM it leaves `$c/term`, then exits 0 only
 /// once the test has made `$c/flushed` (Rig::flushing, Rig::flush). A fixed
 /// flush time raced the test's own timer: a test thread that woke later than
 /// the flush took saw the stop already resolved.
-const HELD_TERM: &str = "trap 'kill $! 2>/dev/null; touch \"$c/term\"; \
+const HELD_TERM: &str = "echo x > \"$out\"\ntrap 'kill $! 2>/dev/null; touch \"$c/term\"; \
     while [ ! -e \"$c/flushed\" ] && [ -d \"$c\" ]; do sleep 0.05; done; exit 0' TERM\n\
     touch \"$c/ready\"\nsleep 30 &\nwait\n";
 
@@ -566,9 +773,7 @@ pub(crate) struct Stub {
 }
 
 impl Stub {
-    /// `run` is sourced with `$out` set to the output file (the last arg),
-    /// which already holds a few bytes, as after ffmpeg's first write (not on
-    /// a resume, where `$out` is `pipe:1`).
+    /// `run` is sourced with `$out` set to the output file (the last arg).
     /// The argv file is renamed into place: the shell writes it one argument
     /// at a time, and a test that read it mid-write saw a non-empty list
     /// without the upstream URL or `-t` (CI, 2026-10).
@@ -585,7 +790,7 @@ impl Stub {
                  for a in \"$@\"; do printf '%s\\n' \"$a\"; done > \"$c/argv.tmp\"\n\
                  mv \"$c/argv.tmp\" \"$c/argv\"\n\
                  echo $$ > \"$c/pid\"\neval \"out=\\${{$#}}\"\n\
-                 [ \"$out\" = pipe:1 ] || echo media > \"$out\"\n. \"$c/run\"\n",
+                 . \"$c/run\"\n",
                 ctl.display()
             ),
         )
@@ -633,11 +838,16 @@ impl Stub {
     }
 
     fn pid(&self) -> i32 {
+        self.try_pid().unwrap()
+    }
+
+    /// None while the stub is between truncating and writing its pid file.
+    fn try_pid(&self) -> Option<i32> {
         std::fs::read_to_string(self.dir.path().join("ctl/pid"))
-            .unwrap()
+            .ok()?
             .trim()
             .parse()
-            .unwrap()
+            .ok()
     }
 }
 
@@ -645,8 +855,6 @@ struct Rig {
     pool: SqlitePool,
     state: AppState,
     rec: FfmpegRecorder,
-    /// The recorder's clock, at the time the rig was given until moved.
-    clock: Arc<Mutex<DateTime<Utc>>>,
     stub: Stub,
     _db: tempfile::TempDir,
 }
@@ -656,38 +864,59 @@ struct Rig {
 /// handler on a busy machine must not race a grace timer in tests that are
 /// not about the backstop.
 async fn rig(run: &str, now: &'static str, extra: &[(&str, &str)]) -> Rig {
-    rig_timed(run, now, extra, NO_BACKSTOP, Duration::from_secs(60)).await
+    rig_clock(run, Arc::new(move || t(now)), extra).await
 }
 
+/// A test clock the test moves by hand.
+#[derive(Clone)]
+struct Hands(Arc<Mutex<DateTime<Utc>>>);
+
+impl Hands {
+    fn at(now: &str) -> Hands {
+        Hands(Arc::new(Mutex::new(t(now))))
+    }
+    fn set(&self, now: &str) {
+        *self.0.lock().unwrap() = t(now);
+    }
+    fn clock(&self) -> Clock {
+        let h = self.0.clone();
+        Arc::new(move || *h.lock().unwrap())
+    }
+}
+
+/// No SIGKILL backstop unless a test asks for one: a stub's trap handler on a
+/// busy machine must not race a grace timer.
 const NO_BACKSTOP: Duration = Duration::from_secs(3600);
 
-/// `rig` with the no-first-byte deadline given.
-async fn rig_first_bytes(
-    run: &str,
-    now: &'static str,
-    extra: &[(&str, &str)],
-    first_bytes: Duration,
-) -> Rig {
-    rig_timed(run, now, extra, NO_BACKSTOP, first_bytes).await
+/// A channel of the tuner [`rig_tuned`] registers.
+const ANTENNA: i64 = crate::tuner::TUNER_ID_BASE + 5_001;
+
+/// The supervisor's timings shortened for stubs: quick looks, quick retries
+/// that never end. Stall detection stays out of the way unless a test shortens
+/// it.
+fn fast() -> Tuning {
+    Tuning {
+        kill_grace: NO_BACKSTOP,
+        no_tuner: true,
+        watch_every: Duration::from_millis(20),
+        backoff: Duration::from_millis(20),
+        backoff_max: Duration::from_millis(100),
+        ..Tuning::default()
+    }
 }
 
-/// `rig` with the SIGKILL backstop given.
-async fn rig_with_grace(
-    run: &str,
-    now: &'static str,
-    extra: &[(&str, &str)],
-    kill_grace: Duration,
-) -> Rig {
-    rig_timed(run, now, extra, kill_grace, Duration::from_secs(60)).await
+/// `rig` with its timings changed by `tune`.
+async fn rig_with(run: &str, now: &'static str, tune: impl FnOnce(&mut Tuning)) -> Rig {
+    let mut tuning = fast();
+    tune(&mut tuning);
+    rig_tuned(run, Arc::new(move || t(now)), &[], tuning).await
 }
 
-async fn rig_timed(
-    run: &str,
-    now: &'static str,
-    extra: &[(&str, &str)],
-    kill_grace: Duration,
-    first_bytes: Duration,
-) -> Rig {
+async fn rig_clock(run: &str, clock: Clock, extra: &[(&str, &str)]) -> Rig {
+    rig_tuned(run, clock, extra, fast()).await
+}
+
+async fn rig_tuned(run: &str, clock: Clock, extra: &[(&str, &str)], tuning: Tuning) -> Rig {
     let stub = Stub::new(run);
     let (pool, db_dir) = pool().await;
     let (bin, dir) = (stub.bin(), stub.rec_dir());
@@ -702,33 +931,37 @@ async fn rig_timed(
     pairs.extend_from_slice(extra);
     let config = Arc::new(test_config(&pairs));
     let state = AppState::new(pool.clone(), config.clone());
-    let clock = Arc::new(Mutex::new(t(now)));
+    if tuning.no_tuner {
+        sqlx::query(
+            "INSERT INTO tuner_devices
+               (device_id, slot, base_url, lineup_url, tuner_count, last_seen)
+             VALUES ('TESTDEV0', 0, 'http://127.0.0.1:9', 'http://127.0.0.1:9/lineup.json', 4, ?)",
+        )
+        .bind(NOW)
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
     let rec = FfmpegRecorder::with_clock(
         pool.clone(),
-        &config,
-        state.streams.tracker.clone(),
-        state.streams.live.remux.clone(),
-        Box::new({
-            let clock = clock.clone();
-            move || *clock.lock().unwrap()
-        }),
-        kill_grace,
-        first_bytes,
+        config.clone(),
+        state.streams.clone(),
+        clock,
+        tuning,
     );
     Rig {
         pool,
         state,
         rec,
-        clock,
         stub,
         _db: db_dir,
     }
 }
 
 impl Rig {
-    /// A due recording (11:00-13:00 on channel 7), started through tick.
+    /// A due recording (11:00-13:00 on an antenna channel), started through tick.
     async fn started(&self) -> Recording {
-        let r = sched(&self.pool, 7, S11, S13).await;
+        let r = sched(&self.pool, ANTENNA, S11, S13).await;
         tick(&self.pool, &self.rec, t(NOW)).await.unwrap();
         status(&self.pool, &r.id).await
     }
@@ -748,24 +981,6 @@ impl Rig {
         std::fs::write(self.stub.dir.path().join("ctl/flushed"), "").unwrap();
     }
 
-    /// Move the clock and run the tick that is due then.
-    async fn tick_after(&self, secs: i64) {
-        let now = {
-            let mut clock = self.clock.lock().unwrap();
-            *clock += chrono::Duration::seconds(secs);
-            *clock
-        };
-        tick(&self.pool, &self.rec, now).await.unwrap();
-    }
-
-    /// How many ffmpegs a run snippet starting with [`COUNTED`] has seen.
-    fn spawns(&self) -> usize {
-        std::fs::read_to_string(self.stub.dir.path().join("ctl/spawns"))
-            .unwrap_or_default()
-            .lines()
-            .count()
-    }
-
     async fn exited(&self, id: &str) -> Recording {
         wait_for(|| !self.rec.running().contains(id)).await;
         status(&self.pool, id).await
@@ -776,64 +991,144 @@ impl Rig {
     }
 }
 
-fn kill(pid: i32, sig: i32) {
+pub(super) fn kill(pid: i32, sig: i32) {
     // SAFETY: signalling the stub process this test spawned.
     unsafe {
         libc::kill(pid, sig);
     }
 }
 
+/// How many times ffmpeg was started for the recording.
+fn attempts(dir: &std::path::Path) -> usize {
+    journal::read(dir)
+        .iter()
+        .filter(|e| matches!(e, journal::Event::Start { .. }))
+        .count()
+}
+
 #[tokio::test]
-async fn recorder_spawns_ffmpeg_on_the_live_url_and_returns_the_file() {
+async fn an_early_exit_inside_the_window_is_a_reconnect_not_completed() {
+    // ffmpeg writes a little and exits 0: the upstream closed the stream.
+    let hands = Hands::at(NOW);
+    let r = rig_clock("echo x > \"$out\"\nexit 0\n", hands.clock(), &[]).await;
+    let row = r.started().await;
+    let dir = r.rec.file_path_for(&row.id);
+    wait_for(|| {
+        journal::list_parts(&dir)
+            .iter()
+            .filter(|p| p.bytes > 0)
+            .count()
+            >= 3
+    })
+    .await;
+    let got = status(&r.pool, &row.id).await;
+    assert_eq!(
+        got.status, "recording",
+        "a clean exit mid-window is not the end"
+    );
+    assert!(r.rec.running().contains(&row.id));
+    // Coverage is kept current while it records.
+    wait_for(|| attempts(&dir) >= 5).await;
+    assert!(status(&r.pool, &row.id).await.bytes.unwrap_or(0) >= 6);
+    // The window closes: now it is complete, every part kept.
+    hands.set(AFTER_WINDOW);
+    tick(&r.pool, &r.rec, t(AFTER_WINDOW)).await.unwrap();
+    let got = status(&r.pool, &row.id).await;
+    assert_eq!((got.status.as_str(), got.error), ("completed", None));
+    assert!(!r.rec.running().contains(&row.id));
+    let parts = journal::list_parts(&dir);
+    assert!(parts.len() >= 5);
+    // The close can stop the last attempt before its first byte.
+    let (last, whole) = parts.split_last().unwrap();
+    let read = |p: &journal::PartFile| std::fs::read(&p.path).unwrap();
+    assert!(whole.iter().all(|p| read(p) == b"x\n"));
+    assert!(matches!(read(last).as_slice(), b"" | b"x\n"));
+    assert_eq!(
+        got.bytes,
+        Some(parts.iter().map(|p| read(p).len() as i64).sum())
+    );
+    // The clock stood at 12:00 throughout, so almost none of 11:00-13:00 is
+    // covered: completed, and marked partial rather than silently short.
+    assert!(got.partial && got.gap_secs.unwrap() > 7000.0);
+    assert!(dir.join(journal::MANIFEST).exists());
+}
+
+#[tokio::test]
+async fn a_recording_that_never_captured_anything_fails_when_its_window_closes() {
+    let hands = Hands::at(NOW);
+    let r = rig_clock("exit 1\n", hands.clock(), &[]).await;
+    let row = r.started().await;
+    let dir = r.rec.file_path_for(&row.id);
+    // Inside the window a failing ffmpeg is retried, not final.
+    wait_for(|| attempts(&dir) >= 3).await;
+    assert_eq!(status(&r.pool, &row.id).await.status, "recording");
+    assert!(r.rec.running().contains(&row.id));
+    hands.set(AFTER_WINDOW);
+    tick(&r.pool, &r.rec, t(AFTER_WINDOW)).await.unwrap();
+    let got = status(&r.pool, &row.id).await;
+    assert_eq!(got.status, "failed");
+    // code=1, or SIGTERM when the close caught an attempt before its exit.
+    let error = got.error.unwrap();
+    assert!(
+        error.starts_with("no data captured: ffmpeg exited code="),
+        "{error}"
+    );
+    assert!(!r.slot_held(&row.id));
+}
+
+#[tokio::test]
+async fn a_killed_ffmpeg_inside_the_window_is_redialled_into_a_new_part() {
     let r = rig(UNTIL_TERM, NOW, &[]).await;
     let row = r.started().await;
-    assert_eq!(row.status, "recording");
-    let file = r.rec.file_path_for(&row.id).to_string_lossy().into_owned();
-    assert_eq!(row.file_path.as_deref(), Some(file.as_str()));
+    r.ready().await;
+    let dir = r.rec.file_path_for(&row.id);
+    let first = r.stub.pid();
+    kill(first, libc::SIGKILL);
+    wait_for(|| r.stub.try_pid().is_some_and(|p| p != first)).await;
+    wait_for(|| {
+        journal::list_parts(&dir)
+            .iter()
+            .filter(|p| p.bytes > 0)
+            .count()
+            == 2
+    })
+    .await;
+    assert_eq!(status(&r.pool, &row.id).await.status, "recording");
     assert!(r.rec.running().contains(&row.id));
-    wait_for(|| !r.stub.argv().is_empty()).await;
-    let argv = r.stub.argv();
-    assert!(argv.contains(&"https://prov.example/live/u/p/7.ts".to_string()));
-    // 13:00 - 12:00 on the recorder's clock.
-    assert_eq!(after(&argv, "-t"), "3600");
-    assert!(after(&argv, "-http_proxy").starts_with("http://127.0.0.1:"));
+    assert!(
+        r.slot_held(&row.id),
+        "the tuner is kept across the reconnect"
+    );
+    assert_eq!(std::fs::read(dir.join("part-0001.ts")).unwrap(), b"x\n");
+    let ends: Vec<String> = journal::read(&dir)
+        .into_iter()
+        .filter_map(|e| match e {
+            journal::Event::End {
+                part: 1, reason, ..
+            } => Some(reason),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(ends, ["ffmpeg exited code=null signal=SIGKILL"]);
     r.rec.stop(&row.id).await;
 }
 
 #[tokio::test]
-async fn recorder_completes_on_a_clean_exit_at_the_end_of_the_window() {
-    let r = rig("exit 0\n", "2026-06-17T12:59:45.000Z", &[]).await;
-    let row = r.started().await;
-    assert_eq!(r.exited(&row.id).await.status, "completed");
-}
-
-#[tokio::test]
-async fn recorder_fails_a_non_zero_exit() {
-    let r = rig("exit 1\n", AFTER_WINDOW, &[]).await;
-    let row = r.started().await;
-    let got = r.exited(&row.id).await;
-    assert_eq!(got.status, "failed");
-    assert_eq!(got.error.as_deref(), Some("ffmpeg exited code=1 signal="));
-}
-
-#[tokio::test]
-async fn a_sigterm_inside_the_window_leaves_it_recording_to_resume() {
-    // Killed by a SIGTERM from outside (the TS case).
-    let r = rig(UNTIL_TERM, NOW, &[]).await;
-    let row = r.started().await;
-    r.ready().await;
-    kill(r.stub.pid(), libc::SIGTERM);
-    assert_eq!(r.exited(&row.id).await.status, "recording");
-    // Real ffmpeg traps our SIGTERM (shutdown) and exits 255: same verdict.
+async fn a_shutdown_inside_the_window_leaves_it_recording_and_the_next_tick_resumes() {
+    // Real ffmpeg traps our SIGTERM (shutdown) and exits 255.
     let r = rig(TRAP_255, NOW, &[]).await;
     let row = r.started().await;
     r.ready().await;
     r.rec.stop_all(Duration::from_secs(5)).await;
     assert!(!r.rec.running().contains(&row.id));
+    assert!(!r.slot_held(&row.id));
     assert_eq!(status(&r.pool, &row.id).await.status, "recording");
-    // ...and the next tick resumes it.
+    // ...and the next tick resumes it, beside what it had.
     tick(&r.pool, &r.rec, t(NOW)).await.unwrap();
     assert!(r.rec.running().contains(&row.id));
+    let dir = r.rec.file_path_for(&row.id);
+    wait_for(|| journal::list_parts(&dir).len() == 2).await;
+    assert_eq!(std::fs::read(dir.join("part-0001.ts")).unwrap(), b"x\n");
     r.rec.stop(&row.id).await;
 }
 
@@ -841,7 +1136,7 @@ async fn a_sigterm_inside_the_window_leaves_it_recording_to_resume() {
 async fn a_sigterm_after_the_window_completes() {
     for run in [UNTIL_TERM, TRAP_255] {
         let r = rig(run, AFTER_WINDOW, &[]).await;
-        let row = sched(&r.pool, 7, S11, S13).await;
+        let row = sched(&r.pool, ANTENNA, S11, S13).await;
         // Started mid-window, stopped by a tick past stop_utc.
         tick(&r.pool, &r.rec, t(NOW)).await.unwrap();
         r.ready().await;
@@ -852,466 +1147,102 @@ async fn a_sigterm_after_the_window_completes() {
     }
 }
 
-/// A stub that has written nothing: no file at all.
-const NO_FILE: &str = "rm -f \"$out\"\n";
-/// A stub that has written nothing: a file of zero bytes.
-const EMPTY_FILE: &str = ": > \"$out\"\n";
-
 /// Simulator seed 24: ffmpeg hung before its first write for the whole
 /// window, then died of our SIGTERM at stop_utc.
 #[tokio::test]
 async fn a_recorder_that_wrote_nothing_fails_instead_of_completing() {
     for run in [
-        format!("{NO_FILE}{UNTIL_TERM}"),
-        format!("{EMPTY_FILE}{UNTIL_TERM}"),
-        format!("{EMPTY_FILE}{TRAP_255}"),
+        "touch \"$c/ready\"\nexec sleep 30\n",
+        ": > \"$out\"\ntouch \"$c/ready\"\nexec sleep 30\n",
+        ": > \"$out\"\ntrap 'kill $! 2>/dev/null; exit 255' TERM\ntouch \"$c/ready\"\nsleep 30 &\nwait\n",
         // A clean exit over nothing is no recording either.
-        format!("{NO_FILE}touch \"$c/ready\"\nexit 0\n"),
+        "touch \"$c/ready\"\nexit 0\n",
     ] {
-        let r = rig(&run, AFTER_WINDOW, &[]).await;
+        let r = rig(run, AFTER_WINDOW, &[]).await;
         let row = r.started().await;
         r.ready().await;
         tick(&r.pool, &r.rec, t(AFTER_WINDOW)).await.unwrap();
         let got = r.exited(&row.id).await;
         assert_eq!(got.status, "failed", "{run}");
-        assert_eq!(got.error.as_deref(), Some(NO_MEDIA), "{run}");
+        let error = got.error.unwrap();
+        assert!(error.starts_with("no data captured: "), "{run}: {error}");
         assert!(!r.slot_held(&row.id));
     }
 }
 
-#[tokio::test]
-async fn a_recorder_silent_past_the_deadline_is_stopped_and_redialed_in_the_window() {
-    // Hangs before its first write, as long as `$c/hang` exists.
-    let run =
-        format!("[ -e \"$c/hang\" ] && rm -f \"$out\"\necho x >> \"$c/spawns\"\n{UNTIL_TERM}");
-    let r = rig_first_bytes(&run, NOW, &[], Duration::from_millis(300)).await;
-    let ctl = r.stub.dir.path().join("ctl");
-    std::fs::write(ctl.join("hang"), "").unwrap();
-    let row = r.started().await;
-    // Stopped, slot freed, the row left for the next tick: the window is open.
-    let got = r.exited(&row.id).await;
-    assert_eq!((got.status.as_str(), got.error), ("recording", None));
-    assert!(!r.slot_held(&row.id));
-    // The provider answers again: the redial writes and is left alone.
-    std::fs::remove_file(ctl.join("hang")).unwrap();
-    r.tick_after(10).await;
-    tokio::time::sleep(Duration::from_millis(900)).await;
-    assert!(r.rec.running().contains(&row.id));
-    assert_eq!(
-        std::fs::read_to_string(ctl.join("spawns")).unwrap(),
-        "x\nx\n"
-    );
-    r.rec.stop(&row.id).await;
-}
-
-// ---- dying inside the window -------------------------------------------------------
-
-/// Leaves a line in `$c/spawns` per ffmpeg.
-const COUNTED: &str = "echo x >> \"$c/spawns\"\n";
-/// Copies the test's `$c/media` to the output, then runs until signalled.
-const RECORDS: &str = "echo x >> \"$c/spawns\"\n\
-    if [ \"$out\" = pipe:1 ]; then cat \"$c/media\"; else cat \"$c/media\" > \"$out\"; fi\n\
-    touch \"$c/ready\"\nexec sleep 30\n";
+// ---- between two attempts ----------------------------------------------------------
 
 /// One whole TS packet starting a video PES stamped `secs`.
-fn ts_packet(secs: u64) -> Vec<u8> {
+pub(super) fn ts_packet(secs: u64) -> Vec<u8> {
     let pts = secs * 90_000;
     let mut p = vec![0x47, 0x41, 0x00, 0x10, 0, 0, 1, 0xE0, 0, 0, 0x80, 0x80, 5];
     p.extend([
-        0x21 | (pts >> 29) as u8 & 0x0E,
+        0x21 | ((pts >> 29) as u8 & 0x0E),
         (pts >> 22) as u8,
         1 | (pts >> 14) as u8,
         (pts >> 7) as u8,
         1 | (pts << 1) as u8,
     ]);
-    p.resize(TS_PACKET, 0xFF);
+    p.resize(188, 0xFF);
     p
 }
 
-/// A rig whose ffmpeg records a packet stamped 90 s and half of another.
-async fn recording_rig() -> (Rig, Vec<u8>) {
-    let r = rig(RECORDS, NOW, &[]).await;
-    let packet = ts_packet(90);
-    let torn = [&packet[..], &packet[..100]].concat();
-    std::fs::write(r.stub.dir.path().join("ctl/media"), torn).unwrap();
-    (r, packet)
-}
-
-impl Rig {
-    /// The running ffmpeg, once it has written, killed like by a crash; the
-    /// row its exit left.
-    async fn crash(&self, id: &str) -> Recording {
-        self.ready().await;
-        std::fs::remove_file(self.stub.dir.path().join("ctl/ready")).unwrap();
-        kill(self.stub.pid(), libc::SIGKILL);
-        self.exited(id).await
-    }
-}
-
-/// Simulator seed 131: a `kill -9` 20 s into a 50 s window cost the rest.
 #[tokio::test]
-async fn a_recorder_killed_inside_the_window_resumes_after_what_it_recorded() {
-    let (r, packet) = recording_rig().await;
+async fn a_handover_asked_for_between_two_attempts_is_answered_at_once() {
+    let slow = |t: &mut Tuning| {
+        (t.backoff, t.backoff_max) = (Duration::from_secs(60), Duration::from_secs(60));
+    };
+    let r = rig_with("echo x > \"$out\"\nexit 1\n", NOW, slow).await;
     let row = r.started().await;
-    let file = r.rec.file_path_for(&row.id);
-    let got = r.crash(&row.id).await;
-    assert_eq!((got.status.as_str(), got.error), ("recording", None));
-    // The connection is given back for the wait, and nothing is dialed in it.
-    assert!(!r.slot_held(&row.id));
-    r.tick_after(9).await;
-    assert_eq!(r.spawns(), 1);
-    assert!(!r.slot_held(&row.id));
-
-    r.tick_after(1).await;
-    r.ready().await;
-    assert_eq!(r.spawns(), 2);
-    assert!(r.slot_held(&row.id));
-    let argv = r.stub.argv();
-    // The rest of the window, stamped to follow the 90 s already there.
-    assert_eq!(after(&argv, "-t"), "3590");
-    assert_eq!(after(&argv, "-output_ts_offset"), "88.700");
-    // The half-written packet is gone; the new ones start on a boundary.
-    let joined = [&packet[..], &packet[..], &packet[..100]].concat();
-    assert_eq!(std::fs::read(&file).unwrap(), joined);
-
-    *r.clock.lock().unwrap() = t(AFTER_WINDOW);
-    r.tick_after(0).await;
-    let got = status(&r.pool, &row.id).await;
-    assert_eq!((got.status.as_str(), got.error), ("completed", None));
-    assert_eq!(std::fs::read(&file).unwrap(), joined);
-    assert!(!r.slot_held(&row.id));
-}
-
-#[tokio::test]
-async fn redials_wait_longer_each_time_and_stop_at_the_bound() {
-    let r = rig(&format!("{COUNTED}{NO_FILE}exit 1\n"), NOW, &[]).await;
-    let row = r.started().await;
-    for (n, wait) in [10, 20, 40, 80, 160, 300, 300].into_iter().enumerate() {
-        let got = r.exited(&row.id).await;
-        assert_eq!((got.status.as_str(), got.error), ("recording", None));
-        r.tick_after(wait - 1).await;
-        assert_eq!(r.spawns(), n + 1, "dialed before {wait} s");
-        r.tick_after(1).await;
-        wait_for(|| r.spawns() == n + 2).await;
-    }
-    let got = r.exited(&row.id).await;
-    assert_eq!(got.status, "failed");
-    assert_eq!(
-        got.error.as_deref(),
-        Some("ffmpeg exited code=1 signal= (gave up after 8 tries)")
-    );
-    r.tick_after(600).await;
-    assert_eq!(r.spawns(), 8);
-    assert!(!r.slot_held(&row.id));
-}
-
-/// Every redial until the recorder gives up, an hour before the window closes.
-async fn given_up(r: &Rig) -> Recording {
-    let row = r.started().await;
-    for deaths in 1..MAX_DEATHS {
-        assert_eq!(r.exited(&row.id).await.status, "recording");
-        r.tick_after(retry_delay(deaths).num_seconds()).await;
-        wait_for(|| r.spawns() == deaths as usize + 1).await;
-    }
-    r.exited(&row.id).await
-}
-
-/// An event channel that goes off air before its padded window closes: every
-/// redial is answered and ends at once, with ffmpeg exiting 0.
-#[tokio::test]
-async fn a_channel_that_goes_off_air_early_leaves_a_playable_recording() {
-    // The first ffmpeg records; the redials get nothing more.
-    let run = format!("{COUNTED}[ \"$out\" = pipe:1 ] || cat \"$c/media\" > \"$out\"\nexit 0\n");
-    let r = rig(&run, NOW, &[]).await;
-    std::fs::write(r.stub.dir.path().join("ctl/media"), ts_packet(90)).unwrap();
-    let got = given_up(&r).await;
-    // No error: the web app shows one on any row that has it.
-    assert_eq!((got.status.as_str(), got.error), ("completed", None));
-    let file = std::fs::read(got.file_path.unwrap()).unwrap();
-    assert_eq!(file, ts_packet(90));
-    r.tick_after(600).await;
-    assert_eq!(r.spawns(), MAX_DEATHS as usize);
-    assert!(!r.slot_held(&got.id));
-}
-
-#[tokio::test]
-async fn a_channel_that_never_sent_anything_fails_with_the_reason() {
-    let r = rig(&format!("{COUNTED}{NO_FILE}exit 0\n"), NOW, &[]).await;
-    let got = given_up(&r).await;
-    assert_eq!(got.status, "failed");
-    assert_eq!(
-        got.error.as_deref(),
-        Some("the channel's stream ended early (gave up after 8 tries)")
-    );
-}
-
-#[tokio::test]
-async fn a_healthy_run_starts_the_delays_over() {
-    let (r, _) = recording_rig().await;
-    let row = r.started().await;
-    r.crash(&row.id).await;
-    r.tick_after(10).await;
-    // Dies at once: the second delay. Then lives five minutes: the first.
-    r.crash(&row.id).await;
-    r.tick_after(19).await;
-    assert_eq!(r.spawns(), 2);
-    r.tick_after(1).await;
-    r.ready().await;
-    *r.clock.lock().unwrap() += HEALTHY_RUN;
-    r.crash(&row.id).await;
-    r.tick_after(10).await;
-    r.ready().await;
-    assert_eq!(r.spawns(), 4);
+    let dir = r.rec.file_path_for(&row.id);
+    wait_for(|| {
+        let ended = |e: &journal::Event| matches!(e, journal::Event::End { .. });
+        journal::read(&dir).iter().any(ended)
+    })
+    .await;
+    let next = sched(&r.pool, ANTENNA, S13, "2026-06-17T14:00:00.000Z").await;
+    let asked = r.rec.hand_over(&row.id, &next, t(S13));
+    let answer = tokio::time::timeout(Duration::from_secs(5), asked).await;
+    assert_eq!(answer.expect("answered while it waits"), None);
     r.rec.stop(&row.id).await;
 }
 
 #[tokio::test]
-async fn a_stream_that_ends_early_is_an_interruption_not_a_finished_recording() {
-    // ffmpeg exits 0 when the provider closes the connection.
-    let r = rig(&format!("{COUNTED}exit 0\n"), NOW, &[]).await;
+async fn an_exit_after_a_cancel_keeps_cancelled_and_removes_the_parts() {
+    let r = rig("echo x > \"$out\"\nexec sleep 30\n", NOW, &[]).await;
     let row = r.started().await;
-    assert_eq!(r.exited(&row.id).await.status, "recording");
-    r.tick_after(10).await;
-    wait_for(|| r.spawns() == 2).await;
-}
-
-#[tokio::test]
-async fn a_window_that_closes_in_the_gap_keeps_what_was_recorded() {
-    let (r, _) = recording_rig().await;
-    let row = r.started().await;
-    r.crash(&row.id).await;
-    tick(&r.pool, &r.rec, t(AFTER_WINDOW)).await.unwrap();
-    let got = status(&r.pool, &row.id).await;
-    assert_eq!((got.status.as_str(), got.error), ("completed", None));
-    assert_eq!(r.spawns(), 1);
-    // With nothing recorded it fails, and says what ffmpeg died of.
-    let r = rig(&format!("{NO_FILE}exit 1\n"), NOW, &[]).await;
-    let row = r.started().await;
-    r.exited(&row.id).await;
-    tick(&r.pool, &r.rec, t(AFTER_WINDOW)).await.unwrap();
-    let got = status(&r.pool, &row.id).await;
-    assert_eq!(got.status, "failed");
-    assert_eq!(got.error.as_deref(), Some("ffmpeg exited code=1 signal="));
-}
-
-#[tokio::test]
-async fn a_service_restarted_in_the_gap_resumes_the_same_file() {
-    let (r, packet) = recording_rig().await;
-    let row = r.started().await;
-    r.crash(&row.id).await;
-    // The next process: same database and directory, no memory of the gap.
-    let (dir, bin) = (r.stub.rec_dir(), r.stub.bin());
-    let config = Arc::new(test_config(&[
-        ("DVR_ENABLED", "1"),
-        ("DVR_DIR", &dir),
-        ("IPTV_FFMPEG_BIN", &bin),
-        ("XTREAM_HOST", "https://prov.example"),
-        ("XTREAM_USERNAME", "u"),
-        ("XTREAM_PASSWORD", "p"),
-    ]));
-    let state = AppState::new(r.pool.clone(), config.clone());
-    let next = FfmpegRecorder::with_clock(
-        r.pool.clone(),
-        &config,
-        state.streams.tracker.clone(),
-        state.streams.live.remux.clone(),
-        Box::new(|| t(NOW)),
-        NO_BACKSTOP,
-        Duration::from_secs(60),
-    );
-    tick(&r.pool, &next, t(NOW)).await.unwrap();
-    r.ready().await;
-    let kept = std::fs::read(r.rec.file_path_for(&row.id)).unwrap();
-    assert_eq!(kept, [&packet[..], &packet[..], &packet[..100]].concat());
-    next.stop(&row.id).await;
-}
-
-/// Cancels the row from inside `start`, as a DELETE racing the tick does.
-struct CancelledWhileStarting(FakeRecorder, SqlitePool);
-
-impl Recorder for CancelledWhileStarting {
-    fn start(&self, rec: &Recording) -> Result<Option<String>, String> {
-        tokio::task::block_in_place(|| {
-            tokio::runtime::Handle::current().block_on(cancel(&self.1, &rec.id, t(NOW)))
-        })
-        .unwrap();
-        self.0.start(rec)
-    }
-    fn stop(&self, id: &str) -> impl Future<Output = ()> + Send {
-        self.0.stop(id)
-    }
-    fn running(&self) -> HashSet<String> {
-        self.0.running()
-    }
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_cancel_that_races_the_start_stops_what_was_started() {
-    let (pool, _d) = pool().await;
-    let a = sched(&pool, 1, S11, S13).await;
-    let rec = CancelledWhileStarting(FakeRecorder::default(), pool.clone());
-    tick(&pool, &rec, t(NOW)).await.unwrap();
-    assert_eq!(rec.0.stopped(), vec![a.id.clone()]);
-    assert_eq!(status(&pool, &a.id).await.status, "cancelled");
-}
-
-#[test]
-fn a_resume_point_is_the_last_timestamp_of_the_whole_packets() {
-    let dir = tempfile::tempdir().unwrap();
-    let file = dir.path().join("a.ts");
-    let at = |bytes: &[u8]| {
-        std::fs::write(&file, bytes).unwrap();
-        resume_point(&file).unwrap().map(|p| (p.len, p.offset_secs))
-    };
-    assert!(resume_point(&dir.path().join("none.ts")).unwrap().is_none());
-    assert_eq!(at(&[]), None);
-    assert_eq!(at(&ts_packet(5)[..187]), None);
-    let (a, b) = (ts_packet(50_000), ts_packet(49_999));
-    // B-frames: the last packet is not the latest picture.
-    assert_eq!(
-        at(&[&a[..], &b, &a[..40]].concat()),
-        Some((376, Some(49_998.7)))
-    );
-    // PAT only: nothing stamped.
-    let mut pat = vec![0x47, 0x40, 0, 0x10];
-    pat.resize(TS_PACKET, 0xFF);
-    assert_eq!(at(&pat), Some((188, None)));
-    // Longer than the searched tail.
-    let mut long = ts_packet(1).repeat(PTS_TAIL as usize / TS_PACKET + 10);
-    long.extend(ts_packet(7));
-    assert_eq!(at(&long), Some((long.len() as u64, Some(5.7))));
-}
-
-/// The real thing: a recording cut mid-packet, continued by ffmpeg with the
-/// resume argv, plays through as one file on one timeline.
-#[cfg(feature = "requires-ffmpeg")]
-#[test]
-fn real_ffmpeg_appends_to_an_interrupted_recording_on_one_timeline() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = |n: &str| dir.path().join(n).to_string_lossy().into_owned();
-    let (feed, rec) = (path("feed.ts"), path("rec.ts"));
-    let made = std::process::Command::new("ffmpeg")
-        .args([
-            "-v",
-            "error",
-            "-f",
-            "lavfi",
-            "-i",
-            "testsrc2=s=320x180:r=25",
-        ])
-        .args(["-f", "lavfi", "-i", "sine=sample_rate=48000", "-t", "10"])
-        .args(["-c:v", "libx264", "-preset", "ultrafast", "-g", "25"])
-        .args(["-bf", "2", "-pix_fmt", "yuv420p", "-c:a", "aac"])
-        .args(["-f", "mpegts", &feed])
-        .status()
-        .unwrap();
-    assert!(made.success());
-    let record = |out: Output, stdout: Stdio| {
-        // The feed is a file here: only the protocol list differs.
-        let mut args = build_record_args(&feed, out, 60.0, &[]);
-        let list = args
-            .iter()
-            .position(|a| a == "-protocol_whitelist")
-            .unwrap()
-            + 1;
-        args[list] = "file,pipe".into();
-        let mut cmd = std::process::Command::new("ffmpeg");
-        assert!(cmd.args(args).stdout(stdout).status().unwrap().success());
-    };
-    record(Output::File(&rec), Stdio::null());
-    let whole = std::fs::metadata(&rec).unwrap().len();
-    let f = std::fs::OpenOptions::new().write(true).open(&rec).unwrap();
-    f.set_len(whole / 2 + 77).unwrap();
-
-    let p = resume_point(rec.as_ref()).unwrap().unwrap();
-    let offset_secs = p.offset_secs.unwrap();
-    assert!((2.0..8.0).contains(&offset_secs), "{offset_secs}");
-    let end = append_to(rec.as_ref(), p.len).unwrap();
-    record(Output::Append { offset_secs }, end.into());
-
-    let probe = std::process::Command::new("ffprobe")
-        .args(["-v", "error", "-select_streams", "v:0", "-show_entries"])
-        .args(["packet=dts_time", "-of", "csv=p=0", &rec])
-        .output()
-        .unwrap();
-    let dts: Vec<f64> = String::from_utf8(probe.stdout)
-        .unwrap()
-        .lines()
-        .filter_map(|l| l.trim_end_matches(',').parse().ok())
-        .collect();
-    // Both parts are there: the second alone has 250 pictures.
-    assert!(dts.len() > 300, "{}", dts.len());
-    for w in dts.windows(2) {
-        assert!(w[1] > w[0] && w[1] - w[0] < 0.5, "{w:?}");
-    }
-}
-
-#[tokio::test]
-async fn an_exit_after_a_cancel_keeps_cancelled_and_removes_the_partial() {
-    let r = rig(": > \"$out\"\nexec sleep 30\n", NOW, &[]).await;
-    let row = r.started().await;
-    let file = r.rec.file_path_for(&row.id);
-    wait_for(|| file.exists()).await;
+    let dir = r.rec.file_path_for(&row.id);
+    wait_for(|| dir.join("part-0001.ts").exists()).await;
     mark_status(&r.pool, &row.id, "cancelled", None, None, t(NOW))
         .await
         .unwrap();
     r.rec.stop(&row.id).await;
     assert_eq!(status(&r.pool, &row.id).await.status, "cancelled");
-    assert!(!file.exists());
-    // Not double-handled on a failing exit either.
+    assert!(!dir.exists());
+    // A cancel that never reached the recorder still ends the retries.
     let r = rig("exit 1\n", NOW, &[]).await;
-    let row = sched(&r.pool, 7, S11, S13).await;
+    let row = sched(&r.pool, ANTENNA, S11, S13).await;
     mark_status(&r.pool, &row.id, "cancelled", None, None, t(NOW))
         .await
         .unwrap();
-    assert!(r.rec.start(&row).unwrap().is_some());
+    assert!(r.rec.start(&row, t(S13)).await.unwrap().is_some());
     assert_eq!(r.exited(&row.id).await.status, "cancelled");
+    assert!(!r.rec.file_path_for(&row.id).exists());
 }
 
 #[tokio::test]
 async fn stderr_with_creds_is_scrubbed_without_disturbing_the_recording() {
     let r = rig(
-        "echo 'error opening https://prov.example/live/u/p/7.ts' >&2\nexit 0\n",
-        "2026-06-17T12:59:45.000Z",
+        "echo x > \"$out\"\necho 'error opening https://prov.example/live/u/p/7.ts' >&2\nexit 0\n",
+        AFTER_WINDOW,
         &[],
     )
     .await;
     let row = r.started().await;
-    assert_eq!(r.exited(&row.id).await.status, "completed");
-}
-
-#[tokio::test]
-async fn a_spawn_error_fails_the_row_and_releases_the_slot() {
-    let (pool, _d) = pool().await;
-    let dir = tempfile::tempdir().unwrap();
-    let missing = dir.path().join("no-ffmpeg").to_string_lossy().into_owned();
-    let rec_dir = dir.path().join("rec").to_string_lossy().into_owned();
-    let state = AppState::new(
-        pool.clone(),
-        Arc::new(test_config(&[
-            ("DVR_ENABLED", "1"),
-            ("DVR_DIR", rec_dir.as_str()),
-            ("IPTV_FFMPEG_BIN", missing.as_str()),
-            ("XTREAM_HOST", "https://prov.example"),
-            // Not one letter: the scrubber would redact it inside the message.
-            ("XTREAM_USERNAME", "user1"),
-            ("XTREAM_PASSWORD", "pass1"),
-        ])),
-    );
-    let rec = state.dvr.clone().unwrap();
-    let row = sched(
-        &pool,
-        9,
-        "2000-01-01T00:00:00.000Z",
-        "2099-01-01T00:00:00.000Z",
-    )
-    .await;
-    tick(&pool, &rec, Utc::now()).await.unwrap();
-    let got = status(&pool, &row.id).await;
-    assert_eq!(got.status, "failed");
-    assert!(got.error.unwrap().contains("No such file"), "ENOENT");
-    assert!(!rec.running().contains(&row.id));
-    assert!(!state.streams.tracker.has(&record_session_id(&row.id)));
+    // Past its window on the recorder's clock: no reconnect.
+    assert_eq!(r.exited(&row.id).await.status, "recording");
+    tick(&r.pool, &r.rec, t(AFTER_WINDOW)).await.unwrap();
+    assert_eq!(status(&r.pool, &row.id).await.status, "completed");
 }
 
 #[tokio::test]
@@ -1341,29 +1272,28 @@ async fn stop_resolves_only_once_ffmpeg_has_exited() {
 #[tokio::test]
 async fn sigkill_backstop_fires_only_while_ffmpeg_still_runs() {
     // Ignores SIGTERM: killed after the (test) 1 s grace.
-    let r = rig_with_grace(
+    let r = rig_with(
         "trap '' TERM\ntouch \"$c/ready\"\nexec sleep 30\n",
         AFTER_WINDOW,
-        &[],
-        Duration::from_secs(1),
+        |t| t.kill_grace = Duration::from_secs(1),
     )
     .await;
     let row = r.started().await;
     r.ready().await;
-    tokio::time::timeout(Duration::from_secs(3), r.rec.stop(&row.id))
+    tokio::time::timeout(Duration::from_secs(3), r.rec.finish(&row.id))
         .await
         .unwrap();
     let got = status(&r.pool, &row.id).await;
     assert_eq!(got.status, "failed");
     assert_eq!(
         got.error.as_deref(),
-        Some("ffmpeg exited code=null signal=SIGKILL")
+        Some("no data captured: ffmpeg exited code=null signal=SIGKILL")
     );
     // Obeys SIGTERM: never escalated.
     let r = rig(UNTIL_TERM, AFTER_WINDOW, &[]).await;
     let row = r.started().await;
     r.ready().await;
-    r.rec.stop(&row.id).await;
+    r.rec.finish(&row.id).await;
     let got = status(&r.pool, &row.id).await;
     assert_eq!(got.status, "completed");
     assert_eq!(got.error, None);
@@ -1407,44 +1337,9 @@ async fn a_stopped_recording_that_exits_non_zero_stays_failed() {
 // ---- upstream accounting ------------------------------------------------------------
 
 #[tokio::test]
-async fn defers_while_a_viewer_holds_the_one_upstream_then_records() {
-    let r = rig(UNTIL_TERM, NOW, &[("IPTV_MAX_UPSTREAM_CONNECTIONS", "1")]).await;
-    let row = sched(&r.pool, 9, S11, S13).await;
-    let tracker = &r.state.streams.tracker;
-    tracker
-        .try_acquire(Acquire {
-            sub: "plex:viewer".into(),
-            session_id: "live:1:plex:viewer:1".into(),
-            kind: Kind::Remux,
-            resource_id: "1".into(),
-            ip: None,
-            title: None,
-            kind_cap: None,
-            replace_live: false,
-        })
-        .unwrap();
-    tick(&r.pool, &r.rec, t(NOW)).await.unwrap();
-    assert!(r.rec.running().is_empty(), "no ffmpeg over the cap");
-    assert_eq!(status(&r.pool, &row.id).await.status, "scheduled");
-
-    tracker.release("live:1:plex:viewer:1");
-    tick(&r.pool, &r.rec, t(NOW)).await.unwrap();
-    assert!(r.rec.running().contains(&row.id));
-    assert_eq!(status(&r.pool, &row.id).await.status, "recording");
-    let slot = tracker
-        .list()
-        .into_iter()
-        .find(|s| s.session_id == record_session_id(&row.id))
-        .unwrap();
-    assert_eq!((slot.kind, slot.resource_id.as_str()), (Kind::Live, "9"));
-    assert_eq!(slot.sub, format!("dvr:{}", row.id));
-    r.rec.stop(&row.id).await;
-}
-
-#[tokio::test]
 async fn defers_when_the_tracker_is_full_of_vod_sessions() {
     let r = rig(UNTIL_TERM, NOW, &[("IPTV_MAX_UPSTREAM_CONNECTIONS", "1")]).await;
-    let row = sched(&r.pool, 9, S11, S13).await;
+    let row = sched(&r.pool, ANTENNA, S11, S13).await;
     let tracker = &r.state.streams.tracker;
     // VOD opens no provider connection, so only tryAcquire stands in the way.
     for i in 0..r.state.config.iptv_max_concurrent_streams {
@@ -1474,9 +1369,9 @@ async fn defers_when_the_tracker_is_full_of_vod_sessions() {
 
 #[tokio::test]
 async fn the_slot_is_released_when_ffmpeg_exits_and_heartbeats_while_it_runs() {
-    let r = rig("exit 0\n", NOW, &[]).await;
-    let row = sched(&r.pool, 9, S11, S13).await;
-    assert!(r.rec.start(&row).unwrap().is_some());
+    let r = rig("exit 0\n", AFTER_WINDOW, &[]).await;
+    let row = sched(&r.pool, ANTENNA, S11, S13).await;
+    assert!(r.rec.start(&row, t(S13)).await.unwrap().is_some());
     r.exited(&row.id).await;
     assert!(!r.slot_held(&row.id));
 
@@ -1533,10 +1428,14 @@ fn bearer(sub: &str, role: &str) -> String {
 }
 
 pub(crate) async fn app_with(mode: &str, dvr: &str) -> App {
+    app_cfg(mode, dvr, &[]).await
+}
+
+async fn app_cfg(mode: &str, dvr: &str, extra: &[(&str, &str)]) -> App {
     let stub = Stub::new(": > \"$out\"\nexec sleep 30\n");
     let (pool, dir) = pool().await;
     let (bin, rec_dir) = (stub.bin(), stub.rec_dir());
-    let config = test_config(&[
+    let mut pairs = vec![
         ("MEDIA_INTERNAL_PRINCIPAL_MODE", mode),
         ("INTERNAL_PRINCIPAL_SECRET", PRINCIPAL_SECRET),
         ("DVR_ENABLED", dvr),
@@ -1545,7 +1444,9 @@ pub(crate) async fn app_with(mode: &str, dvr: &str) -> App {
         ("XTREAM_HOST", "https://prov.example"),
         ("XTREAM_USERNAME", "u"),
         ("XTREAM_PASSWORD", "p"),
-    ]);
+    ];
+    pairs.extend_from_slice(extra);
+    let config = test_config(&pairs);
     let state = AppState::new(pool.clone(), Arc::new(config));
     App {
         app: router(state.clone()),
@@ -1827,7 +1728,7 @@ async fn delete_of_an_in_flight_recording_stops_ffmpeg_and_removes_the_partial()
     .unwrap();
     tick(&a.pool, &rec, Utc::now()).await.unwrap();
     assert_eq!(status(&a.pool, &row.id).await.status, "recording");
-    let file = rec.file_path_for(&row.id);
+    let file = rec.provider().file_path_for(&row.id);
     wait_for(|| file.exists()).await;
     assert!(!a.stub.argv().is_empty());
 
@@ -1875,7 +1776,7 @@ async fn delete_between_two_ffmpegs_removes_the_partial_and_dials_no_more() {
     .await
     .unwrap();
     tick(&a.pool, &rec, Utc::now()).await.unwrap();
-    let file = rec.file_path_for(&row.id);
+    let file = rec.provider().file_path_for(&row.id);
     wait_for(|| file.exists()).await;
     kill(a.stub.pid(), libc::SIGKILL);
     wait_for(|| !rec.running().contains(&row.id)).await;
@@ -1886,7 +1787,6 @@ async fn delete_between_two_ffmpegs_removes_the_partial_and_dials_no_more() {
     let del = a.admin(Method::DELETE, &uri, "").await;
     assert_eq!(del.json()["status"], "cancelled");
     wait_for(|| !file.exists()).await;
-    assert!(rec.0.gaps.lock().unwrap().is_empty());
     tick(&a.pool, &rec, Utc::now()).await.unwrap();
     assert!(rec.running().is_empty());
     assert_eq!(status(&a.pool, &row.id).await.status, "cancelled");
@@ -2078,6 +1978,141 @@ async fn grant_mints_a_recording_token_bound_to_the_id_and_caller() {
     assert!(c.exp - c.iat > 300);
 }
 
+impl App {
+    /// A completed antenna recording over `path`.
+    async fn antenna(&self, path: &std::path::Path) -> String {
+        let channel = (crate::tuner::TUNER_ID_BASE + 5001) as f64;
+        let new = input(channel, FUTURE_START, FUTURE_STOP);
+        let r = schedule(&self.pool, &new, Utc::now()).await.unwrap();
+        let path = path.to_str();
+        mark_status(&self.pool, &r.id, "completed", path, None, Utc::now())
+            .await
+            .unwrap();
+        r.id
+    }
+}
+
+#[tokio::test]
+async fn an_antenna_recording_is_played_through_a_playlist_a_browser_can_play() {
+    let a = app().await;
+    let file = a.dir.path().join("a.ts");
+    let media: Vec<u8> = (10..45).flat_map(ts_packet).collect();
+    std::fs::write(&file, media).unwrap();
+    let id = a.antenna(&file).await;
+    let uri = format!("/api/dvr/recordings/{id}/grant");
+    let who = Some(("plex:42", "user"));
+    let g = a.call(Method::POST, &uri, who, &[], "").await;
+    assert_eq!(g.status, StatusCode::OK);
+    assert_eq!(g.json()["delivery"], "hls");
+    let url = g.json()["url"].as_str().unwrap().to_string();
+    // As the gateway forwards it: the member is the token's.
+    let list = a.call(Method::GET, &url, who, &[], "").await;
+    assert_eq!(list.status, StatusCode::OK);
+    assert_eq!(list.header("content-type"), "application/vnd.apple.mpegurl");
+    let text = String::from_utf8(list.body.to_vec()).unwrap();
+    assert_eq!(text.matches("#EXTINF:").count(), 6, "{text}");
+    let query = url.split_once('?').unwrap().1;
+    assert!(text.contains(&format!("\n0.ts?{query}\n")), "{text}");
+
+    // Each viewer has an encoder of its own, up to two.
+    let as_viewer = |v: &str| format!("/api/dvr/recordings/{id}/hls/index.m3u8?v={v}");
+    assert_eq!(a.get(&as_viewer("second")).await.status, StatusCode::OK);
+    let third = a.get(&as_viewer("third")).await;
+    assert_eq!(third.status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(third.json()["error"], "recording_players_busy");
+    let again = a.call(Method::POST, &uri, who, &[], "").await;
+    assert_eq!(again.json()["error"], "recording_players_busy");
+
+    let bare = format!("/api/dvr/recordings/{id}/hls/index.m3u8");
+    let other = format!("{bare}?t={}", mint(StreamKind::Recording, "other"));
+    let refused = a.call(Method::GET, &other, who, &[], "").await;
+    assert_eq!(refused.status, StatusCode::UNAUTHORIZED);
+    assert_eq!(refused.json()["error"], "token_mismatch");
+    let not_theirs = a.call(Method::GET, &url, Some(("plex:7", "user")), &[], "");
+    assert_eq!(not_theirs.await.status, StatusCode::UNAUTHORIZED);
+    let nobody = a.call(Method::GET, &bare, None, &[], "").await;
+    assert_eq!(nobody.status, StatusCode::UNAUTHORIZED);
+    for bad in ["99.ts", "..%2Fa.ts", "a.ts", "made.m3u8"] {
+        let uri = format!("/api/dvr/recordings/{id}/hls/{bad}?v=second");
+        assert_eq!(a.get(&uri).await.status, StatusCode::NOT_FOUND, "{bad}");
+    }
+    // A provider's recording plays as it is.
+    let (provider, _) = a.completed(1000).await;
+    let uri = format!("/api/dvr/recordings/{provider}/hls/index.m3u8");
+    assert_eq!(a.get(&uri).await.status, StatusCode::NOT_FOUND);
+}
+
+/// An interlaced MPEG-2 broadcast with AC-3 sound, which no browser plays, whose
+/// clock wraps, with a hole in its first part. Named for the workflow that runs
+/// it on production's ffmpeg.
+#[cfg(feature = "requires-ffmpeg")]
+#[tokio::test]
+async fn real_ffmpeg_makes_an_antenna_recording_playable_and_seekable() {
+    let make = |file: std::path::PathBuf, secs: u32, clock: f64| async move {
+        let args = format!(
+            "-hide_banner -loglevel error -f lavfi -i testsrc2=size=704x480:rate=30000/1001 \
+             -f lavfi -i sine=frequency=440 -t {secs} -c:v mpeg2video -flags +ildct+ilme \
+             -top 1 -g 15 -b:v 3M -c:a ac3 -muxdelay 0 -muxpreload 0 \
+             -output_ts_offset {clock} -f mpegts"
+        );
+        let mut c = tokio::process::Command::new("ffmpeg");
+        c.args(args.split_whitespace()).arg(&file);
+        assert!(c.status().await.unwrap().success());
+        std::fs::read(&file).unwrap()
+    };
+    let a = app_cfg("enforce", "1", &[("IPTV_FFMPEG_BIN", "ffmpeg")]).await;
+    let dir = a.dir.path().join("rec");
+    std::fs::create_dir(&dir).unwrap();
+    let tmp = a.dir.path().join("half.ts");
+    // 0-13 s, then nothing until 26, then to 39; the clock wraps at about 30.
+    let clock = 8_589_934_592.0 / 90_000.0 - 30.0;
+    let before = make(tmp.clone(), 13, clock).await;
+    std::fs::remove_file(&tmp).unwrap();
+    let after = make(tmp.clone(), 13, clock + 26.0).await;
+    std::fs::write(dir.join("part-0001.ts"), [before, after].concat()).unwrap();
+    make(dir.join("part-0002.ts"), 8, 5.0).await;
+    let id = a.antenna(&dir).await;
+
+    let hls = |file: String| format!("/api/dvr/recordings/{id}/hls/{file}?v=me");
+    let list = a.get(&hls("index.m3u8".into())).await;
+    let text = String::from_utf8(list.body.to_vec()).unwrap();
+    assert_eq!(text.matches("#EXTINF:").count(), 9, "{text}");
+    // In order, then a seek back, and the second part.
+    let mut starts = Vec::new();
+    for n in [0, 1, 4, 5, 2, 6, 7] {
+        let seg = a.get(&hls(format!("{n}.ts"))).await;
+        assert_eq!(seg.status, StatusCode::OK, "segment {n}: {:?}", seg.body);
+        let file = a.dir.path().join(format!("got-{n}.ts"));
+        std::fs::write(&file, &seg.body).unwrap();
+        let out = tokio::process::Command::new("ffprobe")
+            .args(["-v", "error", "-show_entries"])
+            .args([
+                "stream=codec_name,start_time,height,field_order",
+                "-of",
+                "json",
+            ])
+            .arg(&file)
+            .output()
+            .await
+            .unwrap();
+        let v: Value = serde_json::from_slice(&out.stdout).unwrap();
+        let codecs: Vec<_> = (0..2)
+            .map(|i| v["streams"][i]["codec_name"].as_str().unwrap())
+            .collect();
+        assert_eq!(codecs, ["h264", "aac"], "segment {n}: {v}");
+        assert_eq!(v["streams"][0]["field_order"], "progressive");
+        let at = v["streams"][0]["start_time"].as_str().unwrap();
+        starts.push((n, at.parse::<f64>().unwrap()));
+    }
+    println!("MEASURED segment starts {starts:?}");
+    let zero = starts[0].1;
+    for (n, at) in starts {
+        // The second part begins again at its own zero.
+        let want = if n < 7 { n as f64 * 6.0 } else { 0.0 };
+        assert!((at - zero - want).abs() < 0.3, "segment {n} starts at {at}");
+    }
+}
+
 #[tokio::test]
 async fn grant_404s_missing_or_not_completed() {
     let a = app().await;
@@ -2218,4 +2253,131 @@ mod range_props {
             }
         }
     }
+}
+
+#[cfg(feature = "requires-ffmpeg")]
+mod antenna;
+mod crash;
+mod series;
+
+// ---- crash safety ------------------------------------------------------------------
+
+/// Opens its output the way ffmpeg does (`-y` truncates; without it an
+/// existing file is refused), then appends one nanosecond timestamp line
+/// every 100 ms until SIGTERM (exit 255, like ffmpeg).
+const TICKER: &str = "ow=0\nfor a in \"$@\"; do [ \"$a\" = -y ] && ow=1; done\n\
+    if [ -e \"$out\" ] && [ $ow = 0 ]; then echo \"File '$out' already exists. Exiting.\" >&2; exit 1; fi\n\
+    : > \"$out\"\ntrap 'exit 255' TERM\ntouch \"$c/ready\"\n\
+    while :; do date +%s%N >> \"$out\"; sleep 0.1; done\n";
+
+/// Every `.ts` byte under the recordings dir for `id`, in path order.
+fn captured(rec_dir: &str, id: &str) -> Vec<u8> {
+    fn walk(dir: &std::path::Path, out: &mut Vec<PathBuf>) {
+        let Ok(rd) = std::fs::read_dir(dir) else {
+            return;
+        };
+        for e in rd.flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                walk(&p, out);
+            } else {
+                out.push(p);
+            }
+        }
+    }
+    let mut files = Vec::new();
+    walk(std::path::Path::new(rec_dir), &mut files);
+    files.retain(|p| p.to_string_lossy().contains(id) && p.extension().is_some_and(|e| e == "ts"));
+    files.sort();
+    files
+        .iter()
+        .flat_map(|p| std::fs::read(p).unwrap_or_default())
+        .collect()
+}
+
+/// The ticker's records (ns timestamps) in `bytes`.
+fn records(bytes: &[u8]) -> Vec<u128> {
+    String::from_utf8_lossy(bytes)
+        .lines()
+        .filter_map(|l| l.trim().parse().ok())
+        .collect()
+}
+
+/// The data-loss regression: a recording interrupted mid-window (service
+/// shutdown) and resumed on the next boot must keep what it had captured.
+/// Before the part-file recorder the resume reopened `<id>.ts` with `-y` and
+/// every second recorded before the interruption was gone.
+#[tokio::test]
+async fn a_resumed_recording_keeps_what_it_captured_before_the_interruption() {
+    let hands = Hands::at(NOW);
+    let r = rig_clock(
+        TICKER,
+        hands.clock(),
+        &[
+            ("MEDIA_INTERNAL_PRINCIPAL_MODE", "enforce"),
+            ("INTERNAL_PRINCIPAL_SECRET", PRINCIPAL_SECRET),
+        ],
+    )
+    .await;
+    let dir = r.stub.rec_dir();
+    let row = r.started().await;
+    // ~2 s of programme on disk, then the service is stopped (deploy/crash).
+    wait_for(|| records(&captured(&dir, &row.id)).len() >= 20).await;
+    r.rec.stop_all(Duration::from_secs(5)).await;
+    let before = records(&captured(&dir, &row.id));
+    assert_eq!(status(&r.pool, &row.id).await.status, "recording");
+    // Next boot: the scheduler resumes it and it records ~1 s more.
+    std::fs::remove_file(r.stub.dir.path().join("ctl/ready")).unwrap();
+    tick(&r.pool, &r.rec, t(NOW)).await.unwrap();
+    r.ready().await;
+    let resumed_at = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    wait_for(|| {
+        records(&captured(&dir, &row.id))
+            .iter()
+            .filter(|ts| **ts > resumed_at)
+            .count()
+            >= 10
+    })
+    .await;
+    // The window closes; the recording completes and is played back.
+    hands.set(AFTER_WINDOW);
+    tick(&r.pool, &r.rec, t(AFTER_WINDOW)).await.unwrap();
+    assert_eq!(status(&r.pool, &row.id).await.status, "completed");
+    let app = router(r.state.clone());
+    let res = app
+        .oneshot(
+            axum::http::Request::builder()
+                .uri(format!("/api/dvr/recordings/{}/play", row.id))
+                .header(header::AUTHORIZATION, bearer("plex:42", "user"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let played = records(
+        &axum::body::to_bytes(res.into_body(), usize::MAX)
+            .await
+            .unwrap(),
+    );
+    let kept = before.iter().filter(|ts| played.contains(ts)).count();
+    let lost = before.len() - kept;
+    let lost_secs = (before.last().unwrap() - before.first().unwrap()) as f64 / 1e9 * lost as f64
+        / before.len() as f64;
+    println!(
+        "MEASURED pre-interruption records={} lost={} lost_secs={lost_secs:.2}",
+        before.len(),
+        lost
+    );
+    assert_eq!(
+        lost, 0,
+        "{lost_secs:.2} s recorded before the interruption were lost"
+    );
+    assert!(
+        played.iter().any(|ts| *ts > resumed_at),
+        "the resumed part plays too"
+    );
 }

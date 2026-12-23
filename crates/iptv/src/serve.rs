@@ -8,6 +8,7 @@ use std::sync::Arc;
 
 use crate::{
     ad_detect, api, backup, config::Config, db, dvr, feed_sweep, scheduler, sync::CatalogSync,
+    tuner,
 };
 
 /// Open iptv.db, start the schedulers and serve until `shutdown` resolves,
@@ -29,7 +30,8 @@ pub async fn serve(
     // when nobody has watched for 30 minutes (IPTV_FEED_CHECK=0 turns it off).
     let _sweep = feed_sweep::enabled(&config)
         .then(|| feed_sweep::spawn(sync.clone(), state.streams.clone(), config.clone()));
-    // DVR: a tick now, then every 20 s (DVR_ENABLED; state.dvr is None otherwise).
+    // DVR: a tick now (resuming anything in flight), then every 20 s, or every
+    // second while an antenna channel records (DVR_ENABLED; else state.dvr is None).
     let dvr_job = state
         .dvr
         .clone()
@@ -38,9 +40,30 @@ pub async fn serve(
     // five minutes (DVR on and AD_DETECT=1; None otherwise).
     let ads = ad_detect::spawn(&state);
     let _backup = backup::spawn(pool.clone(), config.clone());
+    // Network tuners: trust the devices already known before the first
+    // request, then look for devices now and every ten minutes. Needs no
+    // Xtream credentials, and finding no tuner changes nothing.
+    if let Err(e) = state.streams.tuners.load(&pool).await {
+        tracing::warn!("tuner registry load failed: {e}");
+    }
+    let _tuners = tuner::spawn(state.streams.tuners.clone(), pool.clone());
+    // The broadcast's own guide (ATSC PSIP) for antenna channels no feed
+    // could be matched to.
+    let _psip = config
+        .tuners_enabled()
+        .then(|| crate::psip_guide::spawn(state.streams.clone(), pool.clone()));
 
     let _jobs = if config.sync_enabled() {
         scheduler::spawn(sync, &config.iptv_sync_cron)
+    } else if config.tuners_enabled() {
+        // Antenna only: no catalog to sync, but the guide still needs its feeds.
+        tracing::info!("iptv catalog sync off (no Xtream creds); antenna guide for stored tuners");
+        let tuners = state.streams.tuners.clone();
+        vec![crate::epg::spawn_guide_only(
+            pool.clone(),
+            config.clone(),
+            move || tuners.any(),
+        )]
     } else {
         tracing::info!("iptv catalog sync off (IPTV_DISABLED or Xtream creds unset)");
         Vec::new()
@@ -58,6 +81,10 @@ pub async fn serve(
     tracing::info!("iptv listening on http://{}", listener.local_addr()?);
     let streams = state.streams.clone();
     let recorder = state.dvr.clone();
+    // Without this a segment's last bytes wait up to 40 ms for a delayed ACK.
+    let listener = axum::serve::ListenerExt::tap_io(listener, |s| {
+        let _ = s.set_nodelay(true);
+    });
     axum::serve(listener, api::router(state))
         .with_graceful_shutdown(shutdown)
         .await?;
@@ -68,7 +95,7 @@ pub async fn serve(
         .drain(std::time::Duration::from_secs(5))
         .await;
     // Stop scheduling, then SIGTERM every recording and wait (bounded). An open
-    // window stays 'recording' and resumes on the next boot.
+    // window stays 'recording' and resumes on the next boot (an antenna recording into a new part).
     if let Some(job) = dvr_job {
         job.abort();
     }

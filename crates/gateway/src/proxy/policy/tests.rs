@@ -353,6 +353,34 @@ const IPTV: &[(&str, &str, For)] = &[
     ("DELETE", "/api/dvr/recordings/{id}", For::Admins),
     ("POST", "/api/dvr/recordings/{id}/grant", For::LivePlay),
     ("GET", "/api/dvr/recordings/{id}/play", For::LivePlayOrToken),
+    (
+        "GET",
+        "/api/dvr/recordings/{id}/hls/{file}",
+        For::LivePlayOrToken,
+    ),
+    ("GET", "/api/iptv/tuners", For::Admins),
+    ("POST", "/api/iptv/tuners", For::Admins),
+    ("POST", "/api/iptv/tuners/discover", For::Admins),
+    ("GET", "/api/iptv/tuners/{device}/scan", For::Admins),
+    ("POST", "/api/iptv/tuners/{device}/scan", For::Admins),
+    ("GET", "/api/iptv/tuners/{device}/lineup", For::Admins),
+    ("POST", "/api/iptv/tuners/{device}/lineup", For::Admins),
+    (
+        "PUT",
+        "/api/iptv/tuners/{device}/channels/{stream_id}",
+        For::Admins,
+    ),
+    ("DELETE", "/api/iptv/tuners/{device}", For::Admins),
+    ("PATCH", "/api/dvr/recordings/{id}", For::Admins),
+    ("GET", "/api/dvr/conflicts", For::LiveBrowse),
+    ("GET", "/api/dvr/rules", For::LiveBrowse),
+    ("POST", "/api/dvr/rules", For::Admins),
+    ("POST", "/api/dvr/rules/preview", For::Admins),
+    ("POST", "/api/dvr/rules/from-programme", For::Admins),
+    ("GET", "/api/dvr/rules/{id}", For::LiveBrowse),
+    ("PATCH", "/api/dvr/rules/{id}", For::Admins),
+    ("DELETE", "/api/dvr/rules/{id}", For::Admins),
+    ("GET", "/api/dvr/rules/{id}/upcoming", For::LiveBrowse),
     ("GET", "/api/dvr/recordings/{id}/markers", For::LiveBrowse),
     ("PUT", "/api/dvr/recordings/{id}/markers", For::Admins),
     (
@@ -723,6 +751,30 @@ async fn the_playback_grant_keeps_an_id_in_its_segment() {
 
 // --- the source --------------------------------------------------------------------------
 
+/// Fake upstreams for the iptv tests, and the `#[cfg(test)]` line that keeps
+/// each out of the service.
+const TEST_ONLY: [(&str, &str, &str); 2] = [
+    (
+        "/iptv/src/livestart_bench/origin.rs",
+        "lib.rs",
+        "mod livestart_bench;",
+    ),
+    (
+        "/iptv/src/tuner/testsupport.rs",
+        "tuner.rs",
+        "pub(crate) mod testsupport;",
+    ),
+];
+
+#[test]
+fn the_fake_upstreams_are_never_built_into_the_service() {
+    let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../iptv/src");
+    for (file, parent, decl) in TEST_ONLY {
+        let text = std::fs::read_to_string(src.join(parent)).unwrap();
+        assert!(text.contains(&format!("#[cfg(test)]\n{decl}\n")), "{file}");
+    }
+}
+
 fn sources(dir: &std::path::Path, out: &mut Vec<(String, String)>) {
     for e in std::fs::read_dir(dir).unwrap().flatten() {
         let path = e.path();
@@ -733,6 +785,8 @@ fn sources(dir: &std::path::Path, out: &mut Vec<(String, String)>) {
             && !["/tests.rs", "/testsupport.rs", "/testpanel.rs"]
                 .iter()
                 .any(|t| name.ends_with(t))
+            && !name.contains("/src/dvr/tests/")
+            && !TEST_ONLY.iter().any(|(t, _, _)| name.ends_with(t))
         {
             let text = std::fs::read_to_string(&path).unwrap();
             // Up to the inline test module, if any.

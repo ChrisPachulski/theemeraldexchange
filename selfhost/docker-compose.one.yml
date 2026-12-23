@@ -97,6 +97,10 @@ services:
       XTREAM_USERNAME: "${XTREAM_USERNAME:-}"
       XTREAM_PASSWORD: "${XTREAM_PASSWORD:-}"
       DVR_ENABLED: "${DVR_ENABLED:-}"
+      # Antenna TV from a network tuner (HDHomeRun): its address. A search of
+      # the network (HDHOMERUN_DISCOVER) cannot leave this bridged network.
+      HDHOMERUN_HOSTS: "${HDHOMERUN_HOSTS:-}"
+      HDHOMERUN_DISCOVER: "${HDHOMERUN_DISCOVER:-0}"
 
   # ── PRIVATE remote access (EMERALD_REMOTE=1 sh install.sh) ───────────────
   # Tailscale Serve: https://<TS_HOSTNAME>.<your-tailnet>.ts.net, visible to

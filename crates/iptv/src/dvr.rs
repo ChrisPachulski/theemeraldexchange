@@ -1,186 +1,160 @@
-//! DVR (dvrRecordings.ts, dvrRecorder.ts, routes/dvr.ts): recordings of an
-//! IPTV live channel for a programme window, a 20 s scheduler that starts,
-//! stops and misses them, an ffmpeg recorder that copies the channel to
-//! `<DVR_DIR>/<id>.ts`, and the /api/dvr routes. A recording holds a provider
-//! connection like a live viewer, so it takes a tracker slot (kind live)
-//! under the upstream cap and defers while the cap is full. Mounted and
-//! scheduled only with DVR_ENABLED.
+//! DVR (dvrRecordings.ts, dvrRecorder.ts, routes/dvr.ts): recordings of a
+//! live channel for a programme window, the scheduler that starts, stops and
+//! misses them, and the /api/dvr routes. Mounted and scheduled only with
+//! DVR_ENABLED.
 //!
-//! An ffmpeg that dies inside the window (killed, crashed, upstream dropped)
-//! does not end the recording: the row stays `recording`, the slot is given
-//! back, and a later tick dials again after a growing delay ([`retry_delay`],
-//! at most [`MAX_DEATHS`] short-lived runs in a row). The new ffmpeg appends
-//! to the same file on the same timeline ([`resume_point`]).
+//! - `capture`: the recorder. A tuner (antenna) channel has one supervisor per
+//!   recording that keeps a capture running for the whole window, each attempt
+//!   in its own part file.
+//! - `provider`: how `capture` records a provider channel: one ffmpeg into one
+//!   file, resumed at its end after an interruption.
+//! - `journal`: the part files and the fsync'd journal beside them; coverage
+//!   (what was captured, what was not, and why).
+//! - `plan`: which recordings get a tuner when there are not enough (pure).
+//! - `rules`: series rules and the expander that turns the guide into
+//!   recordings.
+//! - `playback`: the parts served as one ranged resource.
+//! - `watch`: an antenna recording encoded for whoever is watching it.
 //!
 //! Hono keeps requireAuth, the live section, the rating cap and membership;
-//! this service checks the admin principal on schedule/delete and the
+//! this service checks the admin principal on every mutation and the
 //! recording token's kind and id on play.
 
-use std::collections::{HashMap, HashSet};
-use std::io::SeekFrom;
-use std::path::PathBuf;
-use std::process::Stdio;
-use std::sync::{Arc, Mutex};
+pub mod capture;
+pub mod journal;
+pub mod plan;
+pub mod playback;
+pub mod provider;
+pub mod rules;
+pub mod tsfix;
+pub(crate) mod watch;
+
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::path::{Path as FsPath, PathBuf};
 use std::time::Duration;
 
-use axum::body::{Body, Bytes};
+use axum::body::Bytes;
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use chrono::{DateTime, Utc};
 use emerald_contracts::stream_token::StreamKind;
-use media_core::launch::{self, Tool};
 use serde::Serialize;
 use serde_json::{Value, json};
 use sqlx::SqlitePool;
-use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncSeekExt, BufReader};
 use tokio::task::JoinHandle;
-use tokio_util::sync::CancellationToken;
 
 use crate::api::{
     ApiResult, AppState, Claims, Params, bad, db, error, js_date, js_number, json_ok, param,
     require_admin, sub_of,
 };
-use crate::concurrency::{Acquire, Kind, Tracker};
-use crate::config::Config;
-use crate::egress::FFMPEG_PROXIED_PROTOCOLS;
-use crate::remux::Remux;
-use crate::streams::{check_token, encode_uri_component};
-use crate::xtream::{Creds, iso};
+use crate::streams::check_token;
+use crate::xtream::iso;
 
-/// How often the scheduler runs (inside the tracker's 30 s idle sweep, so
-/// the heartbeat keeps a multi-hour recording's slot).
+pub use capture::FfmpegRecorder;
+use plan::Outcome;
+use playback::parse_range;
+pub use provider::{Output, build_record_args, live_url};
+
+/// How often the scheduler runs when nothing is recording or about to
+/// (inside the tracker's 30 s idle sweep, so the heartbeat keeps a slot).
 pub const TICK_EVERY: Duration = Duration::from_secs(20);
-/// SIGTERM, then SIGKILL after this if ffmpeg is still running.
-const KILL_GRACE: Duration = Duration::from_secs(5);
-/// ffmpeg traps SIGTERM, finishes the file and exits with this code (no
-/// signal); measured on ffmpeg 7/8.
-const FFMPEG_SIGNALLED_EXIT: i32 = 255;
+/// How often it runs while a tuner channel is being recorded: every second its
+/// capture is down is air time lost. A provider channel's redials keep to
+/// [`TICK_EVERY`].
+pub const ACTIVE_TICK: Duration = Duration::from_secs(1);
 
-/// A recorder whose file is still missing or empty this long after its spawn
-/// is stuck before its first write (connect and probe take a few seconds): it
-/// is stopped and the next tick dials again while the window is open.
-const FIRST_BYTES: Duration = Duration::from_secs(30);
-/// The error of a recording that ended with no file or an empty one.
+/// How long before a tuner recording's start its channel is asked for, so
+/// that the tuner has tuned and locked and a key picture is in hand when the
+/// recording starts. The early hold is one any viewer or other recording can
+/// take (see [`Recorder::prepare`]); it is no part of the recording's window.
+pub const TUNE_LEAD_MS: i64 = 15_000;
+/// The rule expander also runs this often, guide change or not.
+const EXPAND_EVERY: Duration = Duration::from_secs(15 * 60);
+
+/// Start this early and end this late on a tuner channel unless the
+/// recording or rule says otherwise. A provider channel gets no padding it
+/// was not asked for (see `schedule`).
+pub const DEFAULT_PAD_START_SECS: i64 = 60;
+pub const DEFAULT_PAD_STOP_SECS: i64 = 180;
+/// Extra end time for a sports or live programme, and its ceiling.
+pub const DEFAULT_EXTEND_SECS: i64 = 3600;
+pub const MAX_EXTEND_SECS: i64 = 3 * 3600;
+pub const MAX_PAD_SECS: i64 = 3600;
+/// Gaps in the programme window up to this long (the connect at the start, a
+/// handover between parts) do not make a recording `partial`.
+pub const PARTIAL_TOLERANCE_SECS: f64 = 2.0;
+/// The error of a recording that ended with nothing on disk.
 const NO_MEDIA: &str = "ffmpeg recorded no media (file missing or empty)";
 
-/// Whether a recording's file exists and holds bytes. ffmpeg writes nothing
-/// (not even the mpegts tables) before its first copied packet, so a non-empty
-/// file is one with media in it. A resumed recording appends to it, so media
-/// recorded before an interruption counts too.
-async fn has_media(path: impl AsRef<std::path::Path>) -> bool {
-    file_len(path).await > 0
+/// Whether `path` (a directory of parts, or a single file) holds any bytes.
+fn has_media(path: &str) -> bool {
+    let path = FsPath::new(path);
+    std::fs::metadata(path).is_ok_and(|m| {
+        if m.is_dir() {
+            journal::list_parts(path).iter().any(|p| p.bytes > 0)
+        } else {
+            m.len() > 0
+        }
+    })
 }
 
-async fn file_len(path: impl AsRef<std::path::Path>) -> u64 {
-    tokio::fs::metadata(path)
-        .await
-        .map_or(0, |m| if m.is_file() { m.len() } else { 0 })
-}
+/// ffmpeg's own `-t` is this far past the window: the supervisor stops a
+/// capture when its window closes (and the window can grow while it runs), so
+/// this only bounds an ffmpeg nobody is supervising.
+const ORPHAN_BOUND_SECS: u64 = MAX_EXTEND_SECS as u64 + 60;
+/// How long ffmpeg analyses a tuner's stream before its first write
+/// (microseconds).
+const ANALYZE_US: &str = "2000000";
 
-/// Deaths in a row, none after a healthy run, that end a recording early: the
-/// provider blocks accounts that keep reconnecting.
-const MAX_DEATHS: u32 = 8;
-/// A recorder that ran this long before it died starts the count over.
-const HEALTHY_RUN: chrono::Duration = chrono::Duration::minutes(5);
-/// A clean exit this close to the end of the window is the end of the
-/// recording: ffmpeg counts `-t` in stream time, and a feed that opens with a
-/// burst reaches it a little early. Any earlier, the upstream hung up.
-const END_SLACK_MS: f64 = 30_000.0;
-
-/// The wait before the redial that follows death number `deaths` (1-based):
-/// 10 s doubling to 5 minutes. The scheduler tick rounds it up.
-fn retry_delay(deaths: u32) -> chrono::Duration {
-    chrono::Duration::seconds((10i64 << deaths.saturating_sub(1).min(5)).min(300))
-}
-
-const TS_PACKET: usize = 188;
-/// How much of the file's end is searched for its last timestamp: seconds of
-/// even a UHD channel.
-const PTS_TAIL: u64 = 4 << 20;
-/// ffmpeg's mpegts muxer stamps its first packet 1.4 s after the output
-/// offset; starting that much earlier leaves a tenth of a second at the join.
-const MUX_LEAD_SECS: f64 = 1.3;
-
-/// Where the next ffmpeg continues an interrupted recording.
-struct ResumePoint {
-    /// Length of what is kept, in whole TS packets.
-    len: u64,
-    /// `-output_ts_offset` that puts the new packets after the kept ones.
-    /// None: the kept part carries no timestamp.
-    offset_secs: Option<f64>,
-}
-
-/// None when `path` holds nothing to continue. Only looks; see [`append_to`].
-fn resume_point(path: &std::path::Path) -> std::io::Result<Option<ResumePoint>> {
-    use std::io::{Read, Seek};
-    let mut f = match std::fs::File::open(path) {
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        f => f?,
-    };
-    let len = f.metadata()?.len();
-    let len = len - len % TS_PACKET as u64;
-    if len == 0 {
-        return Ok(None);
-    }
-    let tail = len.min(PTS_TAIL - PTS_TAIL % TS_PACKET as u64);
-    f.seek(SeekFrom::Start(len - tail))?;
-    let mut buf = Vec::new();
-    f.take(tail).read_to_end(&mut buf)?;
-    let last = buf
-        .chunks_exact(TS_PACKET)
-        .filter_map(packet_pts)
-        .reduce(f64::max);
-    Ok(Some(ResumePoint {
-        len,
-        offset_secs: last.map(|pts| (pts - MUX_LEAD_SECS).max(0.0)),
-    }))
-}
-
-/// The file opened for appending, its half-written last packet cut off.
-fn append_to(path: &std::path::Path, len: u64) -> std::io::Result<std::fs::File> {
-    let f = std::fs::OpenOptions::new().append(true).open(path)?;
-    f.set_len(len)?;
-    Ok(f)
-}
-
-/// Seconds of the PTS in a TS packet that starts an audio or video PES.
-fn packet_pts(p: &[u8]) -> Option<f64> {
-    // Sync byte, payload_unit_start, payload present.
-    if p[0] != 0x47 || p[1] & 0x40 == 0 || p[3] & 0x10 == 0 {
-        return None;
-    }
-    let skip = if p[3] & 0x20 != 0 {
-        1 + p[4] as usize
-    } else {
-        0
-    };
-    let pes = p.get(4 + skip..)?;
-    let av = matches!(pes.get(3)?, 0xBD | 0xC0..=0xEF);
-    if pes[..3] != [0, 0, 1] || !av || pes.get(7)? & 0x80 == 0 {
-        return None;
-    }
-    let b: Vec<u64> = pes.get(9..14)?.iter().map(|b| u64::from(*b)).collect();
-    let pts = (b[0] >> 1 & 7) << 30 | b[1] << 22 | (b[2] >> 1) << 15 | b[3] << 7 | b[4] >> 1;
-    Some(pts as f64 / 90_000.0)
-}
-
-#[derive(Clone, Debug, Serialize, sqlx::FromRow)]
+#[derive(Clone, Debug, Default, Serialize, sqlx::FromRow)]
 pub struct Recording {
     pub id: String,
     pub channel_stream_id: i64,
     pub channel_name: String,
     pub title: String,
+    /// The hard programme time. Padding and extension are extra.
     pub start_utc: String,
     pub stop_utc: String,
     /// scheduled | recording | completed | failed | missed | cancelled
     pub status: String,
+    /// The recording's file, or a tuner recording's directory of parts.
     pub file_path: Option<String>,
     pub error: Option<String>,
     pub created_at: String,
     pub updated_at: String,
+    pub pad_start_secs: i64,
+    pub pad_stop_secs: i64,
+    /// Live-event extension, on top of the end padding.
+    pub extend_secs: i64,
+    pub priority: i64,
+    /// Keep-last-N retention never deletes it.
+    pub protected: bool,
+    pub rule_id: Option<String>,
+    pub program_key: Option<String>,
+    #[serde(skip)]
+    pub epg_channel_id: Option<String>,
+    #[serde(skip)]
+    pub series_key: Option<String>,
+    #[serde(skip)]
+    pub program_id: Option<String>,
+    pub sub_title: Option<String>,
+    pub season: Option<i64>,
+    pub episode: Option<i64>,
+    pub original_air_date: Option<String>,
+    pub is_live: bool,
+    /// Wall-clock seconds on disk, padding included.
+    pub captured_secs: Option<f64>,
+    /// Seconds of the programme window that are not on disk.
+    pub gap_secs: Option<f64>,
+    pub bytes: Option<i64>,
+    /// Completed, but with more than a moment of the programme missing.
+    pub partial: bool,
+    #[serde(skip)]
+    pub coverage_json: Option<String>,
 }
 
+#[derive(Clone, Debug, Default)]
 pub struct NewRecording {
     /// JS `Number(body.channel_stream_id)`; validated as a positive integer.
     pub channel_stream_id: f64,
@@ -188,6 +162,15 @@ pub struct NewRecording {
     pub title: String,
     pub start_utc: String,
     pub stop_utc: String,
+    /// None takes the default.
+    pub pad_start_secs: Option<i64>,
+    pub pad_stop_secs: Option<i64>,
+    /// None extends a live or sports programme by the default and nothing else.
+    pub extend_secs: Option<i64>,
+    pub priority: i64,
+    pub rule_id: Option<String>,
+    /// The guide row it records, when one is known.
+    pub programme: Option<rules::GuideRow>,
 }
 
 /// `Date.parse` in ms, NaN when unparseable, so comparisons behave as in JS.
@@ -197,6 +180,48 @@ fn ms(s: &str) -> f64 {
 
 fn now_ms(now: DateTime<Utc>) -> f64 {
     now.timestamp_millis() as f64
+}
+
+pub(crate) fn ms_i(s: &str) -> Option<i64> {
+    js_date(s).map(|d| d.timestamp_millis())
+}
+
+pub(crate) fn from_ms(ms: i64) -> DateTime<Utc> {
+    DateTime::from_timestamp_millis(ms).unwrap_or_default()
+}
+
+impl Recording {
+    /// The hard programme window in ms; None when a time does not parse.
+    pub fn hard(&self) -> Option<(i64, i64)> {
+        Some((ms_i(&self.start_utc)?, ms_i(&self.stop_utc)?))
+    }
+
+    /// Soft time in ms: (start padding, end padding plus extension).
+    pub fn soft(&self) -> (i64, i64) {
+        (
+            self.pad_start_secs.max(0) * 1000,
+            (self.pad_stop_secs.max(0) + self.extend_secs.max(0)) * 1000,
+        )
+    }
+}
+
+/// The set of interchangeable tuners a channel is recorded through: the
+/// provider account for an Xtream channel, the device for a tuner channel.
+pub fn source_group(channel_stream_id: i64) -> String {
+    if crate::tuner::is_tuner_id(channel_stream_id) {
+        // Every id of one device shares this quotient (see `tuner`).
+        format!("tuner:{}", channel_stream_id / crate::tuner::DEVICE_SPAN)
+    } else {
+        PROVIDER_GROUP.to_string()
+    }
+}
+
+/// The source group of every Xtream channel: one provider account.
+pub const PROVIDER_GROUP: &str = "provider";
+
+/// The source group of the tuner device in registry slot `slot`.
+pub fn device_group(slot: i64) -> String {
+    source_group(crate::tuner::device_range(slot).0)
 }
 
 /// A stable error code, or None when the recording can be scheduled.
@@ -228,6 +253,16 @@ pub fn validate(
     if stop <= now_ms(now) {
         return Some("already_ended");
     }
+    if [input.pad_start_secs, input.pad_stop_secs]
+        .iter()
+        .flatten()
+        .any(|p| !(0..=MAX_PAD_SECS).contains(p))
+        || input
+            .extend_secs
+            .is_some_and(|e| !(0..=MAX_EXTEND_SECS).contains(&e))
+    {
+        return Some("invalid_padding");
+    }
     // A second recording of one channel would need its own provider
     // connection and write a second copy of the same stream.
     if existing.iter().any(|(s, e)| ms(s) < stop && start < ms(e)) {
@@ -236,35 +271,222 @@ pub fn validate(
     None
 }
 
+// ---- planning ---------------------------------------------------------------------
+
+/// The planner's view of pending and in-progress recordings. `alternates`
+/// gives a recording's other showings (the rule expander knows them).
+pub fn plan_items(
+    rows: &[Recording],
+    alternates: &HashMap<String, Vec<plan::Airing>>,
+) -> Vec<plan::Item> {
+    rows.iter()
+        .filter_map(|r| {
+            let (start, stop) = r.hard()?;
+            let (pad_start, pad_stop) = r.soft();
+            let mut airings = vec![plan::Airing {
+                channel: r.channel_stream_id,
+                group: source_group(r.channel_stream_id),
+                start,
+                stop,
+            }];
+            airings.extend(alternates.get(&r.id).into_iter().flatten().cloned());
+            Some(plan::Item {
+                id: r.id.clone(),
+                priority: r.priority,
+                active: r.status == "recording",
+                pad_start,
+                pad_stop,
+                airings,
+            })
+        })
+        .collect()
+}
+
+/// Where else each not-yet-started recording could be made at the same time:
+/// the same channel on another tuner device, as `(airing, stream id, name)`.
+pub(crate) type Elsewhere = HashMap<String, Vec<(plan::Airing, i64, String)>>;
+
+pub(crate) async fn elsewhere<R: Recorder>(recorder: &R, rows: &[Recording]) -> Elsewhere {
+    let mut out = Elsewhere::new();
+    for r in rows.iter().filter(|r| r.status == "scheduled") {
+        let Some((start, stop)) = r.hard() else {
+            continue;
+        };
+        let others: Vec<(plan::Airing, i64, String)> = recorder
+            .elsewhere(r.channel_stream_id)
+            .await
+            .into_iter()
+            .map(|(id, name)| {
+                let airing = plan::Airing {
+                    channel: id,
+                    group: source_group(id),
+                    start,
+                    stop,
+                };
+                (airing, id, name)
+            })
+            .collect();
+        if !others.is_empty() {
+            out.insert(r.id.clone(), others);
+        }
+    }
+    out
+}
+
+fn airings_of(other: &Elsewhere) -> HashMap<String, Vec<plan::Airing>> {
+    other
+        .iter()
+        .map(|(id, v)| (id.clone(), v.iter().map(|(a, _, _)| a.clone()).collect()))
+        .collect()
+}
+
+/// Point a scheduled recording at the same channel on another device.
+/// A recording that lost because its tuner device is gone (its source group
+/// has no tuner at all) says so, instead of the generic "no tuner".
+pub(crate) fn name_removed(
+    rows: &[Recording],
+    decided: &mut BTreeMap<String, Outcome>,
+    capacity: impl Fn(&str) -> usize,
+) {
+    for r in rows {
+        if crate::tuner::is_tuner_id(r.channel_stream_id)
+            && capacity(&source_group(r.channel_stream_id)) == 0
+            && let Some(Outcome::Lose { lost_to, reason }) = decided.get_mut(&r.id)
+        {
+            *lost_to = None;
+            *reason = plan::TUNER_REMOVED;
+        }
+    }
+}
+
+/// What the row of a recording that could not be made for that reason says.
+pub const TUNER_REMOVED_ERROR: &str = capture::TUNER_REMOVED;
+
+pub(crate) async fn rechannel(
+    pool: &SqlitePool,
+    rec: &mut Recording,
+    stream_id: i64,
+    name: &str,
+    now: DateTime<Utc>,
+) -> sqlx::Result<()> {
+    sqlx::query(
+        "UPDATE dvr_recordings SET channel_stream_id = ?, channel_name = ?, updated_at = ?
+          WHERE id = ? AND status = 'scheduled'",
+    )
+    .bind(stream_id)
+    .bind(name)
+    .bind(iso(now))
+    .bind(&rec.id)
+    .execute(pool)
+    .await?;
+    rec.channel_stream_id = stream_id;
+    rec.channel_name = name.to_string();
+    Ok(())
+}
+
 #[derive(Debug, Default)]
 pub struct Plan {
     /// Open windows that want ffmpeg: due `scheduled` rows, and `recording`
     /// rows (tick skips the ones the recorder is running, so an orphan left
-    /// by a restart resumes).
+    /// by a restart resumes). Best-ranked first.
     pub to_start: Vec<Recording>,
     /// `recording` rows whose window closed.
     pub to_stop: Vec<Recording>,
-    /// `scheduled` rows whose window passed unstarted.
+    /// `scheduled` rows whose programme passed unstarted.
     pub to_miss: Vec<Recording>,
+    /// `scheduled` tuner rows that start within [`TUNE_LEAD_MS`].
+    pub to_prepare: Vec<Recording>,
+    /// `recording` rows that lost their tuner to a higher priority: capture
+    /// stops, the row stays resumable.
+    pub to_suspend: Vec<Recording>,
+    /// When each started or running window ends (ms): the hard stop plus the
+    /// soft time it was granted.
+    pub until: HashMap<String, i64>,
+    /// When the next pending window opens (ms).
+    pub next_due: Option<i64>,
 }
 
-pub fn plan_transitions(now: DateTime<Utc>, rows: Vec<Recording>) -> Plan {
-    let now = now_ms(now);
+/// What to do now, given what the planner decided for each row.
+pub fn transitions(
+    now: DateTime<Utc>,
+    rows: Vec<Recording>,
+    decided: &BTreeMap<String, Outcome>,
+) -> Plan {
+    let now = now.timestamp_millis();
     let mut plan = Plan::default();
     for r in rows {
-        let (start, stop) = (ms(&r.start_utc), ms(&r.stop_utc));
-        match r.status.as_str() {
-            "scheduled" if stop <= now => plan.to_miss.push(r),
-            "scheduled" if start <= now => plan.to_start.push(r),
-            "recording" if stop <= now => plan.to_stop.push(r),
-            "recording" => plan.to_start.push(r),
+        let Some((_, hard_stop)) = r.hard() else {
+            continue;
+        };
+        let placed = decided.get(&r.id).and_then(Outcome::placed);
+        match (r.status.as_str(), placed) {
+            ("scheduled", _) if hard_stop <= now => plan.to_miss.push(r),
+            ("scheduled", Some(p)) if p.start <= now => {
+                plan.until.insert(r.id.clone(), p.stop);
+                plan.to_start.push(r);
+            }
+            ("scheduled", Some(p)) => {
+                // A tuner channel is asked for ahead of time; the tick that
+                // starts the recording is still the one at its start.
+                let lead = if crate::tuner::is_tuner_id(r.channel_stream_id) {
+                    TUNE_LEAD_MS
+                } else {
+                    0
+                };
+                let due = if p.start - lead <= now {
+                    p.start
+                } else {
+                    p.start - lead
+                };
+                plan.next_due = Some(plan.next_due.map_or(due, |d: i64| d.min(due)));
+                if lead > 0 && due == p.start {
+                    plan.to_prepare.push(r);
+                }
+            }
+            ("recording", Some(p)) if p.stop <= now => plan.to_stop.push(r),
+            ("recording", Some(p)) => {
+                plan.until.insert(r.id.clone(), p.stop);
+                plan.to_start.push(r);
+            }
+            ("recording", None) if hard_stop <= now => plan.to_stop.push(r),
+            ("recording", None) => plan.to_suspend.push(r),
             _ => {}
         }
     }
+    plan.to_start.sort_by(|a, b| {
+        (std::cmp::Reverse(a.priority), &a.start_utc, &a.id).cmp(&(
+            std::cmp::Reverse(b.priority),
+            &b.start_utc,
+            &b.id,
+        ))
+    });
     plan
 }
 
+/// [`transitions`] with a tuner for everything: each row's own padded window.
+pub fn plan_transitions(now: DateTime<Utc>, rows: Vec<Recording>) -> Plan {
+    let decided = plan::assign(&plan_items(&rows, &HashMap::new()), &|_: &str| usize::MAX);
+    transitions(now, rows, &decided)
+}
+
 // ---- db ---------------------------------------------------------------------------
+
+/// Every column of a recording, named, never a star: a pool connection that
+/// loaded the schema before a migration added columns would prepare the star
+/// with the old column count, and sqlx then indexes past its column list
+/// when SQLite re-prepares at the first step (a worker-thread panic, seen on
+/// the first query after migrating). A named column that the stale schema
+/// lacks makes SQLite reload the schema at prepare instead.
+const COLUMNS: &str = "id, channel_stream_id, channel_name, title, start_utc, stop_utc, status, \
+     file_path, error, created_at, updated_at, pad_start_secs, pad_stop_secs, extend_secs, \
+     priority, protected, rule_id, program_key, epg_channel_id, series_key, program_id, \
+     sub_title, season, episode, original_air_date, is_live, captured_secs, gap_secs, bytes, \
+     partial, coverage_json";
+
+/// Recordings matching `tail` (a WHERE/ORDER BY clause with `?` binds).
+pub(crate) fn select(tail: &str) -> sqlx::AssertSqlSafe<String> {
+    sqlx::AssertSqlSafe(format!("SELECT {COLUMNS} FROM dvr_recordings {tail}"))
+}
 
 pub async fn schedule(
     pool: &SqlitePool,
@@ -273,10 +495,33 @@ pub async fn schedule(
 ) -> sqlx::Result<Recording> {
     let id = ulid::Ulid::generate().to_string();
     let now = iso(now);
+    let p = input.programme.as_ref();
+    let ep = p.map(rules::Episode::of);
+    // Padding and the live-event extension that nobody asked for are for
+    // tuner channels only. On a provider channel every extra minute holds
+    // one of the account's few connections, which can keep a viewer out, so
+    // there they apply only when the client or the rule sends them.
+    let antenna = crate::tuner::is_tuner_id(input.channel_stream_id as i64);
+    let (pad_start, pad_stop) = if antenna {
+        (DEFAULT_PAD_START_SECS, DEFAULT_PAD_STOP_SECS)
+    } else {
+        (0, 0)
+    };
+    // Sports and live events run over: give them room unless told otherwise.
+    let extend = input.extend_secs.unwrap_or_else(|| {
+        if antenna && p.is_some_and(rules::GuideRow::runs_over) {
+            DEFAULT_EXTEND_SECS
+        } else {
+            0
+        }
+    });
     sqlx::query(
         "INSERT INTO dvr_recordings
-           (id, channel_stream_id, channel_name, title, start_utc, stop_utc, status, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, 'scheduled', ?, ?)",
+           (id, channel_stream_id, channel_name, title, start_utc, stop_utc, status, created_at,
+            updated_at, pad_start_secs, pad_stop_secs, extend_secs, priority, rule_id, program_key,
+            epg_channel_id, series_key, program_id, sub_title, season, episode, original_air_date,
+            is_live)
+         VALUES (?, ?, ?, ?, ?, ?, 'scheduled', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
     )
     .bind(&id)
     .bind(input.channel_stream_id as i64)
@@ -286,15 +531,28 @@ pub async fn schedule(
     .bind(&input.stop_utc)
     .bind(&now)
     .bind(&now)
+    .bind(input.pad_start_secs.unwrap_or(pad_start))
+    .bind(input.pad_stop_secs.unwrap_or(pad_stop))
+    .bind(extend.clamp(0, MAX_EXTEND_SECS))
+    .bind(input.priority)
+    .bind(&input.rule_id)
+    .bind(ep.as_ref().map(rules::Episode::key))
+    .bind(p.map(|p| &p.channel_id))
+    .bind(p.and_then(|p| p.series_id.as_ref()))
+    .bind(p.and_then(|p| p.program_id.as_ref()))
+    .bind(p.and_then(|p| p.sub_title.as_ref()))
+    .bind(p.and_then(|p| p.season))
+    .bind(p.and_then(|p| p.episode))
+    .bind(p.and_then(|p| p.original_air_date.as_ref()))
+    .bind(p.is_some_and(|p| p.is_live))
     .execute(pool)
     .await?;
-    sqlx::query_as("SELECT * FROM dvr_recordings WHERE id = ?")
+    sqlx::query_as(select("WHERE id = ?"))
         .bind(&id)
         .fetch_one(pool)
         .await
 }
 
-/// Newest scheduled first.
 /// Recordings starting this soon already count: a restart must not cost the
 /// first minutes of a programme.
 const SOON: chrono::TimeDelta = chrono::TimeDelta::minutes(20);
@@ -303,7 +561,7 @@ const SOON: chrono::TimeDelta = chrono::TimeDelta::minutes(20);
 /// database file by a process that is not the service. No file: no DVR.
 pub async fn recording_soon(db_path: &str) -> sqlx::Result<bool> {
     use sqlx::ConnectOptions;
-    if !std::path::Path::new(db_path).exists() {
+    if !FsPath::new(db_path).exists() {
         return Ok(false);
     }
     let mut conn = sqlx::sqlite::SqliteConnectOptions::new()
@@ -312,32 +570,44 @@ pub async fn recording_soon(db_path: &str) -> sqlx::Result<bool> {
         .busy_timeout(Duration::from_secs(5))
         .connect()
         .await?;
-    let rows: Vec<Recording> =
-        sqlx::query_as("SELECT * FROM dvr_recordings WHERE status IN ('scheduled','recording')")
-            .fetch_all(&mut conn)
-            .await?;
+    let rows: Vec<Recording> = sqlx::query_as(select("WHERE status IN ('scheduled','recording')"))
+        .fetch_all(&mut conn)
+        .await?;
     let _ = sqlx::Connection::close(conn).await;
     let now = Utc::now();
-    Ok(rows
-        .iter()
-        .any(|r| now_ms(now + SOON) >= ms(&r.start_utc) && now_ms(now) < ms(&r.stop_utc)))
+    Ok(rows.iter().any(|r| {
+        // Padding is recorded too.
+        let (before, after) = r.soft();
+        now_ms(now + SOON) >= ms(&r.start_utc) - before as f64
+            && now_ms(now) < ms(&r.stop_utc) + after as f64
+    }))
 }
 
+/// Newest scheduled first.
 pub async fn list(pool: &SqlitePool) -> sqlx::Result<Vec<Recording>> {
-    sqlx::query_as("SELECT * FROM dvr_recordings ORDER BY start_utc DESC")
+    sqlx::query_as(select("ORDER BY start_utc DESC"))
         .fetch_all(pool)
         .await
 }
 
+/// Rows that hold or will hold a tuner.
+pub async fn pending(pool: &SqlitePool) -> sqlx::Result<Vec<Recording>> {
+    sqlx::query_as(select(
+        "WHERE status IN ('scheduled','recording') ORDER BY start_utc DESC",
+    ))
+    .fetch_all(pool)
+    .await
+}
+
 pub async fn get_recording(pool: &SqlitePool, id: &str) -> sqlx::Result<Option<Recording>> {
-    sqlx::query_as("SELECT * FROM dvr_recordings WHERE id = ?")
+    sqlx::query_as(select("WHERE id = ?"))
         .bind(id)
         .fetch_optional(pool)
         .await
 }
 
 /// Cancel a scheduled/recording row, delete a terminal one; None when the id
-/// is unknown. The caller stops ffmpeg and removes the file.
+/// is unknown. The caller stops ffmpeg and removes the files.
 pub async fn cancel(
     pool: &SqlitePool,
     id: &str,
@@ -386,57 +656,253 @@ pub async fn mark_status(
     Ok(())
 }
 
+/// Remove what a recording has on disk: a tuner recording's directory of parts
+/// under `dvr_dir` (never any other directory, whatever the row says), or a
+/// provider recording's single file. Best-effort: a stranded
+/// file is a leak, not a failure.
+pub(crate) async fn remove_files(dvr_dir: &FsPath, rec: &Recording) {
+    let plain_id = !rec.id.is_empty() && rec.id.bytes().all(|b| b.is_ascii_alphanumeric());
+    let dir = dvr_dir.join(&rec.id);
+    if plain_id && tokio::fs::metadata(&dir).await.is_ok_and(|m| m.is_dir()) {
+        let _ = tokio::fs::remove_dir_all(&dir).await;
+    }
+    if let Some(stored) = &rec.file_path {
+        let path = recorded_file(dvr_dir, stored);
+        if tokio::fs::metadata(&path).await.is_ok_and(|m| m.is_file()) {
+            let _ = tokio::fs::remove_file(path).await;
+        }
+    }
+}
+
+/// Where a recording is now. Its row holds the path of the day it was made;
+/// v0.9.0 stored one relative to another container's folder. The file name is
+/// the recording's id, so the same name in today's folder is the same file.
+fn recorded_file(dvr_dir: &FsPath, stored: &str) -> PathBuf {
+    let stored = FsPath::new(stored);
+    match stored.file_name() {
+        Some(name) if !stored.exists() => dvr_dir.join(name),
+        _ => stored.to_path_buf(),
+    }
+}
+
 // ---- recorder ---------------------------------------------------------------------
 
 /// What `tick` drives; the ffmpeg one is [`FfmpegRecorder`], tests use a fake.
 pub trait Recorder: Send + Sync {
-    /// Begin recording: the file being written, `Ok(None)` when deferred (no
-    /// free provider connection; the next tick retries while the window is
-    /// open), or the error that fails the row.
-    fn start(&self, rec: &Recording) -> Result<Option<String>, String>;
-    /// Resolves once the recording has really stopped (ffmpeg exited) and its
-    /// outcome is written. An unknown id resolves at once.
+    /// Begin (or resume) capturing until `until`: where it is being written,
+    /// `Ok(None)` when deferred (no free provider connection; the next tick
+    /// retries while the window is open), or the error that fails the row.
+    fn start(
+        &self,
+        rec: &Recording,
+        until: DateTime<Utc>,
+    ) -> impl Future<Output = Result<Option<String>, String>> + Send;
+    /// Interrupt the capture (a cancel, a lost tuner, shutdown). Resolves once
+    /// it has really stopped. The row stays resumable unless it was
+    /// cancelled. An unknown id resolves at once.
     fn stop(&self, id: &str) -> impl Future<Output = ()> + Send;
+    /// The window has closed: stop capturing and write the outcome. Also
+    /// settles a recording nothing is capturing (the service was down when
+    /// its window closed) from what is on disk.
+    fn finish(&self, id: &str) -> impl Future<Output = ()> + Send {
+        self.stop(id)
+    }
+    /// Hand the running capture of `from` to `to`, the next recording of the
+    /// same channel, without reconnecting: `from` is finished, `to` carries
+    /// on in the same stream, and nothing is lost between them. Returns where
+    /// `to` is being written, or None when it cannot be done (the caller
+    /// finishes one and starts the other instead).
+    fn hand_over(
+        &self,
+        _from: &str,
+        _to: &Recording,
+        _until: DateTime<Utc>,
+    ) -> impl Future<Output = Option<String>> + Send {
+        async { None }
+    }
+    /// The window of a running capture now ends at `until`.
+    fn extend(&self, _id: &str, _until: DateTime<Utc>) {}
     fn running(&self) -> HashSet<String>;
     /// Keep in-flight recordings' upstream slots alive between ticks.
     fn heartbeat(&self) {}
-    /// The window closed: forget any pending redial, and say what the last
-    /// recorder died of when one was pending.
-    fn end_gap(&self, _id: &str) -> Option<String> {
+    /// Tuners the source group can record on at once (`plan::Capacity`).
+    fn capacity(&self, _group: &str) -> usize {
+        usize::MAX
+    }
+    /// Re-read what `capacity` answers from (the tuner registry). Called
+    /// before each planning pass.
+    fn refresh(&self) -> impl Future<Output = ()> + Send {
+        async {}
+    }
+    /// `soon` are the tuner recordings about to start, all of them: have
+    /// their channels tuned if a tuner is free for it, and let go of any
+    /// channel held for a recording that is not in the list. Never at the
+    /// cost of a viewer or of another recording.
+    fn prepare(&self, _soon: &[Recording]) -> impl Future<Output = ()> + Send {
+        async {}
+    }
+    /// The same channel on other source groups (the same guide number on
+    /// another tuner device): `(stream id, channel name)`. The planner may
+    /// record there instead.
+    fn elsewhere(&self, _stream_id: i64) -> impl Future<Output = Vec<(i64, String)>> + Send {
+        async { Vec::new() }
+    }
+    /// Resolves when the schedule changed under the scheduler (something was
+    /// scheduled, edited or cancelled), so it ticks now instead of after its
+    /// sleep: a recording that starts in five seconds must not wait twenty.
+    fn woken(&self) -> impl Future<Output = ()> + Send {
+        std::future::pending()
+    }
+    /// Where recordings live, for retention deletes.
+    fn dvr_dir(&self) -> Option<PathBuf> {
         None
     }
 }
 
-/// One scheduler pass. Stopping awaits the recorder, so `completed` is never
-/// written while ffmpeg still holds the file; the recorder's exit handler
-/// writes the real outcome and the write here only backstops a row still
-/// `recording` (an orphan whose window closed while the service was down):
-/// `completed` over the file it left, `failed` when there is none. The same
-/// for a recording whose window closed before its next redial.
+/// What a tick left behind, for the scheduler's next sleep.
+#[derive(Debug, Default)]
+pub struct TickInfo {
+    /// Windows open now (capturing, or waiting for a tuner).
+    pub active: usize,
+    /// Those of them on a tuner channel.
+    pub antenna: usize,
+    /// When the next pending window opens.
+    pub next_due: Option<DateTime<Utc>>,
+}
+
+/// One scheduler pass. Closed windows are finished first (a tuner freed here
+/// is one a start below can take), and finishing awaits the recorder, so
+/// `completed` is never written while ffmpeg still holds the file; the
+/// recorder writes the real outcome and the write here only backstops a row
+/// still `recording`. A resumed recording captures the rest of its window
+/// into a new part beside the ones it has.
 pub async fn tick<R: Recorder>(
     pool: &SqlitePool,
     recorder: &R,
     now: DateTime<Utc>,
-) -> sqlx::Result<()> {
-    let rows: Vec<Recording> = sqlx::query_as(
-        "SELECT * FROM dvr_recordings WHERE status IN ('scheduled','recording') ORDER BY start_utc DESC",
-    )
-    .fetch_all(pool)
-    .await?;
-    let plan = plan_transitions(now, rows);
+) -> sqlx::Result<TickInfo> {
+    recorder.refresh().await;
+    let mut rows = pending(pool).await?;
+    let other = elsewhere(recorder, &rows).await;
+    let mut decided = plan::assign(&plan_items(&rows, &airings_of(&other)), &|g: &str| {
+        recorder.capacity(g)
+    });
+    name_removed(&rows, &mut decided, |g| recorder.capacity(g));
+    // A recording with no tuner on its own device and one on another that
+    // carries the channel is made there.
+    for r in rows.iter_mut() {
+        if let Some(p) = decided.get(&r.id).and_then(Outcome::placed)
+            && p.airing > 0
+            && let Some((_, id, name)) = other.get(&r.id).and_then(|o| o.get(p.airing - 1))
+        {
+            rechannel(pool, r, *id, name, now).await?;
+        }
+    }
+    let pending_ids: HashSet<String> = rows.iter().map(|r| r.id.clone()).collect();
+    let plan = transitions(now, rows, &decided);
+    recorder.prepare(&plan.to_prepare).await;
     let running = recorder.running();
+    // A capture whose row is no longer one to record (cancelled or deleted
+    // by a request that did not reach the recorder, or while it was being
+    // started): nobody else would ever stop it.
+    for id in running.iter().filter(|id| !pending_ids.contains(*id)) {
+        tracing::warn!(
+            recording_id = id,
+            "stopping a capture with no pending recording"
+        );
+        recorder.stop(id).await;
+    }
 
-    for r in plan.to_start {
-        if running.contains(&r.id) {
+    // Back to back on one channel with no second tuner: the capture that is
+    // running carries straight on into the next recording.
+    let mut handed: HashSet<String> = HashSet::new();
+    for a in plan.to_stop.iter().filter(|a| running.contains(&a.id)) {
+        let next = plan.to_start.iter().find(|b| {
+            b.status == "scheduled"
+                && b.channel_stream_id == a.channel_stream_id
+                && !running.contains(&b.id)
+                && !handed.contains(&b.id)
+        });
+        let Some(b) = next else {
+            continue;
+        };
+        let until = from_ms(plan.until[&b.id]);
+        if let Some(path) = recorder.hand_over(&a.id, b, until).await {
+            let marked = sqlx::query(
+                "UPDATE dvr_recordings SET status='recording', file_path=?, error=NULL, updated_at=?
+                  WHERE id=? AND status IN ('scheduled','recording')",
+            )
+            .bind(path)
+            .bind(iso(now))
+            .bind(&b.id)
+            .execute(pool)
+            .await?
+            .rows_affected();
+            if marked == 0 {
+                // Cancelled or deleted while the capture was being handed on.
+                recorder.stop(&b.id).await;
+            }
+            handed.insert(a.id.clone());
+            handed.insert(b.id.clone());
+        }
+    }
+    for r in &plan.to_stop {
+        if handed.contains(&r.id) {
             continue;
         }
-        // A cancel since the rows were read (stops above can take seconds)
-        // must not open a provider connection.
+        recorder.finish(&r.id).await;
+        let Some(row) = get_recording(pool, &r.id).await? else {
+            continue;
+        };
+        if row.status == "recording" {
+            if row.file_path.as_deref().is_some_and(has_media) {
+                mark_status(pool, &r.id, "completed", None, None, now).await?;
+            } else {
+                mark_status(pool, &r.id, "failed", None, Some(NO_MEDIA), now).await?;
+            }
+        }
+    }
+    for r in &plan.to_suspend {
+        if running.contains(&r.id) {
+            tracing::warn!(
+                recording_id = r.id,
+                "recording lost its tuner to a higher priority"
+            );
+            recorder.stop(&r.id).await;
+        }
+    }
+    for r in &plan.to_miss {
+        let why = match decided.get(&r.id) {
+            Some(Outcome::Lose { reason, .. }) if *reason == plan::TUNER_REMOVED => {
+                Some(TUNER_REMOVED_ERROR.to_string())
+            }
+            Some(Outcome::Lose { lost_to, reason }) => Some(format!(
+                "conflict: {reason}{}",
+                lost_to
+                    .as_ref()
+                    .map(|id| format!(", lost to {id}"))
+                    .unwrap_or_default()
+            )),
+            _ => None,
+        };
+        mark_status(pool, &r.id, "missed", None, why.as_deref(), now).await?;
+    }
+    for r in &plan.to_start {
+        let until = from_ms(plan.until[&r.id]);
+        if handed.contains(&r.id) {
+            continue;
+        }
+        if running.contains(&r.id) {
+            recorder.extend(&r.id, until);
+            continue;
+        }
+        // A cancel since the rows were read (finishing others above can take
+        // seconds) must not open a connection.
         let status = get_recording(pool, &r.id).await?.map(|r| r.status);
         if !matches!(status.as_deref(), Some("scheduled" | "recording")) {
             continue;
         }
-        match recorder.start(&r) {
+        match recorder.start(r, until).await {
             // Deferred: recording yields to live viewers rather than opening
             // an over-cap connection that corrupts them.
             Ok(None) => {}
@@ -451,634 +917,287 @@ pub async fn tick<R: Recorder>(
                 .bind(iso(now))
                 .bind(&r.id)
                 .execute(pool)
-                .await?;
-                // Cancelled while it was being started: the cancel found
-                // nothing to stop, so stop it here.
-                if marked.rows_affected() == 0
-                    && get_recording(pool, &r.id)
-                        .await?
-                        .is_none_or(|r| r.status == "cancelled")
-                {
+                .await?
+                .rows_affected();
+                // `r` was read before the awaits above. Cancelled or deleted
+                // since then: the row no longer says "record this", and with
+                // nothing pending under its id no later tick would stop the
+                // capture that was just started.
+                if marked == 0 {
+                    tracing::warn!(
+                        recording_id = r.id,
+                        "recording was cancelled while it was being started; stopping it"
+                    );
                     recorder.stop(&r.id).await;
                 }
+            }
+            // A recording that already has parts on disk is not failed by a
+            // start that did not work this time (ffmpeg could not be spawned,
+            // a lookup failed): it is tried again on the next tick, and when
+            // its window closes it is settled from what it captured.
+            Err(e) if r.status == "recording" => {
+                tracing::warn!(
+                    recording_id = r.id,
+                    error = e,
+                    "recording could not be resumed; retrying"
+                );
             }
             Err(e) => mark_status(pool, &r.id, "failed", None, Some(&e), now).await?,
         }
     }
-    for r in plan.to_stop {
-        recorder.stop(&r.id).await;
-        let died_of = recorder.end_gap(&r.id);
-        let Some(row) = get_recording(pool, &r.id).await? else {
-            continue;
-        };
-        if row.status != "recording" {
-            continue;
-        }
-        match &row.file_path {
-            Some(path) if has_media(path).await => {
-                mark_status(pool, &r.id, "completed", None, None, now).await?
-            }
-            _ => {
-                let error = died_of.as_deref().unwrap_or(NO_MEDIA);
-                mark_status(pool, &r.id, "failed", None, Some(error), now).await?
-            }
-        }
-    }
-    for r in plan.to_miss {
-        mark_status(pool, &r.id, "missed", None, None, now).await?;
-    }
     recorder.heartbeat();
-    Ok(())
+    Ok(TickInfo {
+        active: plan.to_start.len() + plan.to_suspend.len(),
+        antenna: (plan.to_start.iter().chain(&plan.to_suspend))
+            .filter(|r| crate::tuner::is_tuner_id(r.channel_stream_id))
+            .count(),
+        next_due: plan.next_due.map(from_ms),
+    })
 }
 
-/// The scheduler: a tick now, then every `every`. Ticks never overlap.
+/// How long the scheduler sleeps after a tick: `every`, sooner while a tuner
+/// window is open, and never past the next window's start.
+fn next_delay(every: Duration, info: &TickInfo, now: DateTime<Utc>) -> Duration {
+    let mut delay = every;
+    if info.antenna > 0 {
+        delay = delay.min(ACTIVE_TICK);
+    }
+    if let Some(due) = info.next_due {
+        delay = delay.min((due - now).to_std().unwrap_or(Duration::ZERO));
+    }
+    delay.max(Duration::from_millis(10))
+}
+
+/// The scheduler: a tick now (so a recording in flight when the service died
+/// resumes at once), then one per second while a window is open, exactly at
+/// the next window's start, and every `every` otherwise. The rule expander
+/// runs after the first tick, whenever the guide changes, and every 15
+/// minutes. Ticks never overlap.
 pub fn spawn_scheduler<R: Recorder + 'static>(
     pool: SqlitePool,
     recorder: R,
     every: Duration,
 ) -> JoinHandle<()> {
     tokio::spawn(async move {
-        let mut t = tokio::time::interval(every);
-        t.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        let mut expanded: Option<(u64, tokio::time::Instant)> = None;
         loop {
-            t.tick().await;
-            if let Err(e) = tick(&pool, &recorder, Utc::now()).await {
-                tracing::error!(error = %e, "dvr scheduler tick failed");
+            let info = match tick(&pool, &recorder, Utc::now()).await {
+                Ok(info) => info,
+                Err(e) => {
+                    tracing::error!(error = %e, "dvr scheduler tick failed");
+                    TickInfo::default()
+                }
+            };
+            let guide = crate::epg::generation();
+            if expanded.is_none_or(|(g, at)| g != guide || at.elapsed() >= EXPAND_EVERY) {
+                expanded = Some((guide, tokio::time::Instant::now()));
+                match rules::expand(&pool, &recorder, Utc::now()).await {
+                    // New or moved recordings may be due already.
+                    Ok(r) if r.changed() => continue,
+                    Ok(_) => {}
+                    Err(e) => tracing::error!(error = %e, "dvr rule expansion failed"),
+                }
+            }
+            tokio::select! {
+                _ = tokio::time::sleep(next_delay(every, &info, Utc::now())) => {}
+                _ = recorder.woken() => {}
             }
         }
     })
 }
 
-/// Where a recorder writes.
-pub enum Output<'a> {
-    /// Its own file, overwriting whatever is there.
-    File(&'a str),
-    /// stdout, opened on the end of an interrupted recording. The timestamps
-    /// go on from the offset, and the first packets say the counters restart.
-    Append { offset_secs: f64 },
+fn record_secs(duration_secs: f64) -> u64 {
+    duration_secs.max(1.0).floor() as u64 + ORPHAN_BOUND_SECS
 }
 
-/// ffmpeg argv copying a live .ts stream to `out`, bounded by `-t`. Every
-/// network hop, redirects included, goes through the egress proxy.
-pub fn build_record_args(
-    upstream: &str,
-    out: Output,
-    duration_secs: f64,
-    proxy: &[String],
-) -> Vec<String> {
-    let secs = duration_secs.max(1.0).floor() as u64;
-    let mut a: Vec<String> = ["-hide_banner", "-nostdin", "-protocol_whitelist"]
-        .map(String::from)
-        .into();
-    a.push(FFMPEG_PROXIED_PROTOCOLS.into());
-    a.extend_from_slice(proxy);
-    a.extend(["-i", upstream, "-t"].map(String::from));
-    a.push(secs.to_string());
-    a.extend(["-c", "copy", "-f", "mpegts"].map(String::from));
-    // -y: an <id>.ts with nothing worth keeping is overwritten; ffmpeg under
-    // -nostdin would otherwise refuse (and still exit 0).
-    match out {
-        Output::File(file) => a.extend(["-y", file].map(String::from)),
-        Output::Append { offset_secs } => {
-            a.extend(["-mpegts_flags", "+initial_discontinuity"].map(String::from));
-            a.push("-output_ts_offset".into());
-            a.push(format!("{offset_secs:.3}"));
-            a.push("pipe:1".into());
-        }
-    }
+/// ffmpeg argv copying a tuner channel, fed through stdin by its hub, to a new
+/// part file: ffmpeg opens no socket, and the hub notices a dead connection.
+pub fn build_hub_record_args(file: &str, duration_secs: f64) -> Vec<String> {
+    let mut a: Vec<String> = [
+        "-hide_banner",
+        "-nostats",
+        "-protocol_whitelist",
+        "file,pipe",
+        "-analyzeduration",
+        ANALYZE_US,
+        "-f",
+        "mpegts",
+    ]
+    .map(String::from)
+    .into();
+    a.extend(copy_args("pipe:0", file, duration_secs));
+    // A part that continues the one before it starts between key pictures;
+    // those first frames are the recording's, not junk to drop.
+    let at = a.iter().position(|x| x == "-muxdelay").expect("copy args");
+    a.insert(at, "-copyinkf".into());
     a
 }
 
-/// The Xtream live .ts URL (the raw live proxy's shape).
-pub fn live_url(c: &Creds, stream_id: i64) -> String {
-    format!(
-        "{}/live/{}/{}/{stream_id}.ts",
-        c.host,
-        encode_uri_component(&c.username),
-        encode_uri_component(&c.password)
-    )
-}
-
-/// The tracker session a recording holds while it dials the provider.
-fn record_session_id(id: &str) -> String {
-    format!("record:{id}")
-}
-
-fn signal_name(sig: i32) -> String {
-    // POSIX numbers spelled out: libc has no SIGKILL on Windows, where a
-    // child never reports a signal anyway.
-    match sig {
-        15 => "SIGTERM".into(),
-        9 => "SIGKILL".into(),
-        2 => "SIGINT".into(),
-        n => n.to_string(),
-    }
-}
-
-#[derive(Clone)]
-struct Child {
-    term: CancellationToken,
-    /// Cancelled once the child exited and its outcome is written.
-    done: CancellationToken,
-}
-
-/// A recording between two ffmpegs: died inside its window, not dialed again
-/// yet. Held in memory only, so a restarted service redials at once.
-struct Gap {
-    deaths: u32,
-    not_before: DateTime<Utc>,
-    died_of: String,
-}
-
-/// How a recorder's ffmpeg ended.
-struct Exit {
-    code: Option<i32>,
-    signal: Option<i32>,
-    /// We sent the SIGTERM (stop, shutdown, or a recorder that never wrote).
-    termed: bool,
-    /// Stopped because it never wrote.
-    stalled: bool,
-    began: DateTime<Utc>,
-}
-
-impl Exit {
-    fn describe(&self) -> String {
-        if self.stalled {
-            return "ffmpeg got nothing from the channel".into();
-        }
-        if self.code == Some(0) {
-            return "the channel's stream ended early".into();
-        }
-        let code = self.code.map_or_else(|| "null".into(), |c| c.to_string());
-        let signal = self.signal.map(signal_name).unwrap_or_default();
-        format!("ffmpeg exited code={code} signal={signal}")
-    }
-}
-
-type Clock = Box<dyn Fn() -> DateTime<Utc> + Send + Sync>;
-
-struct Shared {
-    pool: SqlitePool,
-    dir: PathBuf,
-    ffmpeg: PathBuf,
-    creds: Result<Creds, String>,
-    cap: usize,
-    tracker: Arc<Tracker>,
-    remux: Remux,
-    now: Clock,
-    kill_grace: Duration,
-    first_bytes: Duration,
-    children: Mutex<HashMap<String, Child>>,
-    gaps: Mutex<HashMap<String, Gap>>,
-}
-
-/// Spawns one ffmpeg per recording. Cheap to clone; clones share children.
-#[derive(Clone)]
-pub struct FfmpegRecorder(Arc<Shared>);
-
-impl FfmpegRecorder {
-    pub fn new(pool: SqlitePool, config: &Config, tracker: Arc<Tracker>, remux: Remux) -> Self {
-        Self::with_clock(
-            pool,
-            config,
-            tracker,
-            remux,
-            Box::new(Utc::now),
-            KILL_GRACE,
-            FIRST_BYTES,
-        )
-    }
-
-    pub(crate) fn with_clock(
-        pool: SqlitePool,
-        config: &Config,
-        tracker: Arc<Tracker>,
-        remux: Remux,
-        now: Clock,
-        kill_grace: Duration,
-        first_bytes: Duration,
-    ) -> Self {
-        FfmpegRecorder(Arc::new(Shared {
-            pool,
-            dir: PathBuf::from(&config.dvr_dir),
-            ffmpeg: PathBuf::from(&config.iptv_ffmpeg_bin),
-            creds: Creds::from_config(config),
-            cap: config.iptv_max_upstream_connections as usize,
-            tracker,
-            remux,
-            now,
-            kill_grace,
-            first_bytes,
-            children: Mutex::default(),
-            gaps: Mutex::default(),
-        }))
-    }
-
-    pub fn file_path_for(&self, id: &str) -> PathBuf {
-        self.0.dir.join(format!("{id}.ts"))
-    }
-
-    /// Provider connections in use: tracker live/remux reservations or the
-    /// remux's own count, whichever is higher.
-    fn upstream_in_use(&self) -> usize {
-        let reserved = self
-            .0
-            .tracker
-            .list()
-            .iter()
-            .filter(|s| matches!(s.kind, Kind::Live | Kind::Remux))
-            .count();
-        reserved.max(self.0.remux.live_upstream_count())
-    }
-
-    /// SIGTERM every recording and wait (bounded) for their exits. A window
-    /// still open stays `recording`, so the next boot resumes it.
-    pub async fn stop_all(&self, grace: Duration) {
-        let all: Vec<Child> = self.0.children.lock().unwrap().values().cloned().collect();
-        for c in &all {
-            c.term.cancel();
-        }
-        let deadline = tokio::time::Instant::now() + grace;
-        for c in all {
-            let _ = tokio::time::timeout_at(deadline, c.done.cancelled()).await;
-        }
-    }
-
-    /// A cancelled recording that has no ffmpeg (any more): drop the pending
-    /// redial and what it had recorded.
-    async fn discard(&self, id: &str) {
-        self.0.gaps.lock().unwrap().remove(id);
-        let _ = tokio::fs::remove_file(self.file_path_for(id)).await;
-    }
-
-    /// `kept` is the length of the file the recorder started on.
-    async fn supervise(
-        self,
-        id: String,
-        mut child: tokio::process::Child,
-        ctl: Child,
-        kept: u64,
-        began: DateTime<Utc>,
-    ) {
-        let sh = &self.0;
-        if let Some(stderr) = child.stderr.take() {
-            let (remux, id) = (sh.remux.clone(), id.clone());
-            tokio::spawn(async move {
-                let mut r = BufReader::new(stderr);
-                let mut raw = Vec::new();
-                while r.read_until(b'\n', &mut raw).await.is_ok_and(|n| n > 0) {
-                    // ffmpeg echoes the input URL (with creds) on error.
-                    let line = remux.scrub(String::from_utf8_lossy(&raw).trim());
-                    let lower = line.to_lowercase();
-                    if ["error", "failed", "invalid"]
-                        .iter()
-                        .any(|w| lower.contains(w))
-                    {
-                        tracing::warn!(recording_id = id, line, "dvr ffmpeg stderr");
-                    }
-                    raw.clear();
-                }
-            });
-        }
-        let file = self.file_path_for(&id);
-        // Resolves only for a recorder that has written nothing by the deadline.
-        let silent = async {
-            tokio::time::sleep(sh.first_bytes).await;
-            if file_len(&file).await > kept {
-                std::future::pending::<()>().await;
-            }
-        };
-        let (mut termed, mut stalled) = (false, false);
-        let status = tokio::select! {
-            s = child.wait() => s,
-            _ = ctl.term.cancelled() => {
-                termed = true;
-                terminate(&mut child, sh.kill_grace).await
-            }
-            _ = silent => {
-                tracing::warn!(
-                    recording_id = id,
-                    waited_secs = sh.first_bytes.as_secs(),
-                    "dvr ffmpeg wrote nothing; stopping it to dial again"
-                );
-                (termed, stalled) = (true, true);
-                terminate(&mut child, sh.kill_grace).await
-            }
-        };
-        let (code, signal) = match &status {
-            Ok(st) => (st.code(), exit_signal(st)),
-            Err(_) => (None, None),
-        };
-        // Free the slot as soon as ffmpeg let go of the provider socket.
-        sh.tracker.release(&record_session_id(&id));
-        let exit = Exit {
-            code,
-            signal,
-            termed,
-            stalled,
-            began,
-        };
-        if let Err(e) = self.finalize(&id, exit).await {
-            tracing::warn!(recording_id = id, error = %e, "dvr finalize failed");
-        }
-        // Only now: until the outcome is written, running() keeps tick from
-        // re-spawning this row.
-        sh.children.lock().unwrap().remove(&id);
-        ctl.done.cancel();
-    }
-
-    async fn finalize(&self, id: &str, exit: Exit) -> sqlx::Result<()> {
-        let sh = &self.0;
-        let Some(row) = get_recording(&sh.pool, id).await? else {
-            return Ok(());
-        };
-        // A DELETE flipped it to cancelled and stopped us: the partial is
-        // junk, removed now that ffmpeg released the descriptor.
-        if row.status == "cancelled" {
-            self.discard(id).await;
-            return Ok(());
-        }
-        // 'scheduled': the child exited before tick marked it recording.
-        if !matches!(row.status.as_str(), "recording" | "scheduled") {
-            return Ok(());
-        }
-        let now = (sh.now)();
-        // Exited because of a SIGTERM: killed by it, or (real ffmpeg) trapped
-        // our SIGTERM and exited 255.
-        let sigtermed = exit.signal == Some(libc::SIGTERM)
-            || (exit.termed && exit.signal.is_none() && exit.code == Some(FFMPEG_SIGNALLED_EXIT));
-        let left_ms = ms(&row.stop_utc) - now_ms(now);
-        // Our own stop inside the window is a shutdown (a deploy), not a
-        // finished recording: leave the row for the next boot to resume.
-        if exit.termed && !exit.stalled && left_ms > 0.0 {
-            return Ok(());
-        }
-        let at_the_end = exit.code == Some(0) && left_ms <= END_SLACK_MS;
-        if left_ms > 0.0 && !at_the_end {
-            return self.interrupted(id, &exit, now).await;
-        }
-        self.0.gaps.lock().unwrap().remove(id);
-        if sigtermed || exit.code == Some(0) {
-            // Ending on time is not enough: `completed` is a file to play.
-            if has_media(self.file_path_for(id)).await {
-                mark_status(&sh.pool, id, "completed", None, None, now).await
-            } else {
-                tracing::warn!(recording_id = id, "dvr recording ended with no media");
-                mark_status(&sh.pool, id, "failed", None, Some(NO_MEDIA), now).await
-            }
-        } else {
-            mark_status(&sh.pool, id, "failed", None, Some(&exit.describe()), now).await
-        }
-    }
-
-    /// ffmpeg died inside the window. The row stays `recording` and a tick
-    /// after the delay dials again, until too many deaths in a row. Then it
-    /// ends like one whose window closed: `completed` over the media it has
-    /// (an event channel off air before its padded window is over), `failed`
-    /// with the reason without any. The reason is only logged for a completed
-    /// row: clients show a stored error whatever the status.
-    async fn interrupted(&self, id: &str, exit: &Exit, now: DateTime<Utc>) -> sqlx::Result<()> {
-        let sh = &self.0;
-        let died_of = exit.describe();
-        let healthy = !exit.stalled && now - exit.began >= HEALTHY_RUN;
-        let deaths = {
-            let mut gaps = sh.gaps.lock().unwrap();
-            let before = if healthy {
-                0
-            } else {
-                gaps.get(id).map_or(0, |g| g.deaths)
-            };
-            let deaths = before + 1;
-            if deaths < MAX_DEATHS {
-                let gap = Gap {
-                    deaths,
-                    not_before: now + retry_delay(deaths),
-                    died_of: died_of.clone(),
-                };
-                gaps.insert(id.into(), gap);
-            } else {
-                gaps.remove(id);
-            }
-            deaths
-        };
-        if deaths < MAX_DEATHS {
-            tracing::warn!(
-                recording_id = id,
-                died_of,
-                deaths,
-                retry_in_secs = retry_delay(deaths).num_seconds(),
-                "dvr recording interrupted; it resumes while its window is open"
-            );
-            return Ok(());
-        }
-        let media = has_media(self.file_path_for(id)).await;
-        tracing::warn!(
-            recording_id = id,
-            died_of,
-            deaths,
-            media,
-            "dvr recording given up"
-        );
-        if media {
-            return mark_status(&sh.pool, id, "completed", None, None, now).await;
-        }
-        let error = format!("{died_of} (gave up after {deaths} tries)");
-        mark_status(&sh.pool, id, "failed", None, Some(&error), now).await
-    }
-}
-
-impl Recorder for FfmpegRecorder {
-    fn start(&self, rec: &Recording) -> Result<Option<String>, String> {
-        let sh = &self.0;
-        let now = (sh.now)();
-        // Interrupted a moment ago: the provider blocks reconnect churn.
-        if sh
-            .gaps
-            .lock()
-            .unwrap()
-            .get(&rec.id)
-            .is_some_and(|g| now < g.not_before)
-        {
-            return Ok(None);
-        }
-        if sh.cap > 0 && self.upstream_in_use() >= sh.cap {
-            // A feed check's capture never delays a recording past the next tick.
-            sh.remux.preempt_aux("dvr");
-            tracing::warn!(
-                recording_id = rec.id,
-                in_use = self.upstream_in_use(),
-                cap = sh.cap,
-                "upstream busy; deferring recording"
-            );
-            return Ok(None);
-        }
-        let Some(proxy) = sh.remux.proxy_args() else {
-            return Ok(None);
-        };
-        let creds = sh.creds.clone()?;
-        // Reserve before dialing; a synthetic sub never dedupes against a real
-        // viewer. A refusal (the tracker's own cap) defers like a busy upstream.
-        let session = record_session_id(&rec.id);
-        if let Err(l) = sh.tracker.try_acquire(Acquire {
-            sub: format!("dvr:{}", rec.id),
-            session_id: session.clone(),
-            kind: Kind::Live,
-            resource_id: rec.channel_stream_id.to_string(),
-            ip: None,
-            title: Some(rec.channel_name.clone()),
-            kind_cap: None,
-            replace_live: false,
-        }) {
-            tracing::warn!(
-                recording_id = rec.id,
-                limit = l.limit,
-                current = l.current,
-                "concurrency slot denied; deferring recording"
-            );
-            return Ok(None);
-        }
-        let fail = |e: String| {
-            sh.tracker.release(&session);
-            Err(e)
-        };
-        if let Err(e) = std::fs::create_dir_all(&sh.dir) {
-            return fail(format!("dvr dir: {e}"));
-        }
-        let file = self.file_path_for(&rec.id);
-        let path = file.to_string_lossy().into_owned();
-        // Media from before an interruption (or a restart of this service) is
-        // kept: this ffmpeg writes on at the end of it.
-        let resumed = resume_point(&file)
-            .and_then(|p| p.map(|p| Ok((append_to(&file, p.len)?, p))).transpose());
-        let (stdout, out, kept) = match resumed {
-            Ok(None) => (Stdio::null(), Output::File(&path), 0),
-            Ok(Some((end, p))) => {
-                // No timestamp to go on from: the time since the start.
-                let offset_secs = p
-                    .offset_secs
-                    .unwrap_or_else(|| ((now_ms(now) - ms(&rec.start_utc)) / 1000.0).max(0.0));
-                tracing::info!(
-                    recording_id = rec.id,
-                    kept_bytes = p.len,
-                    offset_secs,
-                    "dvr recording resumed"
-                );
-                (end.into(), Output::Append { offset_secs }, p.len)
-            }
-            // Deferred, not failed: overwriting would lose the earlier part.
-            Err(e) => {
-                tracing::warn!(recording_id = rec.id, error = %e, "dvr file not readable; retrying");
-                sh.tracker.release(&session);
-                return Ok(None);
-            }
-        };
-        let secs = (ms(&rec.stop_utc) - now_ms(now)) / 1000.0;
-        let args = build_record_args(&live_url(&creds, rec.channel_stream_id), out, secs, &proxy);
-        let child = launch::command(Tool::Ffmpeg, &sh.ffmpeg, &args).and_then(|mut cmd| {
-            cmd.stdin(Stdio::null())
-                .stdout(stdout)
-                .stderr(Stdio::piped())
-                .kill_on_drop(true)
-                .spawn()
-        });
-        let child = match child {
-            Ok(c) => c,
-            Err(e) => {
-                let detail = sh.remux.scrub(&e.to_string());
-                tracing::warn!(recording_id = rec.id, detail, "dvr ffmpeg spawn error");
-                return fail(format!("ffmpeg spawn error: {detail}"));
-            }
-        };
-        let ctl = Child {
-            term: CancellationToken::new(),
-            done: CancellationToken::new(),
-        };
-        sh.children
-            .lock()
-            .unwrap()
-            .insert(rec.id.clone(), ctl.clone());
-        tokio::spawn(sh.remux.clone().watch_recording(
-            rec.channel_stream_id.to_string(),
-            path.clone().into(),
-            ctl.done.clone(),
-        ));
-        tokio::spawn(
-            self.clone()
-                .supervise(rec.id.clone(), child, ctl, kept, now),
-        );
-        Ok(Some(path))
-    }
-
-    fn stop(&self, id: &str) -> impl Future<Output = ()> + Send {
-        let ctl = self.0.children.lock().unwrap().get(id).cloned();
-        async move {
-            if let Some(c) = ctl {
-                c.term.cancel();
-                c.done.cancelled().await;
-            }
-        }
-    }
-
-    fn running(&self) -> HashSet<String> {
-        self.0.children.lock().unwrap().keys().cloned().collect()
-    }
-
-    fn heartbeat(&self) {
-        for id in self.0.children.lock().unwrap().keys() {
-            self.0.tracker.heartbeat(&record_session_id(id));
-        }
-    }
-
-    fn end_gap(&self, id: &str) -> Option<String> {
-        Some(self.0.gaps.lock().unwrap().remove(id)?.died_of)
-    }
-}
-
-/// SIGTERM (ffmpeg finishes the file), SIGKILL if it is still running after
-/// `grace`; the exit status either way.
-async fn terminate(
-    child: &mut tokio::process::Child,
-    grace: Duration,
-) -> std::io::Result<std::process::ExitStatus> {
-    #[cfg(unix)]
-    if let Some(pid) = child.id() {
-        // SAFETY: kill(2) on our own child, not yet reaped (id() is None once
-        // wait() returned); no pointers involved.
-        unsafe {
-            libc::kill(pid as i32, libc::SIGTERM);
-        }
-    }
-    #[cfg(not(unix))]
-    let _ = child.start_kill();
-    match tokio::time::timeout(grace, child.wait()).await {
-        Ok(s) => s,
-        // Still running past the grace: SIGKILL.
-        Err(_) => {
-            let _ = child.start_kill();
-            child.wait().await
-        }
-    }
-}
-
-#[cfg(unix)]
-fn exit_signal(st: &std::process::ExitStatus) -> Option<i32> {
-    use std::os::unix::process::ExitStatusExt;
-    st.signal()
-}
-
-#[cfg(not(unix))]
-fn exit_signal(_: &std::process::ExitStatus) -> Option<i32> {
-    None
+/// Input to file, every track copied with the broadcast's own timestamps: the
+/// hub already keeps one forward-running clock for the whole recording, which
+/// jumps exactly where air time is missing. `-t` is an input option here, so it
+/// counts stream time whatever the timestamps are.
+fn copy_args(input: &str, file: &str, duration_secs: f64) -> Vec<String> {
+    let s = String::from;
+    let mut a: Vec<String> = ["-copyts", "-t"].map(s).into();
+    a.push(record_secs(duration_secs).to_string());
+    a.extend(["-i", input].map(s));
+    a.extend(
+        [
+            // Every video and audio track (captions ride in the video).
+            "-map",
+            "0:v?",
+            "-map",
+            "0:a?",
+            "-c",
+            "copy",
+            "-muxdelay",
+            "0",
+            "-muxpreload",
+            "0",
+            "-flush_packets",
+            "1",
+            "-f",
+            "mpegts",
+            "-n",
+            file,
+        ]
+        .map(s),
+    );
+    a
 }
 
 // ---- routes -----------------------------------------------------------------------
 
 /// JS `String(v ?? '')` for the forms clients send.
-fn js_string(v: Option<&Value>) -> String {
+pub(crate) fn js_string(v: Option<&Value>) -> String {
     match v {
         None | Some(Value::Null) => String::new(),
         Some(Value::String(s)) => s.clone(),
         Some(other) => other.to_string(),
+    }
+}
+
+/// An optional integer body field: absent or null is None, anything that is
+/// not a whole number is an error.
+pub(crate) fn opt_int(body: &Value, key: &str) -> Result<Option<i64>, ()> {
+    match body.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(v) => {
+            let n = js_number(v);
+            if n.is_finite() && n.fract() == 0.0 && n.abs() < 1e15 {
+                Ok(Some(n as i64))
+            } else {
+                Err(())
+            }
+        }
+    }
+}
+
+/// The recorder; the routes exist only when there is one.
+pub(crate) fn recorder(s: &AppState) -> Result<&FfmpegRecorder, crate::api::ApiError> {
+    s.dvr
+        .as_ref()
+        .ok_or_else(|| error(StatusCode::NOT_FOUND, "not_found"))
+}
+
+fn utc(ms: i64) -> String {
+    iso(from_ms(ms))
+}
+
+/// A recording as the API shows it: the row, what it captured (`parts`,
+/// `gaps`), the window it will really record once padding is settled, and the
+/// conflict when it has no tuner. Additive to the row's own fields.
+pub(crate) fn dto(
+    rec: &Recording,
+    outcome: Option<&Outcome>,
+    titles: &HashMap<String, String>,
+) -> Value {
+    let mut v = serde_json::to_value(rec).expect("recording serializes");
+    let o = v.as_object_mut().expect("recording is an object");
+    let cov: journal::Coverage = rec
+        .coverage_json
+        .as_deref()
+        .and_then(|j| serde_json::from_str(j).ok())
+        .unwrap_or_default();
+    o.insert(
+        "parts".into(),
+        cov.parts
+            .iter()
+            .map(|p| {
+                json!({ "part": p.part, "start_utc": utc(p.start), "stop_utc": utc(p.stop),
+                        "bytes": p.bytes })
+            })
+            .collect(),
+    );
+    o.insert(
+        "gaps".into(),
+        cov.gaps
+            .iter()
+            .map(|g| {
+                json!({ "start_utc": utc(g.start), "stop_utc": utc(g.stop),
+                        "secs": (g.stop - g.start) as f64 / 1000.0, "reason": g.reason })
+            })
+            .collect(),
+    );
+    let named = |id: &Option<String>| id.as_ref().and_then(|i| titles.get(i)).cloned();
+    match outcome {
+        Some(Outcome::Lose { lost_to, reason }) => {
+            o.insert(
+                "conflict".into(),
+                json!({ "lost_to": lost_to, "lost_to_title": named(lost_to), "reason": reason }),
+            );
+        }
+        Some(Outcome::Record(p)) => {
+            o.insert("conflict".into(), Value::Null);
+            o.insert("record_start_utc".into(), utc(p.start).into());
+            o.insert("record_stop_utc".into(), utc(p.stop).into());
+            o.insert(
+                "padding_trimmed_secs".into(),
+                ((p.trimmed_start + p.trimmed_stop) / 1000).into(),
+            );
+            o.insert("padding_trimmed_by".into(), json!(p.trimmed_by));
+        }
+        None => {
+            o.insert("conflict".into(), Value::Null);
+        }
+    }
+    v
+}
+
+/// The planner's decision for everything pending, and the titles to name a
+/// winner by.
+pub(crate) async fn decisions(
+    s: &AppState,
+) -> sqlx::Result<(BTreeMap<String, Outcome>, HashMap<String, String>)> {
+    let rows = pending(&s.pool).await?;
+    let other = match &s.dvr {
+        Some(d) => {
+            d.refresh().await;
+            elsewhere(d, &rows).await
+        }
+        None => Elsewhere::new(),
+    };
+    let cap = |g: &str| s.dvr.as_ref().map_or(usize::MAX, |d| d.capacity(g));
+    let mut decided = plan::assign(&plan_items(&rows, &airings_of(&other)), &cap);
+    name_removed(&rows, &mut decided, cap);
+    let titles = rows.into_iter().map(|r| (r.id, r.title)).collect();
+    Ok((decided, titles))
+}
+
+async fn dto_of(s: &AppState, rec: &Recording) -> sqlx::Result<Value> {
+    let (decided, titles) = decisions(s).await?;
+    Ok(dto(rec, decided.get(&rec.id), &titles))
+}
+
+/// After any change to what is scheduled: re-run the rule expander, so
+/// conflicts move to repeats (and back) straight away, and wake the scheduler.
+pub(crate) async fn reschedule(s: &AppState) {
+    if let Some(d) = &s.dvr {
+        if let Err(e) = rules::expand(&s.pool, d, Utc::now()).await {
+            tracing::error!(error = %e, "dvr rule expansion failed");
+        }
+        d.wake();
     }
 }
 
@@ -1093,13 +1212,25 @@ pub(crate) async fn schedule_route(
         return Ok(r);
     }
     let body: Value = serde_json::from_slice(&body).map_err(|_| bad("invalid_json"))?;
-    let input = NewRecording {
+    let int = |key: &str| opt_int(&body, key).map_err(|()| bad("invalid_padding"));
+    let mut input = NewRecording {
         channel_stream_id: body.get("channel_stream_id").map_or(f64::NAN, js_number),
         channel_name: js_string(body.get("channel_name")),
         title: js_string(body.get("title")),
         start_utc: js_string(body.get("start_utc")),
         stop_utc: js_string(body.get("stop_utc")),
+        pad_start_secs: int("pad_start_secs")?,
+        pad_stop_secs: int("pad_stop_secs")?,
+        extend_secs: int("extend_secs")?,
+        priority: opt_int(&body, "priority")
+            .map_err(|()| bad("invalid_priority"))?
+            .unwrap_or(0),
+        rule_id: None,
+        programme: None,
     };
+    if !(-rules::MAX_PRIORITY..=rules::MAX_PRIORITY).contains(&input.priority) {
+        return Err(bad("invalid_priority"));
+    }
     // Terminal rows are free to record over.
     let existing: Vec<(String, String)> = if input.channel_stream_id.fract() == 0.0 {
         sqlx::query_as(
@@ -1117,7 +1248,19 @@ pub(crate) async fn schedule_route(
     if let Some(code) = validate(&input, now, &existing) {
         return Err(bad(code));
     }
+    // The guide row it was picked from, when there is one: a live or sports
+    // programme gets its extension and the recording follows the guide.
+    input.programme =
+        rules::programme_at(&s.pool, input.channel_stream_id as i64, &input.start_utc)
+            .await
+            .map_err(db)?;
     let recording = schedule(&s.pool, &input, now).await.map_err(db)?;
+    reschedule(&s).await;
+    let recording = get_recording(&s.pool, &recording.id)
+        .await
+        .map_err(db)?
+        .unwrap_or(recording);
+    let recording = dto_of(&s, &recording).await.map_err(db)?;
     Ok((
         StatusCode::CREATED,
         axum::Json(json!({ "recording": recording })),
@@ -1126,9 +1269,13 @@ pub(crate) async fn schedule_route(
 }
 
 pub(crate) async fn list_route(State(s): State<AppState>) -> ApiResult {
-    Ok(json_ok(
-        &json!({ "recordings": list(&s.pool).await.map_err(db)? }),
-    ))
+    let rows = list(&s.pool).await.map_err(db)?;
+    let (decided, titles) = decisions(&s).await.map_err(db)?;
+    let recordings: Vec<Value> = rows
+        .iter()
+        .map(|r| dto(r, decided.get(&r.id), &titles))
+        .collect();
+    Ok(json_ok(&json!({ "recordings": recordings })))
 }
 
 pub(crate) async fn get_route(State(s): State<AppState>, Path(id): Path<String>) -> ApiResult {
@@ -1136,12 +1283,150 @@ pub(crate) async fn get_route(State(s): State<AppState>, Path(id): Path<String>)
         .await
         .map_err(db)?
         .ok_or_else(|| error(StatusCode::NOT_FOUND, "not_found"))?;
+    let recording = dto_of(&s, &recording).await.map_err(db)?;
+    Ok(json_ok(&json!({ "recording": recording })))
+}
+
+/// Recordings that will not record as scheduled: the ones with no tuner (and
+/// who has it), and the ones whose padding was trimmed. Computed over the
+/// whole future schedule, so a clash days ahead shows now.
+pub(crate) async fn conflicts_route(State(s): State<AppState>, claims: Claims) -> ApiResult {
+    // It scans the guide for the conflicts' other airings (once, however
+    // many there are), so it is limited per caller like a rule preview, on
+    // a count of its own.
+    let key = format!("conflicts:{}", crate::api::limit_key(&claims));
+    if let Err(r) = recorder(&s)?.preview_limit().check(&key) {
+        return Ok(r);
+    }
+    let rows = pending(&s.pool).await.map_err(db)?;
+    let (decided, titles) = decisions(&s).await.map_err(db)?;
+    let losers: Vec<&Recording> = rows
+        .iter()
+        .filter(|r| matches!(decided.get(&r.id), Some(Outcome::Lose { .. })))
+        .collect();
+    let mut airings = if losers.is_empty() {
+        HashMap::new()
+    } else {
+        rules::other_airings(&s.pool, &losers, Utc::now())
+            .await
+            .map_err(db)?
+    };
+    let by_id: HashMap<&str, &Recording> = rows.iter().map(|r| (r.id.as_str(), r)).collect();
+    let mut conflicts = Vec::new();
+    let mut trimmed = Vec::new();
+    // Soonest first.
+    let mut ordered: Vec<&Recording> = rows.iter().collect();
+    ordered.sort_by(|a, b| (&a.start_utc, &a.id).cmp(&(&b.start_utc, &b.id)));
+    for r in ordered {
+        let winner = |id: &Option<String>| {
+            id.as_ref()
+                .and_then(|i| by_id.get(i.as_str()))
+                .map(|w| dto(w, decided.get(&w.id), &titles))
+        };
+        match decided.get(&r.id) {
+            Some(o @ Outcome::Lose { lost_to, reason }) => {
+                // How many tuners its source has in all (null: no limit),
+                // and where else the episode is showing.
+                let group = source_group(r.channel_stream_id);
+                let tuners = s.dvr.as_ref().map_or(usize::MAX, |d| d.capacity(&group));
+                let airings = airings.remove(&r.id).unwrap_or_default();
+                conflicts.push(json!({
+                    "recording": dto(r, Some(o), &titles),
+                    "lost_to": winner(lost_to),
+                    "reason": reason,
+                    "source_group": group,
+                    "tuner_count": (tuners != usize::MAX).then_some(tuners),
+                    "airings": airings,
+                }));
+            }
+            Some(o @ Outcome::Record(p)) if p.trimmed_start + p.trimmed_stop > 0 => {
+                trimmed.push(json!({
+                    "recording": dto(r, Some(o), &titles),
+                    "trimmed_by": winner(&p.trimmed_by),
+                    "trimmed_start_secs": p.trimmed_start / 1000,
+                    "trimmed_stop_secs": p.trimmed_stop / 1000,
+                }));
+            }
+            _ => {}
+        }
+    }
+    Ok(json_ok(
+        &json!({ "conflicts": conflicts, "trimmed": trimmed }),
+    ))
+}
+
+/// Edit a recording's padding, extension, priority or protection (admin).
+/// Padding and priority only while it has not finished.
+pub(crate) async fn patch_route(
+    State(s): State<AppState>,
+    claims: Claims,
+    Path(id): Path<String>,
+    body: Bytes,
+) -> ApiResult {
+    require_admin(&s, &claims)?;
+    if let Err(r) = s.dvr_limit.check(&crate::api::limit_key(&claims)) {
+        return Ok(r);
+    }
+    let body: Value = serde_json::from_slice(&body).map_err(|_| bad("invalid_json"))?;
+    let rec = get_recording(&s.pool, &id)
+        .await
+        .map_err(db)?
+        .ok_or_else(|| error(StatusCode::NOT_FOUND, "not_found"))?;
+    let int = |key: &str, max: i64| match opt_int(&body, key) {
+        Ok(None) => Ok(None),
+        Ok(Some(n)) if (0..=max).contains(&n) => Ok(Some(n)),
+        _ => Err(bad("invalid_padding")),
+    };
+    let pad_start = int("pad_start_secs", MAX_PAD_SECS)?;
+    let pad_stop = int("pad_stop_secs", MAX_PAD_SECS)?;
+    let extend = int("extend_secs", MAX_EXTEND_SECS)?;
+    let priority = match opt_int(&body, "priority") {
+        Ok(None) => None,
+        Ok(Some(p)) if (-rules::MAX_PRIORITY..=rules::MAX_PRIORITY).contains(&p) => Some(p),
+        _ => return Err(bad("invalid_priority")),
+    };
+    let protected = match body.get("protected") {
+        None | Some(Value::Null) => None,
+        Some(Value::Bool(b)) => Some(*b),
+        Some(_) => return Err(bad("invalid_protected")),
+    };
+    let timing =
+        pad_start.is_some() || pad_stop.is_some() || extend.is_some() || priority.is_some();
+    if timing && !matches!(rec.status.as_str(), "scheduled" | "recording") {
+        return Err(error(StatusCode::CONFLICT, "already_finished"));
+    }
+    sqlx::query(
+        "UPDATE dvr_recordings SET pad_start_secs = COALESCE(?, pad_start_secs),
+            pad_stop_secs = COALESCE(?, pad_stop_secs), extend_secs = COALESCE(?, extend_secs),
+            priority = COALESCE(?, priority), protected = COALESCE(?, protected), updated_at = ?
+          WHERE id = ?",
+    )
+    .bind(pad_start)
+    .bind(pad_stop)
+    .bind(extend)
+    .bind(priority)
+    .bind(protected)
+    .bind(iso(Utc::now()))
+    .bind(&id)
+    .execute(&s.pool)
+    .await
+    .map_err(db)?;
+    if timing {
+        reschedule(&s).await;
+    }
+    let rec = get_recording(&s.pool, &id)
+        .await
+        .map_err(db)?
+        .ok_or_else(|| error(StatusCode::NOT_FOUND, "not_found"))?;
+    let recording = dto_of(&s, &rec).await.map_err(db)?;
     Ok(json_ok(&json!({ "recording": recording })))
 }
 
 /// Cancel a scheduled/in-flight recording or delete a terminal one, and
 /// reclaim what the row alone does not: an in-flight cancel stops ffmpeg (its
-/// exit removes the partial), a terminal delete removes the finished file.
+/// exit removes the parts), a terminal delete removes the finished files.
+/// A cancelled episode of a series rule stays cancelled (the rule does not
+/// schedule it again) until that row is deleted too.
 pub(crate) async fn delete_route(
     State(s): State<AppState>,
     claims: Claims,
@@ -1160,21 +1445,21 @@ pub(crate) async fn delete_route(
         .await
         .map_err(db)?
         .ok_or_else(not_found)?;
+    let d = recorder(&s)?.clone();
+    let gone = async move {
+        d.stop(&id).await;
+        // What a cancel between two captures would strand, or a terminal
+        // delete's files. A cancelled capture removed its own as it stopped.
+        d.provider().discard(&id).await;
+        remove_files(d.dvr_dir(), &rec).await;
+    };
     if outcome == "cancelled" {
-        // Whatever the row said above: a tick may have started it since. With
-        // no ffmpeg (between two of them), this is what drops the partial.
-        if let Some(d) = s.dvr.clone() {
-            tokio::spawn(async move {
-                d.stop(&id).await;
-                d.discard(&id).await;
-            });
-        }
-    } else if outcome == "deleted"
-        && let Some(path) = rec.file_path
-    {
-        // Best-effort: a stranded file is a leak, not a delete failure.
-        let _ = tokio::fs::remove_file(recorded_file(&s.config, &path)).await;
+        // Whatever the row said above: a tick may have started it since.
+        tokio::spawn(gone);
+    } else {
+        gone.await;
     }
+    reschedule(&s).await;
     Ok(json_ok(&json!({ "status": outcome })))
 }
 
@@ -1194,6 +1479,10 @@ pub(crate) async fn grant_route(
     if rec.status != "completed" || rec.file_path.is_none() {
         return Err(error(StatusCode::NOT_FOUND, "not_ready"));
     }
+    let antenna = crate::tuner::is_tuner_id(rec.channel_stream_id);
+    if antenna && !recorder(&s)?.players().free() {
+        return Ok(watch::busy());
+    }
     let t = crate::playlist::sign(
         &s.config.stream_token_secret,
         StreamKind::Recording,
@@ -1202,6 +1491,16 @@ pub(crate) async fn grant_route(
         s.config.iptv_ondemand_token_ttl_secs as i64,
         None,
     );
+    if antenna {
+        // The broadcast as recorded plays in no browser: see `watch`. `v` tells
+        // two viewers of one recording apart.
+        let v = ulid::Ulid::generate();
+        return Ok(json_ok(&json!({
+            "url": format!("/api/dvr/recordings/{id}/hls/index.m3u8?t={t}&v={v}"),
+            "delivery": "hls",
+            "mime": "application/vnd.apple.mpegurl",
+        })));
+    }
     Ok(json_ok(&json!({
         "url": format!("/api/dvr/recordings/{id}/play?t={t}"),
         "delivery": "progressive",
@@ -1209,8 +1508,9 @@ pub(crate) async fn grant_route(
     })))
 }
 
-/// Range-serve a completed recording. A `?t=` token must be a recording token
-/// for this id (membership is Hono's check); tokenless needs a principal.
+/// Range-serve a completed recording as one resource, however many parts it
+/// was captured in. A `?t=` token must be a recording token for this id
+/// (membership is Hono's check); tokenless needs a principal.
 pub(crate) async fn play_route(
     State(s): State<AppState>,
     claims: Claims,
@@ -1218,115 +1518,71 @@ pub(crate) async fn play_route(
     Query(q): Params,
     headers: HeaderMap,
 ) -> Response {
-    match param(&q, "t").filter(|t| !t.is_empty()) {
-        Some(t) => {
-            if let Err(r) = check_token(&s, &claims, t, StreamKind::Recording, Some(&id)) {
-                return r;
-            }
-        }
-        None => {
-            if let Err(e) = sub_of(&claims) {
-                return e.into_response();
-            }
-        }
-    }
-    let rec = match get_recording(&s.pool, &id).await {
+    let (_, path) = match playable(&s, &claims, &id, &q).await {
         Ok(r) => r,
-        Err(e) => return db(e).into_response(),
-    };
-    let Some(path) = rec
-        .filter(|r| r.status == "completed")
-        .and_then(|r| r.file_path)
-    else {
-        return error(StatusCode::NOT_FOUND, "not_ready").into_response();
+        Err(r) => return r,
     };
     let range = headers.get(header::RANGE).and_then(|h| h.to_str().ok());
-    serve_file(&recorded_file(&s.config, &path), range).await
+    playback::serve(&path, range).await
 }
 
-/// Where a recording is now. Its row holds the path of the day it was made;
-/// v0.9.0 stored one relative to another container's folder. The file name is
-/// the recording's id, so the same name in today's folder is the same file.
-fn recorded_file(config: &Config, stored: &str) -> PathBuf {
-    let stored = std::path::Path::new(stored);
-    match stored.file_name() {
-        Some(name) if !stored.exists() => std::path::Path::new(&config.dvr_dir).join(name),
-        _ => stored.to_path_buf(),
-    }
-}
-
-/// The play route's byte-range rule (shared with the trailer route): None
-/// serves the whole file, Err is a 416.
-fn parse_range(h: Option<&str>, size: u64) -> Option<Result<(u64, u64), ()>> {
-    let (a, b) = h?.trim().strip_prefix("bytes=")?.split_once('-')?;
-    let digits = |s: &str| s.bytes().all(|c| c.is_ascii_digit());
-    // `bytes=-` and anything else malformed: ignore the header (RFC 9110 14.2).
-    if !digits(a) || !digits(b) || (a.is_empty() && b.is_empty()) {
-        return None;
-    }
-    let n = |s: &str| i128::from(s.parse::<u64>().unwrap_or(u64::MAX));
-    let size = i128::from(size);
-    let (start, end) = if a.is_empty() {
-        // Suffix: the LAST n bytes; larger than the file means all of it.
-        ((size - n(b)).max(0), size - 1)
-    } else {
-        // A last-byte-pos past EOF means "to the end".
-        let end = if b.is_empty() {
-            size - 1
-        } else {
-            n(b).min(size - 1)
-        };
-        (n(a), end)
-    };
-    if start > end || start >= size {
-        return Some(Err(()));
-    }
-    Some(Ok((start as u64, end as u64)))
-}
-
-async fn serve_file(path: &std::path::Path, range: Option<&str>) -> Response {
-    let missing = || error(StatusCode::NOT_FOUND, "file_missing").into_response();
-    let Ok(mut file) = tokio::fs::File::open(path).await else {
-        return missing();
-    };
-    let Ok(size) = file.metadata().await.map(|m| m.len()) else {
-        return missing();
-    };
-    let base = [
-        (header::CONTENT_TYPE, "video/mp2t".to_string()),
-        (header::ACCEPT_RANGES, "bytes".to_string()),
-    ];
-    match parse_range(range, size) {
-        None => (
-            StatusCode::OK,
-            base,
-            [(header::CONTENT_LENGTH, size.to_string())],
-            Body::from_stream(tokio_util::io::ReaderStream::new(file)),
-        )
-            .into_response(),
-        Some(Err(())) => (
-            StatusCode::RANGE_NOT_SATISFIABLE,
-            base,
-            [(header::CONTENT_RANGE, format!("bytes */{size}"))],
-        )
-            .into_response(),
-        Some(Ok((start, end))) => {
-            if file.seek(SeekFrom::Start(start)).await.is_err() {
-                return missing();
-            }
-            let len = end - start + 1;
-            (
-                StatusCode::PARTIAL_CONTENT,
-                base,
-                [
-                    (header::CONTENT_RANGE, format!("bytes {start}-{end}/{size}")),
-                    (header::CONTENT_LENGTH, len.to_string()),
-                ],
-                Body::from_stream(tokio_util::io::ReaderStream::new(file.take(len))),
-            )
-                .into_response()
+/// The completed recording `id` and where it is, for a caller with its token or
+/// a principal.
+async fn playable(
+    s: &AppState,
+    claims: &Claims,
+    id: &str,
+    q: &[(String, String)],
+) -> Result<(Recording, String), Response> {
+    match param(q, "t").filter(|t| !t.is_empty()) {
+        Some(t) => {
+            check_token(s, claims, t, StreamKind::Recording, Some(id))?;
+        }
+        None => {
+            sub_of(claims).map_err(IntoResponse::into_response)?;
         }
     }
+    let rec = get_recording(&s.pool, id)
+        .await
+        .map_err(|e| db(e).into_response())?
+        .filter(|r| r.status == "completed");
+    let now_at = |stored: &str| {
+        let path = recorded_file(FsPath::new(&s.config.dvr_dir), stored);
+        path.to_string_lossy().into_owned()
+    };
+    match rec.and_then(|r| r.file_path.as_deref().map(now_at).map(|p| (r, p))) {
+        Some(found) => Ok(found),
+        None => Err(error(StatusCode::NOT_FOUND, "not_ready").into_response()),
+    }
+}
+
+/// An antenna recording's playlist and segments (`watch`), under the same rules
+/// as [`play_route`]. A provider's recording plays as it is.
+pub(crate) async fn hls_route(
+    State(s): State<AppState>,
+    claims: Claims,
+    Path((id, file)): Path<(String, String)>,
+    Query(q): Params,
+) -> Response {
+    let (rec, path) = match playable(&s, &claims, &id, &q).await {
+        Ok(r) => r,
+        Err(r) => return r,
+    };
+    if !crate::tuner::is_tuner_id(rec.channel_stream_id) {
+        return error(StatusCode::NOT_FOUND, "not_found").into_response();
+    }
+    let recorder = match recorder(&s) {
+        Ok(r) => r,
+        Err(e) => return e.into_response(),
+    };
+    let viewer = param(&q, "v").unwrap_or("web");
+    // Both are letters and digits (and a token's dots, dashes and underscores).
+    let query = match param(&q, "t").filter(|t| !t.is_empty()) {
+        Some(t) => format!("t={t}&v={viewer}"),
+        None => format!("v={viewer}"),
+    };
+    let players = recorder.players();
+    players.serve(&id, viewer, &path, &file, &query).await
 }
 
 /// Fuzz entry points for this module's private parsers (see `crate::fuzz_api`).
@@ -1355,6 +1611,7 @@ pub mod fuzz {
         let Ok(body) = serde_json::from_slice::<Value>(data) else {
             return;
         };
+        let int = |key: &str| opt_int(&body, key).unwrap_or(None);
         let input = NewRecording {
             channel_stream_id: body
                 .get("channel_stream_id")
@@ -1363,13 +1620,17 @@ pub mod fuzz {
             title: js_string(body.get("title")),
             start_utc: js_string(body.get("start_utc")),
             stop_utc: js_string(body.get("stop_utc")),
+            pad_start_secs: int("pad_start_secs"),
+            pad_stop_secs: int("pad_stop_secs"),
+            extend_secs: int("extend_secs"),
+            ..NewRecording::default()
         };
         let existing = vec![(input.stop_utc.clone(), input.start_utc.clone())];
         let now = Utc::now();
         let _ = validate(&input, now, &existing);
         let _ = validate(&input, now, &[]);
-        let _ = record_session_id(&input.title);
-        let _ = signal_name(input.channel_stream_id as i32);
+        let _ = capture::record_session_id(&input.title);
+        let _ = capture::signal_name(input.channel_stream_id as i32);
     }
 }
 

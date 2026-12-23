@@ -47,6 +47,11 @@ struct Row {
 /// caught carrying another channel is a sibling of THAT channel and never a
 /// name sibling. `[stream_id]` when unknown or non-numeric. Only called on a
 /// (re)start, so the whole-table scan is fine.
+///
+/// Provider feeds only. A tuner channel is never a provider feed's sibling
+/// (the same network from an antenna is a different picture, delay and
+/// budget), and its own only sibling is the same guide number on another
+/// tuner device.
 pub async fn sibling_feeds(pool: &SqlitePool, stream_id: &str) -> Result<Vec<String>, sqlx::Error> {
     let Some(id) = stream_id
         .bytes()
@@ -56,8 +61,17 @@ pub async fn sibling_feeds(pool: &SqlitePool, stream_id: &str) -> Result<Vec<Str
     else {
         return Ok(vec![stream_id.to_string()]);
     };
+    if crate::tuner::is_tuner_id(id) {
+        let same = crate::tuner::store::same_guide_number(pool, id).await?;
+        return Ok(if same.is_empty() {
+            vec![stream_id.to_string()]
+        } else {
+            same.iter().map(i64::to_string).collect()
+        });
+    }
     let sql = format!(
-        "SELECT stream_id, name, num, {LISTED_EPG} AS listed, {EFFECTIVE_EPG} AS effective FROM channels"
+        "SELECT stream_id, name, num, {LISTED_EPG} AS listed, {EFFECTIVE_EPG} AS effective FROM channels \
+         WHERE source = 'xtream'"
     );
     let rows: Vec<Row> = sqlx::query_as(sqlx::AssertSqlSafe(sql))
         .fetch_all(pool)

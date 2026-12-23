@@ -35,6 +35,26 @@ pub struct Config {
     pub xtream_host: String,
     pub xtream_username: String,
     pub xtream_password: String,
+    /// HDHomeRun-class tuners to use: `host[:port]` each (HDHOMERUN_HOSTS).
+    pub hdhomerun_hosts: Vec<String>,
+    /// Also look for tuners by UDP broadcast, at boot and periodically
+    /// (HDHOMERUN_DISCOVER=1, off otherwise).
+    pub hdhomerun_discover: bool,
+    /// Tune whole frequencies where that works (IPTV_TUNER_WHOLE=1, off
+    /// otherwise): see tuner/carrier.rs.
+    pub iptv_tuner_whole: bool,
+    /// Warm tuners per device at most (IPTV_TUNER_WARM, 0 turns warming off),
+    /// and tuners never used for it (IPTV_TUNER_WARM_SPARE).
+    pub iptv_tuner_warm: u64,
+    pub iptv_tuner_warm_spare: u64,
+    /// Each tuned channel's in-memory ring: seconds kept, MiB at most, and MiB
+    /// at most while a recording lags behind.
+    pub iptv_tuner_ring_secs: u64,
+    pub iptv_tuner_ring_mb: u64,
+    pub iptv_tuner_ring_recording_mb: u64,
+    /// Highest picture of a tuner channel; 0 lets the CPU budget decide
+    /// between 1080 and 720 lines (IPTV_TUNER_MAX_HEIGHT).
+    pub iptv_tuner_max_height: u64,
     pub iptv_db_path: String,
     pub iptv_epg_path: String,
     /// Third-party XMLTV feeds layered under the provider's (iptv-org via
@@ -113,7 +133,22 @@ impl Config {
                 }),
             }
         };
+        // Like `pos`, but 0 is a value ("off").
+        let nat = |k: &str, d: u64| -> Result<u64, String> {
+            match opt(k) {
+                None => Ok(d),
+                Some(v) => v.parse::<u64>().map_err(|_| {
+                    format!("Invalid env var {k}: expected zero or a positive integer, got {v:?}")
+                }),
+            }
+        };
         let flag = |k: &str| matches!(get(k).as_deref(), Some("1" | "true"));
+        let on = |k: &str| {
+            matches!(
+                opt(k).map(|v| v.trim().to_ascii_lowercase()).as_deref(),
+                Some("1" | "true" | "on" | "yes")
+            )
+        };
         let is_prod = get("NODE_ENV").as_deref() == Some("production");
 
         let stream_token_secret = get("STREAM_TOKEN_SECRET")
@@ -150,6 +185,23 @@ impl Config {
             xtream_host: raw("XTREAM_HOST", ""),
             xtream_username: raw("XTREAM_USERNAME", ""),
             xtream_password: raw("XTREAM_PASSWORD", ""),
+            hdhomerun_hosts: opt("HDHOMERUN_HOSTS")
+                .map(|v| {
+                    v.split(',')
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(String::from)
+                        .collect()
+                })
+                .unwrap_or_default(),
+            hdhomerun_discover: on("HDHOMERUN_DISCOVER"),
+            iptv_tuner_warm: nat("IPTV_TUNER_WARM", 3)?,
+            iptv_tuner_whole: on("IPTV_TUNER_WHOLE"),
+            iptv_tuner_warm_spare: nat("IPTV_TUNER_WARM_SPARE", 0)?,
+            iptv_tuner_ring_secs: pos("IPTV_TUNER_RING_SECS", 10)?,
+            iptv_tuner_ring_mb: pos("IPTV_TUNER_RING_MB", 32)?,
+            iptv_tuner_ring_recording_mb: pos("IPTV_TUNER_RING_RECORDING_MB", 96)?,
+            iptv_tuner_max_height: nat("IPTV_TUNER_MAX_HEIGHT", 0)?,
             iptv_db_path: raw("IPTV_DB_PATH", "./data/iptv.db"),
             iptv_epg_path: opt("IPTV_EPG_PATH").unwrap_or_else(|| "/xmltv.php".into()),
             iptv_external_epg_urls: match opt("IPTV_EXTERNAL_EPG_URLS") {
@@ -225,6 +277,12 @@ impl Config {
         })
     }
 
+    /// The tuner source runs only where one was asked for: named hosts, or
+    /// discovery turned on. Otherwise nothing is sent on the home network.
+    pub fn tuners_enabled(&self) -> bool {
+        !self.iptv_disabled && (self.hdhomerun_discover || !self.hdhomerun_hosts.is_empty())
+    }
+
     /// The catalog sync and its scheduler only run with provider creds set and
     /// the deployment gate open (server/index.ts registers the cron the same way).
     pub fn sync_enabled(&self) -> bool {
@@ -279,6 +337,31 @@ mod tests {
         assert!(c.iptv_feed_check && !c.iptv_disabled && !c.dvr_enabled);
         assert!(!c.iptv_early_start, "off unless asked for");
         assert!(!c.sync_enabled(), "no creds, no sync");
+        assert!(c.hdhomerun_hosts.is_empty() && !c.tuners_enabled());
+        let t = test_config(&[("HDHOMERUN_HOSTS", " 127.0.0.1:8080 ,, tuner.lan ")]);
+        assert_eq!(t.hdhomerun_hosts, ["127.0.0.1:8080", "tuner.lan"]);
+        assert!(t.tuners_enabled() && !t.sync_enabled());
+        assert_eq!((c.iptv_tuner_warm, c.iptv_tuner_ring_secs), (3, 10));
+        let off = test_config(&[("IPTV_TUNER_WARM", "0")]);
+        assert_eq!((off.iptv_tuner_warm, off.iptv_tuner_max_height), (0, 0));
+        assert!(!off.iptv_tuner_whole);
+        for (v, on) in [("1", true), ("true", true), ("ON", true), ("yes", true)]
+            .into_iter()
+            .chain([
+                ("0", false),
+                ("false", false),
+                ("off", false),
+                ("no", false),
+            ])
+        {
+            let c = test_config(&[("IPTV_TUNER_WHOLE", v)]);
+            assert_eq!(c.iptv_tuner_whole, on, "{v}");
+        }
+        let unset = Config::from_lookup(|k| (k == "STREAM_TOKEN_SECRET").then(|| "s".repeat(40)));
+        let unset = unset.unwrap();
+        assert!(!unset.hdhomerun_discover, "discovery is asked for");
+        assert!(!unset.tuners_enabled(), "nothing set, nothing scanned");
+        assert!(test_config(&[("HDHOMERUN_DISCOVER", "1")]).tuners_enabled());
         let c = test_config(&[
             ("XTREAM_HOST", "http://p"),
             ("XTREAM_USERNAME", "u"),

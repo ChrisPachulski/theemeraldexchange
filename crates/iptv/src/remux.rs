@@ -41,6 +41,7 @@ mod delivery;
 mod history;
 pub(crate) mod memory;
 mod picture;
+pub(crate) mod tuner;
 
 /// A channel seen serving non-H.264 video is re-encoded this long.
 const REENCODE_MEMORY: Duration = Duration::from_secs(6 * 3600);
@@ -406,6 +407,8 @@ struct Session {
     settled: bool,
     child: u64,
     ctl: UnboundedSender<Sig>,
+    /// What a tuner session is making, once it is.
+    picture: Option<tuner::Picture>,
 }
 
 #[derive(Default)]
@@ -414,6 +417,9 @@ struct Inner {
     /// Children we signalled that have not exited: each still holds its
     /// provider socket, so the cap counts it until its exit.
     draining: HashSet<u64>,
+    /// The draining children that hold a tuner, not a provider socket: they
+    /// are in `draining` too, and left out of the provider count.
+    draining_tuner: HashSet<u64>,
     /// Feed-check captures holding a provider connection, by child id.
     aux: HashMap<u64, CancellationToken>,
 }
@@ -489,6 +495,24 @@ struct Shared {
     reencode: Mutex<HashMap<String, Instant>>,
     film: Mutex<HashMap<String, Instant>>,
     delivery: delivery::Delivery,
+    /// Threads of a tuner encode. Its input is paced by the broadcast, so more
+    /// threads do not cost more CPU; they shorten the burst at the start.
+    encoder_threads: u64,
+    /// Tuner pictures at most this high; 0: the CPU budget decides.
+    tuner_height: u64,
+    cpu: tuner::CpuMeter,
+    /// Encoders waiting for input.
+    spares: Mutex<Vec<tuner::Spare>>,
+    /// The stream formats watched last.
+    recent: Mutex<Vec<crate::tuner::ts::StreamInfo>>,
+    spare_turn: AtomicU64,
+    /// When a tuner channel was last started, and with which sound.
+    last_tune: Mutex<Instant>,
+    last_audio: Mutex<tuner::Audio>,
+    /// This ffmpeg's deinterlacers repeat captions (asked once).
+    doubles_captions: tokio::sync::OnceCell<bool>,
+    /// The dearest tuner encode still tried, after one could not keep up.
+    too_dear: Mutex<Option<(tuner::Rung, Instant)>>,
     /// Feeds that declare a track after the short probe has ended.
     patient: Mutex<HashMap<String, Instant>>,
     activity: Mutex<Instant>,
@@ -584,6 +608,18 @@ impl Remux {
             film: Mutex::default(),
             delivery: Default::default(),
             patient: Mutex::default(),
+            encoder_threads: std::thread::available_parallelism()
+                .map_or(2, |n| n.get() as u64)
+                .clamp(1, 4),
+            tuner_height: config.iptv_tuner_max_height,
+            too_dear: Mutex::default(),
+            cpu: Default::default(),
+            spares: Mutex::default(),
+            recent: Mutex::default(),
+            spare_turn: AtomicU64::new(0),
+            last_tune: Mutex::new(Instant::now()),
+            last_audio: Mutex::new(tuner::Audio::Aac),
+            doubles_captions: tokio::sync::OnceCell::new(),
             // A restart can land mid-evening: boot counts as viewer activity.
             activity: Mutex::new(Instant::now()),
             ids: AtomicU64::new(0),
@@ -614,14 +650,29 @@ impl Remux {
         self.count(&inner)
     }
 
+    /// Tuner sessions are not provider connections: their budget is the
+    /// device's own (`tuner::TunerPool`).
     fn count(&self, inner: &Inner) -> usize {
-        inner.sessions.len() + inner.draining.len() + inner.aux.len() + self.0.tracker.live_count()
+        let sessions = inner
+            .sessions
+            .values()
+            .filter(|s| !crate::tuner::is_tuner_stream(&s.stream_id))
+            .count();
+        sessions + inner.draining.len() - inner.draining_tuner.len()
+            + inner.aux.len()
+            + self.0.tracker.live_count()
     }
 
     /// Provider connections viewers hold (remux sessions and raw .ts streams),
     /// leaving out captures and children still draining.
     pub fn viewer_upstream_count(&self) -> usize {
-        self.0.inner.lock().unwrap().sessions.len() + self.0.tracker.live_count()
+        let inner = self.0.inner.lock().unwrap();
+        inner
+            .sessions
+            .values()
+            .filter(|s| !crate::tuner::is_tuner_stream(&s.stream_id))
+            .count()
+            + self.0.tracker.live_count()
     }
 
     /// `-http_proxy <egress>`; None while the egress proxy is down.
@@ -829,6 +880,9 @@ impl Remux {
             return;
         };
         inner.draining.insert(s.child);
+        if crate::tuner::is_tuner_stream(&s.stream_id) {
+            inner.draining_tuner.insert(s.child);
+        }
         let now = Instant::now();
         tracing::info!(
             session_id,
@@ -858,6 +912,7 @@ impl Remux {
     /// SIGTERM every session, then wait (bounded) until every signalled child
     /// has exited, so shutdown does not race an ffmpeg still writing.
     pub async fn drain(&self, grace: Duration) {
+        self.drop_spares();
         {
             let mut inner = self.0.inner.lock().unwrap();
             let ids: Vec<String> = inner.sessions.keys().cloned().collect();
@@ -887,7 +942,10 @@ impl Remux {
         self.note_activity();
         let sh = &self.0;
         let mut inner = sh.inner.lock().unwrap();
-        if sh.cap > 0 && self.count(&inner) >= sh.cap {
+        // The cap is the provider's connection budget; a tuner channel was
+        // admitted against its device's tuners at grant time.
+        let capped = !crate::tuner::is_tuner_stream(stream_id);
+        if capped && sh.cap > 0 && self.count(&inner) >= sh.cap {
             // A capture never outranks a viewer: kill it and let the next poll
             // dial once its socket has closed (same deferral as an eviction).
             if Self::preempt_locked(&mut inner, "remux") > 0 {
@@ -959,6 +1017,7 @@ impl Remux {
                         settled: plan.patient,
                         child: id,
                         ctl: tx,
+                        picture: None,
                     },
                 );
                 drop(inner);
@@ -1512,6 +1571,7 @@ async fn supervise(
             // ffmpeg traps SIGTERM and exits (0, none), the same shape as a
             // provider EOF; draining holds exactly the children we signalled.
             let torn_down = inner.draining.remove(&child_id);
+            inner.draining_tuner.remove(&child_id);
             if torn_down {
                 run.outcome = "stop";
             } else if run.outcome.is_empty() {
@@ -1697,6 +1757,8 @@ pub mod fuzz {
                 ));
             }
         }
+        // Nothing from outside is in these: the broadcast comes through a pipe.
+        out.extend(tuner::fuzz_args().map(|a| site("iptv tuner encode", a)));
         let files = vec![dir.join("seg_00001.ts").to_string_lossy().into_owned()];
         out.extend(cadence::args(&files).map(|a| site("iptv cadence", a)));
         out.extend(picture::args(&files).map(|a| site("iptv picture", a)));

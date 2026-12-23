@@ -12,7 +12,7 @@ pub type BoxError = Box<dyn std::error::Error + Send + Sync>;
 /// How one process runs the gateway.
 #[derive(Default)]
 pub struct Options {
-    /// An already-bound listener; None binds `0.0.0.0:PORT`.
+    /// An already-bound listener; None binds `GATEWAY_HOST:PORT`.
     pub listener: Option<tokio::net::TcpListener>,
     /// ffmpeg >= 6 is only needed by the trailer mux. The container image
     /// ships it, so `eex-gateway` refuses to boot without it; the single
@@ -92,7 +92,7 @@ pub async fn serve(
     };
     let listener = match opts.listener {
         Some(listener) => listener,
-        None => tokio::net::TcpListener::bind(("0.0.0.0", config.port)).await?,
+        None => tokio::net::TcpListener::bind((config.host, config.port)).await?,
     };
     tracing::info!(
         "backend listening on http://localhost:{}",

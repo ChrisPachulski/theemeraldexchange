@@ -18,6 +18,7 @@ pub enum Method {
     Get,
     Post,
     Put,
+    Patch,
     Delete,
 }
 
@@ -27,6 +28,7 @@ impl Method {
             Method::Get => "GET",
             Method::Post => "POST",
             Method::Put => "PUT",
+            Method::Patch => "PATCH",
             Method::Delete => "DELETE",
         }
     }
@@ -249,7 +251,7 @@ route_table! {
 }
 
 route_table! {
-    /// The iptv service (`crates/iptv/src/{api,streams,dvr}.rs`). The `Dvr*`
+    /// The iptv service (`crates/iptv/src/{api,streams,dvr}.rs`, `dvr/rules.rs`, `tuner/api.rs`). The `Dvr*`
     /// routes are served only with DVR enabled.
     IptvRoute, IPTV_ROUTES {
         Healthz = Get "/healthz",
@@ -289,12 +291,32 @@ route_table! {
         VodBytes = Get "/api/iptv/stream/vod/{id}/{ext}",
         SeriesBytes = Get "/api/iptv/stream/series/{id}/{ext}",
         Segment = Get "/api/iptv/stream/segment",
+        ListTuners = Get "/api/iptv/tuners",
+        AddTuner = Post "/api/iptv/tuners",
+        DiscoverTuners = Post "/api/iptv/tuners/discover",
+        TunerScanStatus = Get "/api/iptv/tuners/{device}/scan",
+        TunerScan = Post "/api/iptv/tuners/{device}/scan",
+        TunerLineup = Get "/api/iptv/tuners/{device}/lineup",
+        RefreshTunerLineup = Post "/api/iptv/tuners/{device}/lineup",
+        SetTunerChannel = Put "/api/iptv/tuners/{device}/channels/{stream_id}",
+        RemoveTuner = Delete "/api/iptv/tuners/{device}",
         DvrList = Get "/api/dvr/recordings",
         DvrSchedule = Post "/api/dvr/recordings",
         DvrGet = Get "/api/dvr/recordings/{id}",
+        DvrEdit = Patch "/api/dvr/recordings/{id}",
         DvrDelete = Delete "/api/dvr/recordings/{id}",
         DvrGrant = Post "/api/dvr/recordings/{id}/grant",
         DvrPlay = Get "/api/dvr/recordings/{id}/play",
+        DvrWatch = Get "/api/dvr/recordings/{id}/hls/{file}",
+        DvrConflicts = Get "/api/dvr/conflicts",
+        DvrRules = Get "/api/dvr/rules",
+        DvrCreateRule = Post "/api/dvr/rules",
+        DvrPreviewRule = Post "/api/dvr/rules/preview",
+        DvrRuleFromProgramme = Post "/api/dvr/rules/from-programme",
+        DvrRule = Get "/api/dvr/rules/{id}",
+        DvrEditRule = Patch "/api/dvr/rules/{id}",
+        DvrDeleteRule = Delete "/api/dvr/rules/{id}",
+        DvrRuleUpcoming = Get "/api/dvr/rules/{id}/upcoming",
         DvrMarkers = Get "/api/dvr/recordings/{id}/markers",
         DvrPutMarker = Put "/api/dvr/recordings/{id}/markers",
         DvrDeleteMarker = Delete "/api/dvr/recordings/{id}/markers/{marker_id}",
@@ -312,6 +334,17 @@ impl IptvRoute {
                 | IptvRoute::DvrDelete
                 | IptvRoute::DvrGrant
                 | IptvRoute::DvrPlay
+                | IptvRoute::DvrWatch
+                | IptvRoute::DvrEdit
+                | IptvRoute::DvrConflicts
+                | IptvRoute::DvrRules
+                | IptvRoute::DvrCreateRule
+                | IptvRoute::DvrPreviewRule
+                | IptvRoute::DvrRuleFromProgramme
+                | IptvRoute::DvrRule
+                | IptvRoute::DvrEditRule
+                | IptvRoute::DvrDeleteRule
+                | IptvRoute::DvrRuleUpcoming
                 | IptvRoute::DvrMarkers
                 | IptvRoute::DvrPutMarker
                 | IptvRoute::DvrDeleteMarker

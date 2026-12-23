@@ -1,0 +1,106 @@
+# The root .dockerignore, but with scripts/try-antenna in the context. BuildKit
+# reads this file for scripts/try-antenna/Dockerfile only.
+# Build context = repo root (see docker-compose.yml: `build: .`). The backend
+# Dockerfile COPYs the Cargo workspace (Cargo.*, LICENSE, crates/), bin/ and,
+# for BUNDLE_SPA=on, the SPA sources. Everything else is dead weight in the
+# daemon's build context, and anything containing secrets (.env*) is an
+# outright leak risk if a future COPY . slips in.
+#
+# Patterns are gitignore-style globs. `!path` re-includes a previously
+# excluded path. Order matters for negations.
+
+# ---- Secrets / env files -----------------------------------------------------
+.env
+.env.*
+!.env.example
+!.env.production.example
+**/playback-probe.json
+**/playback-probe.enabled
+
+# ---- Dependencies / build output --------------------------------------------
+node_modules
+**/node_modules
+dist
+dist-ssr
+coverage
+test-results
+playwright-report
+
+# ---- Agent / local tooling ---------------------------------------------------
+.claude/
+.planning/
+.dev_notes/
+
+# ---- Git ---------------------------------------------------------------------
+.git
+.gitignore
+.gitattributes
+.github
+
+# ---- Tests (not needed in the production image) -----------------------------
+tests
+**/*.test.ts
+**/*.test.tsx
+**/*.spec.ts
+**/*.spec.tsx
+vitest.config.ts
+vitest.eval.config.ts
+playwright.config.ts
+
+# ---- Editor / OS junk --------------------------------------------------------
+.vscode
+.idea
+*.swp
+*.swo
+*.sw?
+.DS_Store
+Thumbs.db
+
+# ---- Docs / misc (not needed at runtime) ------------------------------------
+README.md
+CHANGELOG.md
+DEPLOY.md
+DESIGN.md
+PRODUCT.md
+docs
+*.log
+tmp
+.cache
+
+# ---- Frontend sources (backend image doesn't need them) ---------------------
+# Plan 006 Phase 5: the GHCR publish builds the SPA inside the image
+# (Dockerfile spa-on stage), so src/, public/, index.html, vite.config.ts
+# and the tsconfigs MUST stay in the context. The owner's NAS path is
+# unaffected: deploy-nas.sh ships a curated file set (no src/) and builds
+# with BUNDLE_SPA=off, so the spa-on stage never evaluates there.
+eslint.config.js
+netlify.toml
+nginx
+
+# ---- Rust build artifacts ---------------------------------------------------
+# Local cargo target dirs are huge (~hundreds of MB) and the rust-builder
+# stage rebuilds from a clean cache. Excluding here keeps the build
+# context upload reasonable.
+target
+**/target
+crates/*/.venv
+
+# ---- Deploy scripts (not run inside the image) ------------------------------
+
+# ---- Misc Docker artifacts ---------------------------------------------------
+Dockerfile.*
+docker-compose.override.yml
+.dockerignore
+
+# ---- Runtime bind-mount sources (NAS-side) ----------------------------------
+# Runtime bind-mount sources under the build root on the NAS.
+# docker-compose.yml mounts ${APPDATA}/data → backend:/app/data and
+# ${APPDATA}/recommender-db → recommender:/data, ${APPDATA}/iptv → iptv:/data.
+# They grow large (grab logs, sqlite, DVR
+# recordings) and have no business in the image build context.
+data/
+recommender-db/
+/iptv/
+
+scripts/*
+!scripts/try-antenna
