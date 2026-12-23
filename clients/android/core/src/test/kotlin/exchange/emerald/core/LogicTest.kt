@@ -270,7 +270,7 @@ class SubtitlesTest {
     }
 
     @Test fun `language names`() {
-        assertEquals(listOf("English", "English", "French", "Unknown language", "Unknown language"), listOf("en", "eng", "fra", null, "und").map(::languageName))
+        assertEquals(listOf("English", "English", "French", "French", "Unknown language", "Unknown language"), listOf("en", "eng", "fra", "fre", null, "und").map(::languageName))
         assertEquals("QQZ", languageName("qqz"))
     }
 }

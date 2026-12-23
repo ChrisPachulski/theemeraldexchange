@@ -155,7 +155,7 @@ class VectorReplayTest {
             flows.map { it.jsonObject }.forEach { flow ->
                 val vars = mutableMapOf<String, String>()
                 flow.getValue("steps").jsonArray.map { it.jsonObject }.forEach { step ->
-                    val where = "${file.name}: ${step["name"]?.jsonPrimitive?.content}"
+                    val where = "${file.name}: ${step["method"]!!.jsonPrimitive.content} ${step["path"]!!.jsonPrimitive.content}"
                     val path = fill(step.getValue("path").jsonPrimitive.content, vars)
                     val body = step["body"]?.let { WireJson.parseToJsonElement(fill(it.toString(), vars)) }
                     val status = step.getValue("status").jsonPrimitive.int
@@ -165,7 +165,7 @@ class VectorReplayTest {
                     if (request == null) { skipped += "${step["method"]!!.jsonPrimitive.content} $path"; return@forEach }
 
                     // The fake's full answer with the vector's part laid over it.
-                    val base = fake.answer(request.method, request.url.encodedPath, null, "Bearer ${fake.token}", request.body.orEmpty())
+                    val base = fake.answer(request.method, request.url.encodedPath.replace(Regex("episodes/\\d+$"), "episodes/11"), request.url.encodedQuery, "Bearer ${fake.token}", request.body.orEmpty())
                     fake.revoked = false
                     val full = if (status in 200..299 && base.type.contains("json") && base.answer.isNotEmpty())
                         overlay(WireJson.parseToJsonElement(base.answer.decodeToString()), expected) else expected
@@ -176,10 +176,13 @@ class VectorReplayTest {
                     val result = runCatching { read(api, request) }
 
                     val sent = server.takeRequest()
-                    assertEquals(where, path, sent.path)
+                    // Paging the vector leaves to the default may be spelled out.
+                    val (want, got) = requests.origin.resolve(path)!! to sent.requestUrl!!
+                    assertEquals(where, want.encodedPath, got.encodedPath)
+                    want.queryParameterNames.forEach { assertEquals(where, want.queryParameter(it), got.queryParameter(it)) }
                     if (body != null) contains(where, WireJson.parseToJsonElement(sent.body.readUtf8()), body)
                     if (status in 200..299) {
-                        val value = result.getOrElse { throw AssertionError("$where: not readable", it) }
+                        val value = result.getOrElse { throw AssertionError("$where: not readable (${it.cause}) from $full", it) }
                         if (value is LinkPolled) {
                             val end = LinkFlow.reduce(LinkState(LinkState.Phase.PENDING, "ABCDEFGH", expiresAtMs = 600_000), LinkEvent.Polled(Result.success(value), 0)).first.phase
                             val phase = when (value.status) { "pending" -> LinkState.Phase.PENDING; "denied" -> LinkState.Phase.DENIED; else -> LinkState.Phase.AUTHORIZED }
@@ -214,11 +217,14 @@ class VectorReplayTest {
             "GET me" -> r.me()
             "GET policy" -> r.policy()
             "GET devices/self" -> r.devices()
-            "GET media/movies" -> r.movies(q("q"), q("limit")?.toInt() ?: Requests.PAGE).takeIf { q("limit") != null }
+            "GET media/movies" -> r.movies(q("q"), q("limit")?.toInt() ?: Requests.PAGE)
+            "GET media/shows" -> r.shows(q("q"))
+            "GET media/episodes" -> r.searchEpisodes(q("q")!!)
             "GET media/watch" -> r.watch()
             "GET media/watch/next-up" -> r.nextUp()
             "POST media/watch" -> parsed(WatchUpsert.serializer())?.let(r::saveWatch)
             "GET iptv/categories" -> r.categories().takeIf { q("kind") == "live" }
+            "GET iptv/epg/grid" -> r.guide("2026-01-01T00:00:00Z", "2026-01-01T03:00:00Z", null)
             "GET dvr/recordings" -> r.recordings()
             "POST dvr/recordings" -> parsed(RecordingInput.serializer())?.let(r::schedule)
             else -> when {
@@ -252,11 +258,12 @@ class VectorReplayTest {
         "/api/media/movies", "/api/media/shows" -> api.call<LibraryPage>(r)
         "/api/media/movies/{id}", "/api/media/shows/{id}" -> api.call<LibraryRow>(r)
         "/api/media/episodes/{id}" -> api.call<Episode>(r)
-        "/api/media/shows/{id}/episodes" -> api.call<EpisodeList>(r)
+        "/api/media/shows/{id}/episodes", "/api/media/episodes" -> api.call<EpisodeList>(r)
         "/api/media/watch/next-up" -> api.call<WatchList>(r)
         "/api/media/watch" -> if (r.method == "GET") api.call<WatchList>(r) else api.call<Ok>(r)
         "/api/media/subtitles/{kind}/{id}" -> api.call<SidecarList>(r)
         "/api/media/playback/{kind}/{id}" -> api.call<PlaybackGrant>(r)
+        "/api/iptv/epg/grid" -> api.call<List<Channel>>(r)
         "/api/iptv/categories" -> api.call<List<IptvCategory>>(r)
         "/api/dvr/recordings" -> if (r.method == "GET") api.call<RecordingList>(r) else api.call<RecordingOne>(r)
         else -> api.text(r)

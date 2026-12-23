@@ -65,10 +65,13 @@ class SubtitleTrack(cues: List<Cue>) {
     }
 }
 
-/** "eng", "en", "en-GB" -> "English"; unknown tags read as themselves. */
+private val ISO3 by lazy { Locale.getISOLanguages().associateBy { Locale.forLanguageTag(it).isO3Language } + mapOf("fre" to "fr", "ger" to "de", "dut" to "nl", "chi" to "zh", "gre" to "el", "cze" to "cs", "rum" to "ro", "ice" to "is", "per" to "fa") }
+
+/** "eng", "en", "en-GB", "fre" -> "English", "French"; unknown tags read as themselves. */
 fun languageName(tag: String?): String {
-    val t = tag?.trim().orEmpty()
+    val t = tag?.trim()?.replace('_', '-').orEmpty()
     if (t.isEmpty() || t.equals("und", true)) return "Unknown language"
-    val name = Locale.forLanguageTag(t.replace('_', '-')).getDisplayLanguage(Locale.ENGLISH)
-    return if (name.isEmpty() || name.equals(t, true)) t.uppercase(Locale.ROOT) else name
+    val primary = t.substringBefore('-').lowercase(Locale.ROOT)
+    val name = Locale.forLanguageTag(ISO3[primary] ?: primary).getDisplayLanguage(Locale.ENGLISH)
+    return if (name.isEmpty() || name.equals(primary, true)) t.uppercase(Locale.ROOT) else name
 }

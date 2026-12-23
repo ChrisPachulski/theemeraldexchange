@@ -185,7 +185,7 @@ class FakeServer(private val nowSecs: Long = Instant.now().epochSecond) {
     }
 
     private fun grant(kind: String, id: Long): Reply {
-        if (kind == "movie" && MOVIES.none { it.first == id }) return Reply(404, """{"error":"not_found"}""")
+        if (id > 400) return Reply(404, """{"error":"not_found"}""")
         val secs = if (kind == "movie") 5400 else 2400
         if (progressive) return Reply(200, """{"delivery":"progressive","url":"/api/media/stream/$kind/$id?t=stream","durationSecs":$secs}""")
         val s = "/api/transcode/session/s${synchronized(this) { ++sessions }}"

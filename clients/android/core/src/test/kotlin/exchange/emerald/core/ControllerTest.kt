@@ -8,8 +8,8 @@ import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.test.TestScope
-import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
@@ -47,7 +47,11 @@ class ControllerTest {
         override fun selectText(id: String?) { text = id }
     }
 
-    private class Rig(val server: FakeServer, val port: FakePort, val c: PlaybackController, val t: TestScope) {
+    /** Every look at a part first lets the work already queued run. */
+    private class Rig(private val s: FakeServer, private val p: FakePort, private val ctl: PlaybackController, val t: TestScope) {
+        val server get() = s.also { t.runCurrent() }
+        val port get() = p.also { t.runCurrent() }
+        val c get() = ctl.also { t.runCurrent() }
         fun starts() = server.bodies("/api/media/playback/movie/1").map { json(it).str("start_secs") }
         fun saves() = server.bodies("/api/media/watch").map(::json)
         fun stops() = server.paths("POST").count { it.endsWith("/stop") }
@@ -62,15 +66,18 @@ class ControllerTest {
         override fun awaitTermination(t: Long, u: TimeUnit) = true
     }
 
-    private fun rig(block: suspend Rig.() -> Unit) = runTest(UnconfinedTestDispatcher()) {
+    private fun rig(block: suspend Rig.() -> Unit) = runTest {
         val server = FakeServer(1_770_000_000)
-        val http = OkHttpClient.Builder().dispatcher(Dispatcher(Direct)).addInterceptor(server.interceptor).build()
+        val http = OkHttpClient.Builder().dispatcher(Dispatcher(Direct).apply { maxRequestsPerHost = 64 }).addInterceptor(server.interceptor).build()
         val api = Api(Requests("https://emerald.example".toHttpUrl()), http, { server.token })
         val port = FakePort()
         val scope = CoroutineScope(coroutineContext + SupervisorJob())
         val c = PlaybackController(api, port, scope, scope) { safe -> if (safe) PlaybackRequest(altAudio = false, forceHls = true) else PlaybackRequest(videoCodecs = listOf("h264", "hevc")) }
-        Rig(server, port, c, this).block()
-        scope.cancel()
+        try {
+            Rig(server, port, c, this).block()
+        } finally {
+            scope.cancel()
+        }
     }
 
     private val movie = Playable.Title(TitleKind.MOVIE, 1, "The Quiet Harbour")
