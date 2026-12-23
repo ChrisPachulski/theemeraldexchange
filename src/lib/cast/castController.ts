@@ -36,10 +36,8 @@ import {
   type RemotePlayerLike,
 } from './castSender'
 
-export type CastEpisode = Pick<MediaEpisode, 'id' | 'season' | 'episode' | 'title'>
-
 export type CastTitle =
-  | { source: 'media'; kind: PlayableKind; id: number; title: string; episodes?: CastEpisode[] }
+  | { source: 'media'; kind: PlayableKind; id: number; title: string; episodes?: MediaEpisode[] }
   | { source: 'live'; id: string; title: string; guideCategoryIds: number[]; favorites: number[] }
 
 /** off: no session. connecting: the device picker is up. idle: connected,
@@ -180,7 +178,7 @@ function writeRecord(record: Record_ | null): void {
 }
 
 /** The episode after (or before) the one casting, in show order. */
-export function castNeighbours(title: CastTitle | null): { prev: CastEpisode | null; next: CastEpisode | null } {
+export function castNeighbours(title: CastTitle | null): { prev: MediaEpisode | null; next: MediaEpisode | null } {
   if (title?.source !== 'media' || title.kind !== 'episode' || !title.episodes) return { prev: null, next: null }
   const { prev, next } = episodeQueue(title.episodes, title.id)
   return { prev, next }
@@ -188,7 +186,7 @@ export function castNeighbours(title: CastTitle | null): { prev: CastEpisode | n
 
 /** "Show — S01E02 · Name" for a neighbour, from the current title's own label
  *  (EpisodePicker's episodeLabel wrote it). */
-function labelFor(current: string, ep: CastEpisode): string {
+function labelFor(current: string, ep: MediaEpisode): string {
   const code = `S${String(ep.season).padStart(2, '0')}E${String(ep.episode).padStart(2, '0')}`
   const show = current.replace(/ — S\d+E\d+.*$/, '')
   return ep.title ? `${show} — ${code} · ${ep.title}` : `${show} — ${code}`
@@ -599,7 +597,7 @@ export function createCastController(deps: CastDeps) {
     return row && !row.completed ? row.positionSecs : 0
   }
 
-  const playEpisode = async (ep: CastEpisode) => {
+  const playEpisode = async (ep: MediaEpisode) => {
     const { title } = snapshot
     if (title?.source !== 'media') return
     if (snapshot.phase === 'playing') save(true)
@@ -780,7 +778,7 @@ export function createCastController(deps: CastDeps) {
       const { title, positionSecs, finished } = snapshot
       if (title) void play(title, finished ? 0 : positionSecs)
     },
-    playEpisode: (ep: CastEpisode) => {
+    playEpisode: (ep: MediaEpisode) => {
       unattended = 0
       return playEpisode(ep)
     },

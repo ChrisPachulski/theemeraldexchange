@@ -53,6 +53,10 @@ RUN npm ci --ignore-scripts
 COPY index.html vite.config.ts tsconfig.json tsconfig.app.json tsconfig.node.json ./
 COPY src ./src
 COPY public ./public
+# Casting (clients/chromecast/README.md): with an application id the build also
+# publishes the receiver page at /cast/. Empty = no Cast button, no page.
+COPY clients/chromecast/receiver ./clients/chromecast/receiver
+ARG VITE_CAST_APP_ID=
 RUN npx vite build
 
 # Empty stand-in: BUNDLE_SPA=off yields an empty /spa/dist (no index.html), so

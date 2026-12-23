@@ -37,6 +37,7 @@ import { ConcurrencyLimitModal } from '../iptv/ConcurrencyLimitModal'
 import { ConnectionsWidget } from '../iptv/ConnectionsWidget'
 import { LibrarySearchResults } from '../iptv/LibrarySearchResults'
 import { LivePlayerModal, type LivePlaying } from '../iptv/LivePlayerModal'
+import { cast } from '../../lib/cast/cast'
 import { ProgrammeResults } from '../iptv/ProgrammeResults'
 import { RecordingsPanel } from '../iptv/RecordingsPanel'
 import {
@@ -224,6 +225,13 @@ export default function LiveTab() {
 
   const playChannel = (stream: { stream_id: number; name: string }) => guardTune(async () => {
     setPlayError(null)
+    // Casting: a picked channel tunes on the device, and no tuner here.
+    if (cast.connected()) {
+      setPlaying(null)
+      const title = { source: 'live' as const, id: String(stream.stream_id), title: stream.name, guideCategoryIds: guideIds, favorites: [...favStreamIds] }
+      void cast.play(title, 0, { openPanel: true })
+      return
+    }
     const attempt = async () => {
       const grant = await iptvApi.grantLive(stream.stream_id.toString())
       setPlaying({ grant, title: stream.name, itemId: stream.stream_id.toString(), live: true })
