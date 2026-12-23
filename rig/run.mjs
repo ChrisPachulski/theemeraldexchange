@@ -7,7 +7,7 @@
 // Exit code: 0 all non-blocked cases passed · 1 a case failed · 2 harness error.
 
 import { execFileSync, spawnSync } from 'node:child_process'
-import { copyFileSync, existsSync, linkSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { copyFileSync, existsSync, linkSync, mkdirSync, readdirSync, readFileSync, rmSync, statfsSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import os from 'node:os'
 import { basename, dirname, join, resolve } from 'node:path'
@@ -21,7 +21,7 @@ import { installFfmpegWrapper, parsePlan, recordedCommands, recordedInvocations 
 import { summarize, writeHtml, writeJson } from './lib/report.mjs'
 import { startRigServer } from './lib/server.mjs'
 import { buildSpaAdapter } from './lib/spaAdapter.mjs'
-import { bootStack, ffmpegCommandsFor, HarnessError, scanLibrary } from './lib/stack.mjs'
+import { bootStack, ffmpegCommandsFor, HarnessError, killAllServices, scanLibrary } from './lib/stack.mjs'
 
 const RIG = dirname(fileURLToPath(import.meta.url))
 const REPO = resolve(RIG, '..')
@@ -235,6 +235,16 @@ async function main() {
   let browser = null
   const work = join(CACHE, 'work', `run-${process.pid}`)
   try {
+    // Segments, logs and reports need room; a full disk mid-run looks like a
+    // thousand unrelated failures.
+    try {
+      const st = statfsSync(CACHE)
+      const freeMb = Math.floor((Number(st.bavail) * Number(st.bsize)) / 1e6)
+      meta.host.free_disk_mb = freeMb
+      if (freeMb < Number(process.env.RIG_MIN_FREE_MB || 1500)) throw new HarnessError(`only ${freeMb} MB free under ${CACHE}; the rig wants at least ${process.env.RIG_MIN_FREE_MB || 1500} MB (RIG_MIN_FREE_MB)`)
+    } catch (e) {
+      if (e instanceof HarnessError) throw e
+    }
     // ── 2. player assets + rig origin ───────────────────────────────────────
     log('[2/5] player assets')
     const hlsJs = resolveHlsJs()
@@ -424,6 +434,21 @@ async function main() {
     if (!args.keep) rmSync(work, { recursive: true, force: true })
     else log(`kept work dir: ${work}`)
   }
+}
+
+// Never leave the servers running behind a dying harness.
+for (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP']) {
+  process.on(sig, () => {
+    killAllServices()
+    process.exit(130)
+  })
+}
+for (const ev of ['uncaughtException', 'unhandledRejection']) {
+  process.on(ev, (e) => {
+    process.stderr.write(`HARNESS ERROR: ${ev}: ${e?.stack || e}\n`)
+    killAllServices()
+    process.exit(2)
+  })
 }
 
 main().then(

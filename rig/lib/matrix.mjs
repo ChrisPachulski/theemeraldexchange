@@ -106,7 +106,7 @@ add('v-hevc-4k-hdr10-mkv', 'video', 'mkv', (h) =>
 add('v-h264-nonmod16-958x402-mkv', 'video', 'mkv', (h) =>
   h.ff([...h.vsrc({ size: '958x402' }), ...h.asrc(), ...h.x264(), ...h.aac(2), ...h.DET, h.out]), { note: 'scope crop, neither dimension a multiple of 16' })
 add('v-h264-odd-853x479-yuv444-mkv', 'video', 'mkv', (h) =>
-  h.ff([...h.vsrc({ size: '854x480' }), ...h.asrc(), '-vf', 'crop=853:479:0:0', '-c:v', 'libx264', '-preset', 'veryfast', '-pix_fmt', 'yuv444p', '-g', '48', ...h.aac(2), ...h.DET, h.out]), { note: 'odd width AND height (only legal in 4:4:4)' })
+  h.ff([...h.vsrc({ size: '854x480' }), ...h.asrc(), '-vf', 'format=yuv444p,crop=853:479:0:0:exact=1', '-c:v', 'libx264', '-preset', 'veryfast', '-pix_fmt', 'yuv444p', '-g', '48', ...h.aac(2), ...h.DET, h.out]), { note: 'odd width AND height (only legal in 4:4:4)' })
 add('v-mpeg4-nonmod4-638x358-avi', 'video', 'avi', (h) =>
   h.ff([...h.vsrc({ size: '638x358' }), ...h.asrc(), '-c:v', 'mpeg4', '-b:v', '1500k', '-g', '48', '-c:a', 'libmp3lame', '-b:a', '128k', '-ac', '2', ...h.DET, h.out]), { note: 'mod-2 but not mod-4 size in an old codec' })
 add('v-h264-anamorphic-pal-mkv', 'video', 'mkv', (h) =>
