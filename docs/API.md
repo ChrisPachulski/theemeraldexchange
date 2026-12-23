@@ -485,6 +485,54 @@ gateway caps a proxied body at 1 MiB, so a larger document goes to media-core
 directly. A member's reports are erased with their watch history
 (`DELETE /watch`).
 
+### What a player needs for family filters
+
+The web player is the reference: `src/lib/familyFilters.ts` (the plan, the
+wording and the age presets) and `src/components/media/cutPlayback.ts` (acting
+on it). Any other client must turn the same marks and filters into the same
+cuts; `src/lib/familyFilters.test.ts` holds the cases.
+
+1. **Settings.** Read `filters` from `GET /api/policy`, for admins too. With
+   no category on, do nothing further and show nothing.
+2. **Marks.** `GET /api/media/content-marks` once per movie or episode. Never
+   hold playback for it. Use `analysis.checked` for the notice.
+3. **Cut plan, in this order.** Keep marks whose category is on and whose
+   `level >= minLevel`; the action is the person's, not the mark's. Clamp to
+   the title's length. Merge cuts of the same action that overlap or are less
+   than 1500 ms apart. Take skips out of mutes (a mute across a skip becomes
+   two). Drop cuts under 200 ms.
+4. **Playback.** Entering a skip seeks to its end, 40 ms early; seeking into
+   one lands at its end; one that reaches the end of the title finishes it.
+   Never retry a skip more than twice. A mute starts 60 ms early, touches only
+   the mute state, and gives way to a viewer who mutes or unmutes. Both leads
+   scale with playback speed.
+5. **Reports.** "Missed one" and "Should not have cut" post `missed` and
+   `wrong_cut` with the position where the viewer opened the menu, plus the
+   last cut's `category` for `wrong_cut`.
+
+The notice before playback, for a person with any category on:
+
+| State | Text |
+|---|---|
+| Cuts planned | `Will skip 2 violent moments (1 min 5 s) and mute language 3 times. A help, not a guarantee.` |
+| Nothing found | `Nothing found to skip or mute. A help, not a guarantee.` |
+| Some filtered categories not in `checked` | Either text above with `Not checked for swearing.` before the last sentence |
+| No filtered category checked, no cuts | `This film has not been checked. Nothing will be skipped.` |
+| Marks failed to load | `Family filters could not be loaded. Nothing will be skipped.` |
+
+The admin's member settings need, per category, off or skip (language also
+mute) and a level: mild and above, moderate and above, strong only. The age
+starting points (`AGE_PRESETS`) fill these in for editing and are not stored:
+
+| Age | `violence` | `sex` | `language` |
+|---|---|---|---|
+| Under 8 | skip, 1 | skip, 1 | mute, 1 |
+| 8 to 12 | skip, 3 | skip, 1 | mute, 3 |
+| 13 to 16 | skip, 3 | skip, 3 | off |
+| 17 and over | off | off | off |
+
+`flashing` is separate from age and is kept when a starting point is applied.
+
 ## /api/transcode
 
 [`crates/gateway/src/proxy/transcode.rs`](../crates/gateway/src/proxy/transcode.rs)
