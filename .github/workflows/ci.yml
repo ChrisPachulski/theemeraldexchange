@@ -425,7 +425,10 @@ jobs:
         # schema. The compose file uses only plain ${VAR} (no ${VAR:?required}),
         # so unset vars default to empty with a warning — `-q` still exits 0.
         # Verified against the production compose file on the deploy host.
-        run: docker compose config -q
+        run: |
+          docker compose config -q
+          # The opt-in overlay (DEPLOY.md, self-healing topology).
+          docker compose -f docker-compose.yml -f docker-compose.self-healing.yml config -q
 
       - name: Stage eex-ytresolve placeholder
         # The Dockerfile COPYs bin/eex-ytresolve (the prebuilt Rust YouTube
