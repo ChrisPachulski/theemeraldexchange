@@ -802,4 +802,8 @@ pub async fn score_ids(
 }
 
 #[cfg(test)]
+mod reference;
+#[cfg(test)]
+mod speed_tests;
+#[cfg(test)]
 mod tests;

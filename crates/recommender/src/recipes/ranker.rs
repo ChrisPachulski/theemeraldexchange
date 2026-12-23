@@ -894,7 +894,7 @@ impl Caches {
     /// The household's fitted weights, reused across catalog reloads (they
     /// hold no catalog rows); refit on TTL, a ridge change, or judgment-count
     /// drift.
-    fn model(
+    pub(super) fn model(
         &self,
         sub: &str,
         kind: &'static str,
@@ -1471,5 +1471,7 @@ pub async fn score_ids(
     .map_err(|e| Error::Invalid(format!("ranker panicked: {e}")))
 }
 
+#[cfg(test)]
+pub(super) mod reference;
 #[cfg(test)]
 pub(crate) mod tests;
