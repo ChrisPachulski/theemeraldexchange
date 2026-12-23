@@ -1,9 +1,6 @@
 """The yield gate, with every probe mocked."""
 import datetime
-import os
-import shutil
 import subprocess
-import tempfile
 import unittest
 
 from encbench import gate
@@ -142,22 +139,23 @@ class ProcessTest(unittest.TestCase):
 
     def test_a_command_line_that_mentions_the_name_is_not_it(self):
         name = "Plex Transcoder Test"
-        with tempfile.TemporaryDirectory() as tmp:
-            proc = subprocess.Popen(["sh", "-c", "sleep 30; :", "--yield-on-process", name])
-            try:
-                self.assertFalse(gate.process_running(name))
-            finally:
-                proc.kill()
-                proc.wait()
-            program = os.path.join(tmp, name)
-            shutil.copy(shutil.which("sleep"), program)
-            proc = subprocess.Popen([program, "30"])
-            try:
-                self.assertTrue(gate.process_running(name))
-            finally:
-                proc.kill()
-                proc.wait()
+        proc = subprocess.Popen(["sh", "-c", "sleep 30; :", "--yield-on-process", name])
+        try:
             self.assertFalse(gate.process_running(name))
+        finally:
+            proc.kill()
+            proc.wait()
+        # A shell waiting on its stdin, started under that name. Not a
+        # renamed `sleep`: where coreutils is one multi-call binary, that
+        # exits at once.
+        proc = subprocess.Popen([f"/usr/lib/plexmediaserver/{name}", "-c", "read x"],
+                                executable="/bin/sh", stdin=subprocess.PIPE)
+        try:
+            self.assertTrue(gate.process_running(name))
+        finally:
+            proc.kill()
+            proc.communicate()
+        self.assertFalse(gate.process_running(name))
 
 
 if __name__ == "__main__":
