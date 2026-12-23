@@ -501,7 +501,16 @@ pub async fn change_password(
         .db
         .set_password_hash(&m.auth.user.id, &hash)
         .await?;
-    Ok(ok(json!({ "ok": true })))
+    // Every existing session ends (a stolen cookie dies with the old
+    // password); this browser gets a fresh one.
+    m.tenant.db.delete_user_sessions(&m.auth.user.id).await?;
+    let (cookie, csrf) = auth::start_session(&state, &m.tenant, &m.auth.user.id).await?;
+    let mut res = ok(json!({ "ok": true, "csrf": csrf }));
+    res.headers_mut().insert(
+        header::SET_COOKIE,
+        HeaderValue::from_str(&cookie).map_err(|_| ApiError::Internal)?,
+    );
+    Ok(res)
 }
 
 // --------------------------------------------------------------- playback

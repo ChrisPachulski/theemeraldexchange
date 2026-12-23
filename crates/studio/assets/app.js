@@ -207,7 +207,8 @@
       el("form", { class: "stack", onsubmit: async (e) => {
         e.preventDefault();
         const p = await api("POST", "/api/account/password", { current: cur.value, new: next.value });
-        msg.textContent = p.ok ? "Password changed." : errorText(p);
+        if (p.ok && p.data.csrf) state.csrf = p.data.csrf;
+        msg.textContent = p.ok ? "Password changed. Other devices have been signed out." : errorText(p);
       } }, el("label", {}, "Current password", cur), el("label", {}, "New password", next), el("button", { type: "submit", text: "Change password" }), msg),
       el("h2", { text: "Sign out" }),
       el("button", { class: "secondary", text: "Sign out", onclick: async () => {

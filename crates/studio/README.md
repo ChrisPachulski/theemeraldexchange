@@ -1,0 +1,361 @@
+# Emerald Studio server
+
+A multi-tenant streaming service: one deployment, many businesses (fitness
+studios, teachers, small film catalogues), each selling films they own under
+their own name and look. It is built from parts of The Emerald Exchange but is
+a separate binary; the home product does not link it and is unchanged.
+
+Left out on purpose: live TV, the download-manager integrations, TMDB and
+scraped ratings.
+
+## Run the demo
+
+Needs `ffmpeg` and `ffprobe` on the PATH.
+
+```
+cargo run -p studio -- demo
+```
+
+It seeds three tenants with different looks (a fitness studio, a faith
+teacher, a small film catalogue), makes nine short test videos with ffmpeg,
+converts them, and serves on `http://localhost:8787`. It prints each tenant's
+address, the demo accounts, one random password for this run, and the
+operator token. Seeding takes about a minute. Options: `--port N`,
+`--data DIR` (default: a directory in the system temp folder, wiped on each
+start).
+
+Tenants live at `http://<slug>.localhost:8787/`. Chrome, Edge and Firefox
+open `*.localhost` without setup. If yours does not, add the three names to
+your hosts file, or use the dev header:
+`curl -H 'X-Studio-Tenant: pulse' http://localhost:8787/api/branding`.
+
+In each tenant: `owner@...` can use `/admin` (upload, publish, look, members,
+usage); `member@...` has a subscription and can watch everything; `guest@...`
+has none and can watch only free titles. Stillwater's catalogue is members
+only; the other two can be browsed by anyone. The operator page is at
+`http://localhost:8787/`.
+
+## Run the server
+
+```
+STUDIO_BASE_DOMAIN=studio.example STUDIO_DATA_DIR=/var/lib/studio \
+STUDIO_OPERATOR_TOKEN=<at least 24 random characters> \
+cargo run --release -p studio -- serve
+```
+
+| Variable | Meaning | Default |
+| --- | --- | --- |
+| `STUDIO_BASE_DOMAIN` | Tenants are `<slug>.<base>`; the bare base domain is the operator's host | `localhost` |
+| `STUDIO_DATA_DIR` | Database, media, signing secret | `./studio-data` |
+| `STUDIO_BIND` | Listen address | `127.0.0.1:8787` |
+| `STUDIO_OPERATOR_TOKEN` | Operator bearer token; unset disables the operator API | unset |
+| `STUDIO_DEV` | Dev mode: tenant header honoured, cookies not `Secure` | off |
+| `STUDIO_TRUST_PROXY` | Use the last `X-Forwarded-For` hop for rate limiting | off |
+| `STUDIO_PACKAGE_CONCURRENCY` | Conversions running at once | 1 |
+| `STUDIO_X264_PRESET` | Encoder speed/quality | `veryfast` |
+| `STUDIO_MAX_UPLOAD_BYTES` | Largest source file | 20 GiB |
+| `STUDIO_AUTH_RATE_MAX`, `STUDIO_AUTH_RATE_WINDOW_SECS` | Sign-in attempts per window | 10 per 300 s |
+| `STUDIO_LOG` | Log filter (logs are JSON lines on stderr) | `info` |
+
+It expects TLS to be terminated in front of it by a proxy that passes the
+original `Host` header through. `studio routes` prints the route table.
+
+## Tenancy model
+
+**Which tenant.** Decided once per request, in `src/tenancy.rs`, from the
+`Host` header only: `<slug>.<base-domain>`, or a custom domain the operator
+has attached. `X-Forwarded-Host`, path segments, query strings and body
+fields cannot choose the tenant. The `X-Studio-Tenant` header works only in
+dev mode. The bare base domain is the operator's host; any other host gets
+404 for everything except `/healthz` and `/version`.
+
+**Data.** Every table has `tenant_id` as the first column of its primary
+key, and child tables point at their parents with composite foreign keys
+`(tenant_id, id)`, so a row cannot reference another tenant's row.
+
+**The choke point.** The connection pool is private to `src/db/`. The rest of
+the crate gets data through `TenantDb`, a handle bound to one tenant when it
+is made. Every statement it runs goes through one helper that binds the
+handle's tenant as `?1` and refuses, at run time in every build, SQL that
+does not filter on `tenant_id = ?1`. A `TenantId` cannot be constructed
+outside `src/db/` (private field, no public constructor): it only comes from
+host resolution or the operator's functions. Two unit tests keep this true:
+one fails if `sqlx` appears outside `src/db/`, the other if a statement in
+`tenant.rs` bypasses the helper. Cross-tenant code (tenant list, job claim,
+usage totals) is a separate type, `PlatformDb`.
+
+What that helper cannot stop is SQL that is deliberately wrong, such as
+`tenant_id = ?1 OR 1 = 1`. The attacker sweep is the backstop for that, and
+does catch it (see Checks).
+
+**Files.** Storage keys are built only by `MediaKey` from the tenant id, a
+server-generated video id and an allow-listed file name:
+`t/<tenant>/v/<video>/{source, thumb.jpg, hls/...}`. No key or path comes
+from a request. `MediaStore` is the trait an S3-compatible bucket would
+implement; `LocalStore` is the disk version.
+
+**Accounts.** An account belongs to exactly one tenant. The same email at two
+tenants is two unrelated accounts with separate passwords. Roles: owner,
+staff, member. Passwords are Argon2id. A session is a random token in a
+`__Host-` cookie (`Secure`, `HttpOnly`, `SameSite=Lax`, no `Domain`); only a
+hash is stored, the hash includes the tenant id, and it is looked up through
+the tenant's handle, so a cookie from tenant A is nobody on tenant B's host.
+Writes need the session's CSRF token in `X-CSRF-Token`, and any write whose
+`Origin` is another site is refused before it runs. Sign-in, sign-up and
+password links are rate limited per tenant, by address and by account.
+Sign-in and sign-up answer the same way whether or not the account exists.
+
+**The operator** is not a tenant account. Operator routes exist only on the
+base domain and need the operator bearer token. On a tenant's host they are
+404, whoever asks.
+
+**Playback.** `POST /api/videos/{id}/play` checks the entitlement, then
+returns a URL with a signed token in its path. The token names tenant, video,
+member and expiry and is signed with HMAC-SHA256 using a key derived per
+tenant from the server secret. Because the token is in the path, the
+playlists' relative URLs carry it to every segment, and serving a segment
+needs no database query. Tokens last the film's length plus an hour (at
+least 1 hour, at most 12).
+
+**Entitlements.** `Entitlements::can_watch(tenant, member, video, at)` in
+`src/entitlements.rs`. The in-crate rule: free titles for anyone who may see
+the catalogue; staff see everything; members need an active subscription
+whose next renewal instant is still ahead, or an unexpired rental.
+
+### What is public by design
+
+On a tenant's own host, anyone can see its look (name, logo, colours, legal
+links). If the tenant sets its catalogue to "anyone can browse", anyone can
+also see published titles, collections and plan names, and watch free titles.
+If sign-up is "open", anyone can create a member account there. A tenant can
+set the catalogue to members only and sign-up to invite only; then nothing
+but the look is visible to outsiders. New tenants start with a members-only
+catalogue and open sign-up.
+
+## Routes
+
+Generated from the router's own table (`cargo run -p studio -- routes`).
+Area is who the route is for; the handler's extractor enforces it.
+
+| Method | Path | Area |
+| --- | --- | --- |
+| GET | `/healthz` | System |
+| GET | `/version` | System |
+| GET | `/` | Page (storefront on a tenant host, operator page on the base domain) |
+| GET | `/admin` | Page |
+| GET | `/assets/{file}` | Page |
+| GET | `/theme.css` | Public |
+| GET | `/logo` | Public |
+| GET | `/api/branding` | Public |
+| GET | `/api/session` | Public |
+| POST | `/api/auth/signup` | Public |
+| POST | `/api/auth/login` | Public |
+| POST | `/api/auth/claim` | Public |
+| POST | `/api/auth/logout` | Member |
+| GET | `/api/catalogue` | Public (members only if the tenant says so) |
+| GET | `/api/videos/{id}` | Public (same) |
+| POST | `/api/videos/{id}/play` | Public (entitlement checked) |
+| POST | `/api/videos/{id}/progress` | Member |
+| GET | `/api/account` | Member |
+| POST | `/api/account/password` | Member |
+| GET | `/media/thumb/{id}` | Public (same as catalogue) |
+| GET | `/media/hls/{token}/{*path}` | Media (signed URL) |
+| GET, POST | `/api/admin/videos` | Staff |
+| GET, PATCH, DELETE | `/api/admin/videos/{id}` | Staff |
+| PUT | `/api/admin/videos/{id}/source` | Staff |
+| PUT | `/api/admin/videos/{id}/thumbnail` | Staff |
+| GET | `/api/admin/jobs` | Staff |
+| GET, POST | `/api/admin/collections` | Staff |
+| PATCH, DELETE | `/api/admin/collections/{id}` | Staff |
+| PUT | `/api/admin/collections/{id}/items` | Staff |
+| GET, POST | `/api/admin/members` | Staff (creating staff: owner) |
+| PATCH | `/api/admin/members/{id}` | Staff |
+| POST | `/api/admin/members/{id}/claim-link` | Staff |
+| PUT | `/api/admin/members/{id}/subscription` | Staff |
+| PUT | `/api/admin/members/{id}/rentals/{video_id}` | Staff |
+| GET | `/api/admin/plans` | Staff |
+| POST | `/api/admin/plans` | Owner |
+| PATCH | `/api/admin/plans/{id}` | Owner |
+| GET | `/api/admin/branding` | Staff |
+| PUT | `/api/admin/branding` | Owner |
+| PUT | `/api/admin/branding/logo` | Owner |
+| GET | `/api/admin/usage` | Staff |
+| POST | `/api/admin/import` | Owner |
+| GET, POST | `/api/platform/tenants` | Platform |
+| PATCH | `/api/platform/tenants/{id}` | Platform |
+| POST | `/api/platform/tenants/{id}/import` | Platform |
+
+52 method and path pairs. Routes can only be registered through
+`RouteSet::add` in `src/routes.rs`, which adds to the router and to the
+inventory in the same call; a unit test fails if a route is registered any
+other way.
+
+## Ingest and playback
+
+Upload is `PUT /api/admin/videos/{id}/source` with the file as the request
+body. It is streamed to disk, stored under the tenant's prefix, and a job is
+queued. A worker (at most `STUDIO_PACKAGE_CONCURRENCY` at once) runs ffmpeg
+once to produce an HLS ladder: H.264 and AAC in fMP4 segments of 4 seconds,
+at 1080p, 720p, 480p and 360p, skipping any quality above the source. Job
+status is in `GET /api/admin/jobs` and on the video. After that, playback is
+file serving: no conversion per viewer and no viewer limit.
+
+Uploads are untrusted. ffmpeg and ffprobe run with network protocols off and
+a container allow-list (MP4/MOV, Matroska/WebM, MPEG-TS, AVI, MPEG-PS), so a
+playlist or concat script that names other files on disk is refused rather
+than followed. `tests/ingest.rs` tries exactly that against another tenant's
+source file.
+
+This crate invokes ffmpeg directly and does not depend on the `transcoder`
+crate: that crate pulls in `media-core` and the telemetry stack and its
+argument builder is shaped around one live session per viewer. The optional
+`baseline` feature links it only to measure today's behaviour.
+
+The browser player is hls.js 1.6.19 (light build), vendored in
+`assets/vendor/` with its Apache-2.0 licence file. Safari uses native HLS.
+
+## Import (for the mover)
+
+`POST /api/admin/import` (tenant owner) and
+`POST /api/platform/tenants/{id}/import` (operator) take one JSON document:
+
+```json
+{
+  "videos": [{"source_id": "v-1", "title": "...", "description": "...", "free": false, "published": true, "publish_at": null, "tags": ["..."]}],
+  "plans": [{"source_id": "p-1", "name": "...", "price_cents": 1900, "currency": "USD", "interval": "month"}],
+  "members": [{"source_id": "m-1", "email": "...", "name": "..."}],
+  "subscriptions": [{"source_id": "s-1", "member_source_id": "m-1", "plan_source_id": "p-1", "status": "active", "next_renewal_at": 1800000000}]
+}
+```
+
+Rows are matched on `source_id` within the tenant, so running the same
+document again creates nothing. It runs in one transaction. A member whose
+email already has an account is linked to it, keeping that account's password
+and role. Imported members have no password; staff give them a one-time
+set-password link. Unknown fields, including any `tenant_id`, are ignored.
+The function is `TenantDb::import`. Video files are not part of the document:
+they are uploaded per video afterwards.
+
+## Checks
+
+One command runs the isolation check and prints its summaries:
+
+```
+export CARGO_TARGET_DIR=<your own target dir>
+cargo test -p studio --test isolation -- --nocapture
+```
+
+Everything (needs ffmpeg for the ingest tests; they skip with a message if it
+is missing):
+
+```
+cargo test -p studio
+cargo clippy -p studio --all-targets
+cargo fmt -p studio -- --check
+```
+
+**Attacker sweep** (`tests/isolation.rs`, `attacker_sweep`). Two tenants, A
+and B, each with a distinct canary string in every field and every stored
+file. B is locked down (members-only catalogue, invite-only sign-up). Signed
+in as A's member and as A's owner, the test walks the route inventory and
+sends every route with every method (GET, POST, PUT, PATCH, DELETE, HEAD,
+OPTIONS) to A's host and B's host, with B's ids in the path, query and body;
+traversal strings (`..`, percent-encoded, double-encoded, absolute, null
+byte, B's literal storage key); a body that sets every field the API reads,
+including `tenant_id`; wrong-type and form-encoded bodies; an unknown host,
+the base domain, B's host with a port and in capitals; `X-Forwarded-Host`,
+the dev tenant header, `Forwarded`, `X-Original-URL`, a second `Host`; A's
+playback token on B's host and on B's file paths; tokens that are edited,
+truncated, unsigned, expired, or signed for A but naming B's video or a
+traversal path; and the import endpoint naming B throughout. It asserts:
+
+- no B canary and no B id in any response body or header (B's look is
+  allowed on B's own host, on the three look routes only);
+- B's rows and B's files are byte-for-byte what they were, and nothing of B's
+  is stored inside A;
+- for every route with an id, B's real id and an id that does not exist get
+  the same status and the same body, and take about the same time;
+- every staff or owner route answers 403 to A's member and 401 signed out,
+  and every operator route answers 401 or 404 to a tenant owner, on every
+  host.
+
+Last run: 52 routes; all 301 path and method pairs; 165,030 requests; 0
+leaks; 0 changes to B.
+
+To check that the sweep can fail, isolation was broken on purpose three
+times, one at a time, and the sweep run again. It failed each time: honouring
+`X-Forwarded-Host` (72 leaks reported); removing the tenant filter from the
+video lookup with `OR 1 = 1` (caught by the same-answer check); accepting
+expired playback tokens (caught by the signed-URL check). Those changes were
+reverted.
+
+**Property test** (`random_interleavings_never_leak`). 150 cases. Each makes
+a fresh pair of tenants with random catalogue settings, then runs 30 to 90
+random requests from seven callers (signed out; member, non-subscriber and
+owner of each tenant) on both hosts, three at a time in parallel. After every
+response: nothing of the other tenant's on this host; staff-only data only to
+this tenant's owner; catalogue data only to this tenant's accounts unless it
+is public; a session from the other tenant is nobody. At the end: no write
+landed in the other tenant. Last run: 150 cases, 9,121 requests, 0 leaks.
+
+**Other tests.** `tests/auth.rs` (cookie flags, tenant-bound sessions,
+enumeration, CSRF, rate limits, one-time links, roles, operator, host
+resolution, CSP and stored-script handling), `tests/ingest.rs` (real ffmpeg:
+upload to ladder to playback, hostile uploads, the queue),
+`tests/playback.rs` (entitlement matrix, signed URLs, usage counters,
+import), and unit tests in `src/`.
+
+## Measurements
+
+Both on a 4-core cloud container; details and method in the linked files.
+
+| | Today (per-viewer conversion) | Studio (converted once) |
+| --- | --- | --- |
+| Play start, file needing conversion | median 1.54 s, worst 1.58 s | median 4.6 ms, worst 5.9 ms |
+| 5th simultaneous viewer | refused | served |
+
+[docs/baseline.md](docs/baseline.md), [docs/playback.md](docs/playback.md).
+
+## Usage counters
+
+Per tenant, per UTC day: bandwidth bytes (bytes of media responses, counted
+in memory and written every 5 seconds), watched seconds (wall-clock time
+between a signed-in player's progress reports; a gap over 60 s is not counted),
+and plays (grants issued). Storage is the live sum of each video's source,
+ladder and thumbnail. `GET /api/admin/usage` for a tenant;
+`GET /api/platform/tenants` for the operator.
+
+## Moving to Postgres
+
+Only `src/db/` changes: the pool type, `?N` placeholders to `$N`,
+`INSERT OR IGNORE` to `ON CONFLICT DO NOTHING`, and the migration's
+`INTEGER` flags to `BOOLEAN`. The job claim should become
+`SELECT ... FOR UPDATE SKIP LOCKED`. Row-level security keyed on a
+per-transaction tenant setting would then be a second fence behind
+`TenantDb`.
+
+## Not built yet
+
+- Payments. There is no checkout: subscriptions and rentals are set by staff
+  or by the import. `crates/studio-billing` is not wired in;
+  `SimpleEntitlements` stands in for it.
+- The mover is not wired in. The import endpoint exists and is tested with
+  hand-written documents only.
+- Email. No verification, password-reset or invitation mail is sent; staff
+  copy one-time links by hand. Because sign-up does not verify the address,
+  someone can still learn whether an address has an account by signing up
+  with it and then trying to sign in with the password they chose.
+- Object storage and CDN. Only the local-disk `MediaStore` exists. Playback
+  tokens cannot be revoked before they expire, and watch time is not counted
+  for signed-out viewers of free titles.
+- Bandwidth is the size of each response started, not bytes confirmed
+  delivered, and up to 5 seconds of it is lost if the process is killed.
+- Rate limits are in memory, per process. Host lookups are not cached.
+- Subtitles, multiple audio tracks, DRM, download for offline, resumable
+  uploads, and upload from the browser of files too large for one request.
+- Admin page: collections, plans, schedules, thumbnails and rentals have API
+  routes but no screens. Operator page: custom domains and import are API
+  only. Neither page has been tested in Safari or Firefox; Chrome only.
+- Tenant deletion and data export. Suspension exists; deletion does not.
+- Packaging quality: one fixed ladder, software H.264 only, no per-title
+  tuning, no retry of failed jobs.

@@ -69,6 +69,54 @@ async fn login_sets_a_hardened_tenant_bound_cookie() {
         StatusCode::UNAUTHORIZED
     );
 
+    // Changing the password ends every other session and re-issues this one.
+    let other_device = h.login(&a.host, &a.member_email, PASSWORD).await.unwrap();
+    let bad = h
+        .json(
+            Method::POST,
+            &a.host,
+            "/api/account/password",
+            Some(&login),
+            json!({"current": "not my password", "new": "a brand new password"}),
+        )
+        .await;
+    assert_eq!(bad.status, StatusCode::BAD_REQUEST);
+    let changed = h
+        .json(
+            Method::POST,
+            &a.host,
+            "/api/account/password",
+            Some(&login),
+            json!({"current": PASSWORD, "new": "a brand new password"}),
+        )
+        .await;
+    assert_eq!(changed.status, StatusCode::OK);
+    assert_eq!(
+        h.get(&a.host, "/api/account", Some(&other_device))
+            .await
+            .status,
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        h.get(&a.host, "/api/account", Some(&login)).await.status,
+        StatusCode::UNAUTHORIZED,
+        "the old cookie is dead too"
+    );
+    let login = Login {
+        cookie: changed
+            .header("set-cookie")
+            .split(';')
+            .next()
+            .unwrap()
+            .to_string(),
+        csrf: changed.json()["csrf"].as_str().unwrap().into(),
+    };
+    assert_eq!(
+        h.get(&a.host, "/api/account", Some(&login)).await.status,
+        StatusCode::OK
+    );
+    assert!(h.login(&a.host, &a.member_email, PASSWORD).await.is_none());
+
     // Logout kills it.
     assert_eq!(
         h.json(
