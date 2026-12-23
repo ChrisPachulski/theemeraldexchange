@@ -4,9 +4,9 @@
 //! AVPlayer; anything else needs the session. Either way the forward carries
 //! an internal principal, which the transcoder's owner binding relies on.
 //!
-//! `/grant`, `/warm`, `/langid` and `/subtitles/*` are server-to-server
+//! `/grant`, `/warm`, `/langid`, `/subtext` and `/subtitles/*` are server-to-server
 //! control paths: the transcoder trusts the principal and takes a file path
-//! from the body (`/subtitles/track` answers with that file's dialogue,
+//! from the body (`/subtext` and `/subtitles/track` answer with its dialogue,
 //! whatever the caller's rating cap), and media-core calls them directly, so a
 //! browser never reaches them through here.
 //!

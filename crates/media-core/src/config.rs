@@ -195,6 +195,9 @@ pub struct Config {
     pub room_dir: PathBuf,
     /// Disk cap for the image cache (`MEDIA_IMAGE_CACHE_MB`, default 2048).
     pub image_cache_bytes: u64,
+    /// `MOMENTS_ENABLED=1`: index the library's subtitles and search them
+    /// ([`crate::moments`]). Off by default.
+    pub moments_enabled: bool,
     /// TMDB image origin, [`crate::artwork::TMDB_ORIGIN`]. Tests point it at
     /// a loopback fake.
     pub tmdb_image_base: String,
@@ -283,6 +286,8 @@ impl Config {
             * 1024
             * 1024;
 
+        let moments_enabled = parse_bool_env("MOMENTS_ENABLED", false);
+
         // Fail-fast safety gates (pure, unit-tested via `validate_posture`).
         validate_posture(&host, &principal_mode, internal_principal_secret.is_some())?;
 
@@ -311,6 +316,7 @@ impl Config {
             themes_dir,
             room_dir,
             image_cache_bytes,
+            moments_enabled,
             tmdb_image_base: crate::artwork::TMDB_ORIGIN.to_string(),
         })
     }

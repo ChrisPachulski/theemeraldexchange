@@ -8,7 +8,8 @@ use std::sync::atomic::AtomicBool;
 use crate::{
     AppState, artwork::Store as ArtworkStore, build_router, config::Config, db::Db,
     spawn_codec_tag_backfill, spawn_duplicate_gate, spawn_language_gate, spawn_marker_detection,
-    spawn_room_cleanup, spawn_scheduler, spawn_subtitle_prep, spawn_text_gate, tmdb::TmdbClient,
+    spawn_moments, spawn_room_cleanup, spawn_scheduler, spawn_subtitle_prep, spawn_text_gate,
+    tmdb::TmdbClient,
 };
 
 pub type BoxError = Box<dyn std::error::Error + Send + Sync>;
@@ -43,6 +44,7 @@ pub async fn serve(
         config.images_dir.clone(),
         config.image_cache_bytes,
     ));
+    let moments = crate::moments::open(&config).await;
     let state = AppState {
         db,
         artwork,
@@ -54,6 +56,7 @@ pub async fn serve(
         stream_semaphore: Arc::new(tokio::sync::Semaphore::new(
             crate::stream_concurrency_from_env(),
         )),
+        moments,
     };
 
     let host = state.config.host.clone();
@@ -85,6 +88,9 @@ pub async fn serve(
     // Find each episode's intro, credits and recap from the audio its season
     // shares, for the Skip button; never overwrites a marker a person set.
     let _marker_detection = spawn_marker_detection(state.clone());
+    // Index the library's text subtitles for "find a moment"; off unless
+    // MOMENTS_ENABLED=1.
+    let _moments = spawn_moments(state.clone());
 
     let app = build_router(state);
     let ip: std::net::IpAddr = host

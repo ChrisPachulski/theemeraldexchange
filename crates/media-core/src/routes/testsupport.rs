@@ -77,6 +77,7 @@ pub(crate) async fn test_state() -> AppState {
         stream_semaphore: Arc::new(tokio::sync::Semaphore::new(
             crate::DEFAULT_STREAM_CONCURRENCY,
         )),
+        moments: None,
     }
 }
 
@@ -111,6 +112,7 @@ pub(super) async fn test_state_enforce(secret: &str) -> AppState {
         room_dir: std::path::PathBuf::from("./data/room"),
         image_cache_bytes: crate::config::DEFAULT_IMAGE_CACHE_MB * 1024 * 1024,
         tmdb_image_base: DEAD_ORIGIN.into(),
+        moments_enabled: false,
     });
     let tmdb = crate::tmdb::TmdbClient::new(None);
     AppState {
@@ -125,6 +127,7 @@ pub(super) async fn test_state_enforce(secret: &str) -> AppState {
         stream_semaphore: Arc::new(tokio::sync::Semaphore::new(
             crate::DEFAULT_STREAM_CONCURRENCY,
         )),
+        moments: None,
     }
 }
 

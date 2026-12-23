@@ -69,7 +69,7 @@ async fn cli(cmd: &str, args: &[String]) -> Result<(), Box<dyn std::error::Error
         ("ingest", rest) => {
             let opts = recommender::ingest::Opts::parse(rest).map_err(|e| {
                 format!(
-                    "{e}; usage: eex-recommender ingest --mode bootstrap|changes|retry-errors \
+                    "{e}; usage: eex-recommender ingest --mode bootstrap|changes|retry-errors|certifications \
                      [--concurrency N] [--limit N] [--skip-enumerate] [--retry-errors] \
                      [--max-attempts N]"
                 )
@@ -117,6 +117,50 @@ async fn cli(cmd: &str, args: &[String]) -> Result<(), Box<dyn std::error::Error
             let owner = env("EEX_OWNER_SUB")
                 .ok_or("replay-eval needs EEX_OWNER_SUB (the household sub to replay)")?;
             Ok(recommender::replay_eval::run(&opts, owner).await?)
+        }
+        ("search-eval", rest) => {
+            let env = |k: &str| std::env::var(k).ok();
+            let mut opts = recommender::search::eval::Opts::default();
+            let (mut db, mut model) = (None, None);
+            let mut it = rest.iter();
+            while let Some(flag) = it.next() {
+                match (flag.as_str(), it.next()) {
+                    ("--db", Some(v)) => db = Some(std::path::PathBuf::from(v)),
+                    ("--model", Some(v)) => model = Some(std::path::PathBuf::from(v)),
+                    ("--search-model", Some(v)) => opts.search_model_dir = Some(v.into()),
+                    ("--vectors", Some(v)) => opts.vectors = Some(v.into()),
+                    ("--cache", Some(v)) => opts.cache_dir = Some(v.into()),
+                    _ => {
+                        return Err(
+                            "usage: eex-recommender search-eval --db PATH [--model DIR] \
+                             [--search-model DIR] [--vectors FILE] [--cache DIR]"
+                                .into(),
+                        );
+                    }
+                }
+            }
+            opts.db = db
+                .or_else(|| env("RECOMMENDER_DB_PATH").map(Into::into))
+                .ok_or("search-eval needs --db PATH (or RECOMMENDER_DB_PATH)")?;
+            opts.model_dir = model.unwrap_or_else(|| recommender::config::model_dir(env));
+            Ok(recommender::search::eval::run(opts).await?)
+        }
+        ("search-vectors", rest) => {
+            let limit = match rest {
+                [] => None,
+                [flag, n] if flag == "--limit" => Some(n.parse::<usize>()?),
+                _ => return Err("usage: eex-recommender search-vectors [--limit N]".into()),
+            };
+            let env = |k: &str| std::env::var(k).ok();
+            let db =
+                env("RECOMMENDER_DB_PATH").ok_or("search-vectors needs RECOMMENDER_DB_PATH")?;
+            let pool = db::open(std::path::Path::new(&db)).await?;
+            let dir = recommender::config::search_model_dir(env);
+            let embedder = Arc::new(recommender::embed::Embedder::load(&dir)?);
+            let rest = |_| std::time::Duration::ZERO;
+            recommender::search::vectors::catch_up(&pool, embedder, limit, rest).await?;
+            pool.close().await;
+            Ok(())
         }
         ("rolling-eval", rest) => {
             let env = |k: &str| std::env::var(k).ok().filter(|v| !v.is_empty());
@@ -183,11 +227,19 @@ async fn cli(cmd: &str, args: &[String]) -> Result<(), Box<dyn std::error::Error
             println!("{report}");
             Ok(())
         }
+        ("verify-search-embedding", [baseline]) => {
+            let dir = recommender::config::search_model_dir(|k| std::env::var(k).ok());
+            let worst =
+                recommender::embed::verify_search_baseline(&dir, std::path::Path::new(baseline))?;
+            println!("{{\"status\":\"ok\",\"least_cosine\":{worst}}}");
+            Ok(())
+        }
         _ => Err(format!(
             "unknown command {cmd:?}; usage: eex-recommender [featurize [--limit N] | \
              ingest --mode M ... | tune | tuner-report | replay-eval ... | rolling-eval ... | \
-             verify-embedding <baseline.json> | build-prior ... | prior-eval ... | \
-             load-prior FILE [--db PATH] | unload-prior]"
+             search-eval --db PATH ... | search-vectors [--limit N] | \
+             verify-embedding <baseline.json> | verify-search-embedding <baseline.json> | \
+             build-prior ... | prior-eval ... | load-prior FILE [--db PATH] | unload-prior]"
         )
         .into()),
     }

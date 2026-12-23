@@ -10,6 +10,8 @@ use crate::{config::Config, db, http};
 
 /// The compose service publishes this port; the address never changes.
 const LISTEN: ([u8; 4], u16) = ([0, 0, 0, 0], 8000);
+/// How often the search index checks whether the catalog moved.
+const SEARCH_REFRESH: std::time::Duration = std::time::Duration::from_secs(600);
 
 /// Open exchange.db, start the jobs and serve until `shutdown` resolves.
 /// `listener`: an already-bound socket; None binds 0.0.0.0:8000.
@@ -25,6 +27,43 @@ pub async fn serve(
     let caches = Arc::new(crate::recipes::Caches::default());
     let _jobs = crate::schedule::start(pool.clone(), config.clone(), caches.clone());
 
+    // Search answers from memory, which costs about 400 MB: nothing is
+    // loaded unless it is switched on. When it is, the index builds in the
+    // background (/search says 503 until then) and follows the catalog, which
+    // the nightly ingest and featurize move.
+    let search = Arc::new(
+        crate::search::Service::new(pool.clone(), config.model_dir.clone())
+            .with_cache_dir(config.search_cache_dir.clone())
+            .with_search_model(config.search_model_dir.clone()),
+    );
+    let _search_refresh = config.search_enabled.then(|| {
+        let search = search.clone();
+        tokio::spawn(async move {
+            if let Err(e) = search.warm().await {
+                tracing::error!("search index failed to load: {e}");
+            }
+            // Search's own title vectors are made at leisure beside this;
+            // the first complete set is picked up by a refresh below.
+            let vectors = search.clone();
+            tokio::spawn(async move {
+                loop {
+                    if let Err(e) = vectors.keep_up_vectors().await {
+                        tracing::error!("search vectors not brought up to date: {e}");
+                    }
+                    tokio::time::sleep(SEARCH_REFRESH).await;
+                }
+            });
+            let mut tick = tokio::time::interval(SEARCH_REFRESH);
+            tick.tick().await;
+            loop {
+                tick.tick().await;
+                if let Err(e) = search.refresh().await {
+                    tracing::error!("search index refresh failed: {e}");
+                }
+            }
+        })
+    });
+
     let listener = match listener {
         Some(listener) => listener,
         None => tokio::net::TcpListener::bind(std::net::SocketAddr::from(LISTEN)).await?,
@@ -36,6 +75,7 @@ pub async fn serve(
             pool,
             config,
             caches,
+            search,
         }),
     )
     .with_graceful_shutdown(shutdown)

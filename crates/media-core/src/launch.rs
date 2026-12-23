@@ -152,6 +152,7 @@ const VALUED: &[&str] = &[
     "q",
     "rc_mode",
     "read_intervals",
+    "readrate",
     "rw_timeout",
     "select_streams",
     "show_entries",

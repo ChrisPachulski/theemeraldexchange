@@ -117,6 +117,15 @@ sha256-checked at build time (`crates/recommender/Dockerfile`). The model card a
 that revision declares the **Apache-2.0** license. They are data loaded by
 `crates/recommender/src/embed.rs`; no model code is linked.
 
+## gte-small (recommender image)
+
+The recommender image also bakes in **thenlper/gte-small** (`config.json`,
+`tokenizer.json`, `model.safetensors`) at the pinned Hugging Face revision
+`17e1f347d17fe144873b1201da91788898c639cd`, each sha256-checked at build time
+(`crates/recommender/Dockerfile`), as the encoder of plain-language search. The
+model card at that revision declares the **MIT** license. The files are data
+loaded by `crates/recommender/src/embed.rs`; no model code is linked.
+
 ## libwebp (media-core image)
 
 The media-core binary statically links **libwebp** to encode its resized

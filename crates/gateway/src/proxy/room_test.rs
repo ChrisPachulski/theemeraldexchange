@@ -74,6 +74,7 @@ pub(super) async fn serve_media_core(
         tmdb: media_core::tmdb::TmdbClient::new(None),
         scanning: Arc::new(AtomicBool::new(false)),
         stream_semaphore: Arc::new(tokio::sync::Semaphore::new(1)),
+        moments: None,
     };
     tokio::spawn(async move {
         axum::serve(listener, media_core::build_router(state))

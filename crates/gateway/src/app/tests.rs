@@ -324,7 +324,8 @@ async fn limits_flags_follow_the_config() {
             "iptvEnabled": true, "mediaEnabled": false, "musicEnabled": false,
             "youtubeEnabled": false, "sonarrEnabled": false, "radarrEnabled": false,
             "sabEnabled": false, "accountDeletionEnabled": true, "dvrEnabled": false,
-            "themeMusicEnabled": false,
+            "themeMusicEnabled": false, "plainSearchEnabled": false,
+            "momentsEnabled": false,
         })
     );
     // Music and YouTube need the media proxy too.
@@ -386,6 +387,37 @@ async fn limits_flags_follow_the_config() {
         b["originalDecoders"],
         json!(["dts", "dtsUnpublished", "dolbyVision7"])
     );
+    // Plain-language search needs the flag and the local recommender.
+    let rec = [
+        ("USE_LOCAL_RECOMMENDER", "1"),
+        ("RECOMMENDER_EVENT_SECRET", "rec-secret"),
+    ];
+    for (env, on) in [
+        (rec.to_vec(), false),
+        (vec![("PLAIN_SEARCH_ENABLED", "1")], false),
+        ([&rec[..], &[("PLAIN_SEARCH_ENABLED", "1")]].concat(), true),
+    ] {
+        assert_eq!(
+            limits_body(&env, false).await["plainSearchEnabled"],
+            json!(on),
+            "{env:?}"
+        );
+    }
+    // Remembered lines are media-core's.
+    for (env, on) in [
+        (vec![("USE_MEDIA_CORE", "1")], false),
+        (vec![("MOMENTS_ENABLED", "1")], false),
+        (
+            vec![("USE_MEDIA_CORE", "1"), ("MOMENTS_ENABLED", "1")],
+            true,
+        ),
+    ] {
+        assert_eq!(
+            limits_body(&env, false).await["momentsEnabled"],
+            json!(on),
+            "{env:?}"
+        );
+    }
     // DVR needs IPTV.
     let b = limits_body(&[("DVR_ENABLED", "1"), ("IPTV_DISABLED", "1")], false).await;
     assert_eq!(

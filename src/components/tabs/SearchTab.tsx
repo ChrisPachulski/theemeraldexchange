@@ -3,6 +3,8 @@ import { useQuery } from '@tanstack/react-query'
 import { SearchInput } from '../search/SearchInput'
 import { ResultGrid } from '../search/ResultGrid'
 import { MediaCard } from '../search/MediaCard'
+import { MomentResults } from '../search/MomentResults'
+import { PlainResults, type PlainHit } from '../search/PlainResults'
 import { ProgrammeResults } from '../iptv/ProgrammeResults'
 import { MediaPlayer } from '../media/MediaPlayer'
 import { mediaApi, type MediaShow } from '../../lib/api/media'
@@ -13,11 +15,15 @@ import { useRadarrLibrary } from '../../lib/hooks/useRadarrLibrary'
 import { useSonarrLibrary } from '../../lib/hooks/useSonarrLibrary'
 import { useMovieSearch } from '../../lib/hooks/useMovieSearch'
 import { useSeriesSearch } from '../../lib/hooks/useSeriesSearch'
+import { useMoments } from '../../lib/hooks/useMoments'
+import { usePlainSearch } from '../../lib/hooks/usePlainSearch'
 import { useIptvLive } from '../../lib/hooks/useIptvLive'
 import { EPG_SEARCH_MIN_CHARS } from '../../lib/hooks/useIptvEpg'
 import { resumePosition, useMediaWatch } from '../../lib/hooks/useMediaLibrary'
 import { pickPoster } from '../../lib/hooks/useRecentlyAdded'
 import { openIntent } from '../../lib/router'
+import { momentTitle, readsAsLine } from '../../lib/moments'
+import { notUnderstood, ratedUpTo, readsAsRequest, understoodChips } from '../../lib/plainSearch'
 import { rankWords } from '../../lib/wordMatch'
 import { stripArticle } from '../../lib/title'
 import './SearchTab.css'
@@ -56,7 +62,18 @@ function ranked<T>(items: T[] | undefined, q: string, title: (t: T) => string): 
  *  and titles NOT IN THE LIBRARY yet (Sonarr/Radarr lookup, opening the detail
  *  with Add). Matching is by words (lib/wordMatch), so "scooby-doo", "scooby
  *  doo" and "scoobydoo" all find "Scooby-Doo!". Titles open in their own tab's
- *  detail and channels tune in the Live tab; episodes play in place. */
+ *  detail and channels tune in the Live tab; episodes play in place.
+ *
+ *  Where the server offers it (limits.plainSearchEnabled), the same box also
+ *  takes a request in plain words. Its SUGGESTIONS sit on top when the text
+ *  reads as a request and no library title matches, else last and only when
+ *  something beyond a title was understood. They never hold back or replace the
+ *  title matches, and a failed call leaves the page as it is without them.
+ *
+ *  Where the server has indexed the library's subtitles (limits.momentsEnabled),
+ *  a remembered line finds its MOMENTS, and picking one starts the player
+ *  there. They sit on top, their space held from the start, when the text could
+ *  be a line and no library title matches, else last and only when really found. */
 export function SearchTab() {
   const [query, setQuery] = useState(savedQuery)
   const q = useDebounced(query.trim())
@@ -141,7 +158,13 @@ export function SearchTab() {
     }
   }, [active, radarrOn, sonarrOn, localMovies.data, showIndex.data, q, ratingGate])
   const watch = useMediaWatch(mediaOn && active)
-  const [playing, setPlaying] = useState<{ id: number; title: string; startPositionSecs?: number } | null>(null)
+  const [playing, setPlaying] = useState<{
+    kind: 'movie' | 'episode'
+    id: number
+    title: string
+    startPositionSecs?: number
+    autoResume?: boolean
+  } | null>(null)
 
   const channelSearch = useIptvLive({ q, limit: CHANNEL_HITS }, liveOn && active)
   const channels = active ? (channelSearch.data?.items ?? []) : []
@@ -177,6 +200,78 @@ export function SearchTab() {
     return [...movieHits, ...showHits]
   }, [active, movieLibrary.data, showLibrary.data, movieLookup.data, showLookup.data, ratingGate])
 
+  // Suggestions for a request in plain words.
+  const plainOn = limits.data?.plainSearchEnabled === true
+  const plain = usePlainSearch(q, plainOn && active)
+  const librariesIn = (!radarrOn || !movieLibrary.isLoading) && (!sonarrOn || !showLibrary.isLoading)
+  const plainLeads = plainOn && active && librariesIn && movies.length + shows.length === 0 && readsAsRequest(q)
+  const plainChips = plain.data ? understoodChips(plain.data.parsed, plain.data.scope) : []
+  const plainHits = useMemo((): PlainHit[] | null => {
+    if (!plain.data) return null
+    const listed = new Set([...movies.map((m) => `movie:${m.id}`), ...shows.map((s) => `tv:${s.id}`)])
+    return plain.data.results.flatMap((t): PlainHit[] => {
+      const isMovie = t.kind === 'movie'
+      const owned = isMovie
+        ? movieLibrary.data?.find((m) => m.tmdbId === t.tmdbId)
+        : showLibrary.data?.find((s) => s.tmdbId === t.tmdbId)
+      if (owned && listed.has(`${t.kind}:${owned.id}`)) return []
+      // A title not in the library opens to Add, so it needs that section.
+      if (!owned && !(discoverOn && (isMovie ? radarrOn : sonarrOn))) return []
+      if (!ratingGate.allows(owned ? owned.certification : t.certification)) return []
+      return [
+        {
+          key: `${t.kind}:${t.tmdbId}`,
+          title: t.title,
+          year: t.year ?? undefined,
+          kind: isMovie ? 'Movie' : 'TV show',
+          poster: (owned && pickPoster(owned.images)) ?? t.posterPath ?? undefined,
+          why: t.why,
+          inLibrary: !!owned,
+          open: () => openIntent(isMovie ? 'movies' : 'tv', owned ? owned.id : `tmdb:${t.tmdbId}`),
+        },
+      ]
+    })
+  }, [plain.data, movies, shows, movieLibrary.data, showLibrary.data, discoverOn, radarrOn, sonarrOn, ratingGate])
+  const plainShown =
+    plainOn &&
+    active &&
+    !plain.isError &&
+    (plainLeads
+      ? plainHits !== null || (plain.isFetching && !plain.down)
+      : !plain.isPlaceholderData && plainChips.length > 0 && !!plainHits?.length)
+  const cap = plain.data?.parsed.rating_cap
+  const suggestions = plainShown && (
+    <PlainResults
+      q={q}
+      chips={[...new Set(cap ? [...plainChips, ratedUpTo(cap)] : plainChips)]}
+      unsure={plain.data ? notUnderstood(plain.data.parsed) : null}
+      hits={plainHits}
+      busy={plain.isPlaceholderData}
+    />
+  )
+
+  // Where a remembered line is said.
+  const momentsOn = limits.data?.momentsEnabled === true && mediaOn
+  const moments = useMoments(q, momentsOn && active)
+  const momentsLead =
+    momentsOn && active && librariesIn && movies.length + shows.length === 0 && readsAsLine(q)
+  const momentsShown =
+    momentsOn &&
+    active &&
+    !moments.isError &&
+    (momentsLead
+      ? !moments.down || (moments.data !== undefined && !moments.isPlaceholderData)
+      : !moments.isPlaceholderData && !!moments.data?.some((m) => m.fidelity !== 'guess'))
+  const momentGroup = momentsShown && (
+    <MomentResults
+      moments={moments.data ?? null}
+      busy={moments.isPlaceholderData}
+      onPlay={(m) =>
+        setPlaying({ kind: m.kind, id: m.id, title: momentTitle(m), startPositionSecs: m.startSecs, autoResume: true })
+      }
+    />
+  )
+
   // Programs run inside ProgrammeResults, which reports back for the empty state.
   const [programmes, setProgrammes] = useState<number | null>(0)
   const searching =
@@ -194,14 +289,20 @@ export function SearchTab() {
         ariaLabel="Search everything"
         autoFocus
       />
-      <div className="search-tab__results" aria-busy={searching || undefined}>
+      <div className={'search-tab__results' + (plainOn || momentsOn ? ' search-tab__results--plain' : '')} aria-busy={searching || undefined}>
         {!active && (
           <p className="search-tab__hint">
             {liveOn
               ? 'Search your library’s movies, TV shows and episodes, live channels and programs, and titles to add.'
               : 'Search your library’s movies, TV shows and episodes, and titles to add.'}
+            {plainOn && ' Or say what you feel like: “something funny under 90 minutes”.'}
+            {momentsOn && ' Or type a line you remember to jump to where it is said.'}
           </p>
         )}
+
+        {momentsLead && momentGroup}
+
+        {plainLeads && suggestions}
 
         {movies.length > 0 && (
           <SearchSection label="Movies" count={movies.length}>
@@ -269,6 +370,7 @@ export function SearchTab() {
                       className="iptv-prog-card iptv-prog-card--link"
                       onClick={() =>
                         setPlaying({
+                          kind: 'episode',
                           id: ep.id,
                           title: `${show.title}: ${title}`,
                           startPositionSecs: resumePosition(watch.data?.get(`episode:${ep.id}`)),
@@ -347,18 +449,23 @@ export function SearchTab() {
           </SearchSection>
         )}
 
-        {active && !searching && !found && (
+        {!plainLeads && suggestions}
+
+        {!momentsLead && momentGroup}
+
+        {active && !searching && !found && !plainShown && !momentsShown && (
           <p className="search-tab__hint">No results for “{q}”.</p>
         )}
       </div>
 
       {playing && (
         <MediaPlayer
-          key={playing.id}
-          kind="episode"
+          key={`${playing.kind}:${playing.id}`}
+          kind={playing.kind}
           id={playing.id}
           title={playing.title}
           startPositionSecs={playing.startPositionSecs}
+          autoResume={playing.autoResume}
           onClose={() => setPlaying(null)}
         />
       )}

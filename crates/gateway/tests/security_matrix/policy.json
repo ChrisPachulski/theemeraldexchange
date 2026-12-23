@@ -1822,6 +1822,60 @@
     },
     {
       "access": "member",
+      "at": "/api/search/plain",
+      "body": {
+        "query": "something funny"
+      },
+      "capped": null,
+      "fresh": false,
+      "kinds": [
+        "movie",
+        "episode",
+        "video",
+        "track"
+      ],
+      "method": "POST",
+      "no_media_core": false,
+      "ok": 503,
+      "optional": false,
+      "or_token": null,
+      "path": "/api/search/plain",
+      "purpose": "plain-language title search, off here as by default",
+      "rid": null,
+      "section": null,
+      "send": "POST",
+      "surface": "edge",
+      "token": null
+    },
+    {
+      "access": "member",
+      "at": "/api/search/moments",
+      "body": {
+        "query": "never tell me the odds"
+      },
+      "capped": null,
+      "fresh": false,
+      "kinds": [
+        "movie",
+        "episode",
+        "video",
+        "track"
+      ],
+      "method": "POST",
+      "no_media_core": false,
+      "ok": 503,
+      "optional": false,
+      "or_token": null,
+      "path": "/api/search/moments",
+      "purpose": "where a remembered line is said, each title under the caller's cap; off here as by default",
+      "rid": null,
+      "section": null,
+      "send": "POST",
+      "surface": "edge",
+      "token": null
+    },
+    {
+      "access": "member",
       "at": "/api/recommender/seen",
       "body": {
         "impressionId": "0123456789abcdef0123456789abcdef",
@@ -6418,6 +6472,58 @@
     },
     {
       "access": "admin",
+      "at": "/api/media/moments",
+      "body": null,
+      "capped": null,
+      "fresh": false,
+      "kinds": [
+        "movie",
+        "episode",
+        "video",
+        "track"
+      ],
+      "method": "GET",
+      "no_media_core": false,
+      "ok": 200,
+      "optional": false,
+      "or_token": null,
+      "path": "/api/media/moments",
+      "purpose": "how far the subtitle index has got",
+      "rid": null,
+      "section": null,
+      "send": "GET",
+      "surface": "media-core",
+      "token": null
+    },
+    {
+      "access": "internal",
+      "at": "/api/media/moments/search",
+      "body": {
+        "query": "never tell me the odds"
+      },
+      "capped": null,
+      "fresh": false,
+      "kinds": [
+        "movie",
+        "episode",
+        "video",
+        "track"
+      ],
+      "method": "POST",
+      "no_media_core": false,
+      "ok": 200,
+      "optional": false,
+      "or_token": null,
+      "path": "/api/media/moments/search",
+      "purpose": "lines of any title, for the gateway to put under the cap",
+      "rid": null,
+      "section": null,
+      "send": "POST",
+      "surface": "media-core",
+      "token": null
+    },
+    {
+      "access": "admin",
       "at": "/api/media/subtitles/coverage",
       "body": null,
       "capped": null,
@@ -6565,6 +6671,36 @@
       "or_token": null,
       "path": "/api/transcode/langid",
       "purpose": "media-core's language gate runs speech recognition on a file path",
+      "rid": null,
+      "section": null,
+      "send": "POST",
+      "surface": "transcoder",
+      "token": null
+    },
+    {
+      "access": "internal",
+      "at": "/api/transcode/subtext",
+      "body": {
+        "path": "/x",
+        "streams": [
+          2
+        ]
+      },
+      "capped": null,
+      "fresh": false,
+      "kinds": [
+        "movie",
+        "episode",
+        "video",
+        "track"
+      ],
+      "method": "POST",
+      "no_media_core": false,
+      "ok": 200,
+      "optional": false,
+      "or_token": null,
+      "path": "/api/transcode/subtext",
+      "purpose": "media-core's subtitle index copies text tracks out of a file path",
       "rid": null,
       "section": null,
       "send": "POST",

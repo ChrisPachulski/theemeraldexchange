@@ -28,6 +28,7 @@ pub mod session;
 mod subcache;
 pub mod subs;
 mod subs_manifest;
+pub mod subtext;
 mod trickplay;
 mod vod_manifest;
 

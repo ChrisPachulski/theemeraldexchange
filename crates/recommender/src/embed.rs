@@ -1,5 +1,6 @@
-//! MiniLM text embeddings: sentence-transformers' `all-MiniLM-L6-v2` pipeline
-//! (BERT, attention-masked mean pooling, L2 normalisation) on candle, loading
+//! Text embeddings: sentence-transformers' `all-MiniLM-L6-v2` pipeline (BERT,
+//! attention-masked mean pooling, L2 normalisation) on candle, which is also
+//! that of `gte-small`, the model plain-language search uses; loading
 //! `config.json`, `tokenizer.json` and `model.safetensors` from one directory
 //! holding the pinned revision. `verify-embedding` checks it against the
 //! torch baseline the Python image recorded.
@@ -18,6 +19,10 @@ use crate::{Error, Result};
 /// ingest_state byte for byte as the Python featurizer wrote it.
 pub const MODEL: &str = "sentence-transformers/all-MiniLM-L6-v2";
 pub const MODEL_REVISION: &str = "c9745ed1d9f207416be6d2e6f8de32d1f16199bf";
+/// Search's own model, 384 numbers like MiniLM and pooled the same way (mean,
+/// normalised, no prefixes); MIT. Its weights are stored as f16.
+pub const SEARCH_MODEL: &str = "thenlper/gte-small";
+pub const SEARCH_MODEL_REVISION: &str = "17e1f347d17fe144873b1201da91788898c639cd";
 /// sentence_bert_config.json's max_seq_length (tokenizer.json says 128).
 const MAX_SEQ: usize = 256;
 /// featurize.py's encode batch_size.
@@ -259,6 +264,50 @@ pub async fn verify_baseline(model_dir: &Path, baseline: &Path) -> Result<serde_
     }))
 }
 
+/// Least cosine with the Python vectors at which search's encoder counts as
+/// the same model.
+const MIN_SEARCH_COSINE: f32 = 0.999;
+
+/// `eex-recommender verify-search-embedding <baseline.json>`: gte-small in
+/// `model_dir` gives the vectors sentence-transformers gave. Returns the
+/// least cosine over the baseline texts.
+pub fn verify_search_baseline(model_dir: &Path, baseline: &Path) -> Result<f32> {
+    use base64::Engine as _;
+    let raw = std::fs::read(baseline).map_err(|e| embed_err(format!("{baseline:?}: {e}")))?;
+    let fx: serde_json::Value =
+        serde_json::from_slice(&raw).map_err(|e| embed_err(format!("baseline: {e}")))?;
+    if fx["model"] != SEARCH_MODEL || fx["model_revision"] != SEARCH_MODEL_REVISION {
+        return Err(Error::Invalid(
+            "the baseline is of another search model".into(),
+        ));
+    }
+    let texts: Vec<String> = serde_json::from_value(fx["texts"].clone())
+        .map_err(|e| embed_err(format!("texts: {e}")))?;
+    let want: Vec<f32> = base64::engine::general_purpose::STANDARD
+        .decode(fx["embeddings_base64"].as_str().unwrap_or_default())
+        .map_err(|e| embed_err(format!("embeddings_base64: {e}")))?
+        .chunks_exact(4)
+        .map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]]))
+        .collect();
+    if texts.is_empty() || want.len() != texts.len() * EMBED_DIM {
+        return Err(Error::Invalid(
+            "the baseline has not one vector per text".into(),
+        ));
+    }
+    let worst = Embedder::load(model_dir)?
+        .encode(&texts)?
+        .iter()
+        .zip(want.chunks_exact(EMBED_DIM))
+        .map(|(a, b)| a.iter().zip(b).map(|(x, y)| x * y).sum::<f32>())
+        .fold(1f32, f32::min);
+    if worst < MIN_SEARCH_COSINE {
+        return Err(Error::Invalid(format!(
+            "cosine {worst} with the baseline is below {MIN_SEARCH_COSINE}"
+        )));
+    }
+    Ok(worst)
+}
+
 /// Per row, the three most similar other rows by dot product, ties by index.
 fn top3_neighbors(vs: &[Vec<f32>]) -> Vec<Vec<usize>> {
     let dot = |a: &[f32], b: &[f32]| a.iter().zip(b).map(|(x, y)| x * y).sum::<f32>();
@@ -385,6 +434,19 @@ mod tests {
             vec![0.0, 1.0],
         ];
         assert_eq!(top3_neighbors(&vs)[0], vec![1, 2, 3]);
+    }
+
+    /// gte-small in Rust gives the Python vectors. Skips without EEX_GTE_DIR
+    /// (the model's files at SEARCH_MODEL_REVISION).
+    #[test]
+    fn search_model_matches_python() {
+        let Some(dir) = std::env::var_os("EEX_GTE_DIR") else {
+            return;
+        };
+        let baseline = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/gte_small_embedding_baseline.json");
+        let worst = verify_search_baseline(Path::new(&dir), &baseline).unwrap();
+        eprintln!("least cosine {worst}");
     }
 
     /// The done-when gate: the pinned model reproduces the torch 2.12 baseline

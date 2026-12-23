@@ -205,10 +205,15 @@ async fn app(pairs: &[(&str, &str)]) -> App {
     all.extend_from_slice(pairs);
     let config = config(&all);
     let pool = crate::db::open(&config.db_path).await.unwrap();
+    let search = Arc::new(crate::search::Service::new(
+        pool.clone(),
+        config.model_dir.clone(),
+    ));
     let router = router(AppState {
         pool: pool.clone(),
         config: Arc::new(config),
         caches: Default::default(),
+        search,
     });
     App {
         _dir: dir,
@@ -809,10 +814,15 @@ async fn score_goldens() {
             ("RECOMMENDER_COLD_START_THRESHOLD", threshold.as_str()),
             ("RECOMMENDER_DEFAULT_RECIPE", recipe),
         ]);
+        let search = Arc::new(crate::search::Service::new(
+            a.pool.clone(),
+            cfg.model_dir.clone(),
+        ));
         let r = router(AppState {
             pool: a.pool.clone(),
             config: Arc::new(cfg),
             caches: Default::default(),
+            search,
         });
         let mut req =
             Request::post("/score").header("x-recommender-secret", sc["secret"].as_str().unwrap());

@@ -853,6 +853,7 @@ async fn a_damage_repair_resumes_where_the_copy_ended() {
             principal_mode: media_core::config::PrincipalMode::Off,
             internal_principal_secret: None,
             langid: transcoder::langid::LangId::default(),
+            subtext: transcoder::subtext::Subtext::new(&ffmpeg_bin(), f64::INFINITY),
             subtitle_tools: Default::default(),
         });
         let body = json!({
@@ -942,4 +943,80 @@ async fn call(
         .await
         .unwrap();
     (status, String::from_utf8_lossy(&bytes).into_owned())
+}
+
+/// The moments index's copy (`transcoder::subtext`) with real muxers: SRT, ASS
+/// and WebVTT tracks in Matroska and mov_text in MP4 all come back as text
+/// `media_core::moments` reads, with their times and ASS styles.
+#[tokio::test]
+async fn embedded_text_tracks_come_out_readable() {
+    if !runnable(&ffmpeg_bin()) {
+        eprintln!("SKIP: no ffmpeg on PATH");
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let video = make_fixture(dir);
+    std::fs::write(
+        dir.join("a.srt"),
+        "1\n00:00:00,200 --> 00:00:00,900\n<i>You're a fool</i>\nfor traveling alone.\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("b.ass"),
+        "[Script Info]\nScriptType: v4.00+\n\n[V4+ Styles]\nFormat: Name, Fontname, Fontsize\n\
+         Style: Default,Arial,20\nStyle: Signs,Arial,20\n\n[Events]\n\
+         Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n\
+         Dialogue: 0,0:00:00.10,0:00:00.50,Signs,,0,0,0,,EXIT\n\
+         Dialogue: 0,0:00:00.50,0:00:00.90,Default,,0,0,0,,Well, hello\\Nthere.\n",
+    )
+    .unwrap();
+    let mux = |out: &str, maps: &[&str], codecs: &[&str]| {
+        let status = Command::new(ffmpeg_bin())
+            .args(["-v", "error", "-y", "-i"])
+            .arg(&video)
+            .arg("-i")
+            .arg(dir.join("a.srt"))
+            .arg("-i")
+            .arg(dir.join("b.ass"))
+            .args(maps.iter().flat_map(|m| ["-map", m]))
+            .args(["-c:v", "copy"])
+            .args(codecs)
+            .arg(dir.join(out))
+            .status()
+            .unwrap();
+        assert!(status.success(), "mux {out}");
+        dir.join(out).to_string_lossy().into_owned()
+    };
+    let mkv = mux(
+        "f.mkv",
+        &["0:v", "1", "2", "1"],
+        &["-c:s:0", "srt", "-c:s:1", "ass", "-c:s:2", "webvtt"],
+    );
+    let mp4 = mux("f2.mp4", &["0:v", "1"], &["-c:s", "mov_text"]);
+
+    let subtext = transcoder::subtext::Subtext::new(&ffmpeg_bin(), f64::INFINITY);
+    let idle = transcoder::concurrency::Limiter::new(transcoder::concurrency::Caps {
+        max_total: 1,
+        max_cpu: 1,
+    });
+    let mut texts = subtext.copy(&mkv, &[1, 2, 3], &idle).await.unwrap();
+    texts.extend(subtext.copy(&mp4, &[1], &idle).await.unwrap());
+    let lines: Vec<Vec<(u32, String)>> = texts
+        .into_iter()
+        .map(|t| {
+            media_core::moments::text::parse(&t.expect("text"))
+                .into_iter()
+                .map(|l| (l.start_ms, l.text))
+                .collect()
+        })
+        .collect();
+    let fool = vec![(200, "You're a fool for traveling alone.".to_string())];
+    assert_eq!(lines[1], [(500, "Well, hello there.".to_string())]);
+    for n in [0, 2, 3] {
+        assert_eq!(lines[n], fool, "track {n}");
+    }
+
+    // A stream that is not there gives no text and no error.
+    assert_eq!(subtext.copy(&mp4, &[7], &idle).await.unwrap(), [None]);
 }
