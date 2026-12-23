@@ -665,7 +665,7 @@ them, bake them into an image or publish them unless you decide to.
      --dim 64 --holdout-users 0.10 --seed 15
    ```
 
-   It streams the ratings once (about 1 GB of RAM for the 32M set), splits
+   It streams the ratings once (under 1 GB of RAM at 32M ratings), splits
    users by a seeded hash of `userId` (5% brand-new-household, 10% held-out,
    2% calibration, the rest train; held-out and brand-new users never touch
    training), factorizes the training users with implicit-feedback ALS on at
