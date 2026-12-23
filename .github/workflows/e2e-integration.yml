@@ -129,8 +129,7 @@ jobs:
           cargo build --locked -p iptv --bins
           npm run build:tv
           node scripts/build-tv-demo.mjs || true
-          sed -i "s/ERR_ABORTED') continue/ERR_ABORTED') { console.log('PAGE-ABORTED', requests.indexOf(r), requests.length); continue }/" tests/tv/live-gateway.journey.spec.ts
-          EEX_GATEWAY_BIN=$PWD/target/debug/eex-gateway EEX_IPTV_BIN=$PWD/target/debug/iptv npx playwright test -c tests/tv/playwright.tv.config.ts --project=tv artwork gateway --repeat-each=3 > tv.log 2>&1 || true
+          EEX_GATEWAY_BIN=$PWD/target/debug/eex-gateway EEX_IPTV_BIN=$PWD/target/debug/iptv npm run test:tv > tv.log 2>&1 || true
           node -e 'const t=require("fs").readFileSync("tv.log","utf8").replace(/\x1b\[[0-9;]*[A-Za-z]/g,"");console.log(t);console.log("::notice title=TV::"+t.slice(-3500).replace(/%/g,"%25").replace(/\r/g,"%0D").replace(/\n/g,"%0A"))'
       - name: THROWAWAY packages, default Java then 21
         run: |
