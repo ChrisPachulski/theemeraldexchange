@@ -150,7 +150,7 @@ pub fn launch_sites(v: &str) -> Vec<Site> {
         ));
         out.push(ffmpeg(
             "transcoder copy start probe",
-            session::copy_start_args(&input, 7),
+            session::copy_start_args(&input, 7, 250),
         ));
         out.push(ffprobe(
             "transcoder dolby vision record probe",

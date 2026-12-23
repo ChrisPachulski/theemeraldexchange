@@ -30,8 +30,12 @@ pub fn launch_sites(v: &str) -> Vec<media_core::launch::Site> {
     let raw = v.to_string();
     let mut out = crate::remux::fuzz::launch_sites(v);
     for u in [&url, &raw] {
-        let record = crate::dvr::build_record_args(u, "/dvr/01J.ts", 60.0, &proxy);
+        let file = crate::dvr::Output::File("/dvr/01J.ts");
+        let record = crate::dvr::build_record_args(u, file, 60.0, &proxy);
         out.push(Site::new("iptv dvr", Some(Tool::Ffmpeg), &record));
+        let append = crate::dvr::Output::Append { offset_secs: 88.7 };
+        let resume = crate::dvr::build_record_args(u, append, 60.0, &proxy);
+        out.push(Site::new("iptv dvr (resume)", Some(Tool::Ffmpeg), &resume));
         let live = crate::fingerprint::live_capture_args(u, 15, "ua", &proxy);
         out.push(Site::new(
             "iptv feed check (live)",
