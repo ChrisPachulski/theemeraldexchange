@@ -255,6 +255,11 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
 
+    permissions:
+      contents: read
+      # Opening or updating the one 'Dependency advisories' issue.
+      issues: write
+
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -279,10 +284,33 @@ jobs:
       - name: Install JS dependencies (for npm audit)
         run: npm ci
 
+      # A finding blocks only when this change touches the dependency files;
+      # otherwise it is recorded in one issue (scripts/ci-advisory.sh has the
+      # rule and why). Asked of the API so the checkout stays shallow; when
+      # the answer cannot be had, the audit blocks as it always did.
+      - name: Did this change touch the dependency files?
+        id: deps
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          changed=true
+          if [ -n "$BASE" ] && files=$(gh api "repos/${GITHUB_REPOSITORY}/compare/${BASE}...${GITHUB_SHA}" --jq '.files[].filename'); then
+            if [ "$(wc -l <<<"$files")" -lt 300 ] \
+               && ! grep -Eq '(^|/)(Cargo\.lock|Cargo\.toml|package\.json|package-lock\.json|deny\.toml)$' <<<"$files"; then
+              changed=false
+            fi
+          fi
+          echo "changed=$changed" >> "$GITHUB_OUTPUT"
+          echo "dependency files changed: $changed"
+
       - name: npm audit (moderate+)
         # Runtime-facing moderate advisories are release blockers too. Any
         # exception must be explicit, vulnerability-specific, and time-bounded.
-        run: npm audit --audit-level=moderate --omit=dev
+        env:
+          DEPS_CHANGED: ${{ steps.deps.outputs.changed }}
+          ADVISORY_OUT: ${{ runner.temp }}/advisories.md
+        run: scripts/ci-advisory.sh "npm audit" npm audit --audit-level=moderate --omit=dev
 
       # cargo-audit and cargo-deny were compiled from source on every run (the
       # cargo cache above holds crates, not binaries) — ~6 min of a job whose
@@ -305,7 +333,28 @@ jobs:
         run: echo "$HOME/.cargo-tools/bin" >> "$GITHUB_PATH"
 
       - name: cargo audit
-        run: cargo audit
+        env:
+          DEPS_CHANGED: ${{ steps.deps.outputs.changed }}
+          ADVISORY_OUT: ${{ runner.temp }}/advisories.md
+        run: scripts/ci-advisory.sh "cargo audit" cargo audit
+
+      - name: Record advisories in one issue (main only)
+        # One open issue, rewritten each time, instead of a red main. Its
+        # title is the key; close it once the dependency is bumped.
+        if: github.ref == 'refs/heads/main' && hashFiles(format('{0}/advisories.md', runner.temp)) != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ADVISORIES: ${{ runner.temp }}/advisories.md
+        run: |
+          title="Dependency advisories"
+          { echo "Found by CI on ${GITHUB_SHA} ($(date -u +%F)). The commit did not touch the dependency files, so the deploy gate was not blocked. Bump or replace the affected dependency, then close this issue."; echo; cat "$ADVISORIES"; } > body.md
+          n=$(gh api "repos/${GITHUB_REPOSITORY}/issues?state=open&per_page=100" \
+                --jq "[.[] | select(.pull_request == null and .title == \"$title\")][0].number // empty")
+          if [ -n "$n" ]; then
+            gh api -X PATCH "repos/${GITHUB_REPOSITORY}/issues/$n" -F body=@body.md --jq .html_url
+          else
+            gh api -X POST "repos/${GITHUB_REPOSITORY}/issues" -f title="$title" -F body=@body.md --jq .html_url
+          fi
 
       # ── License gate (deny.toml) ──────────────────────────────────────────
       # Keep GPL/AGPL out of the LINKED dependency trees. The only deliberate
