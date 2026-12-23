@@ -1,3 +1,4 @@
+import { isTvMode } from '../../tv/mode'
 import { useMemo, useRef, useState } from 'react'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { SearchInput } from '../search/SearchInput'
@@ -194,6 +195,7 @@ export function MoviesTab() {
   const radarrProfiles = useRadarrProfiles()
   const radarrFolders = useRadarrRootFolders()
   // In-browser playback of a locally-available title (media-core).
+  const returnToRef = useRef<typeof viewing>(null)
   const [playingLocal, setPlayingLocal] = useState<{
     id: number
     title: string
@@ -652,6 +654,9 @@ export function MoviesTab() {
             ? () => {
                 const t = viewing.title
                 const startPositionSecs = resumePosition(mediaWatch.data?.get(`movie:${localMovieId}`))
+                // TV: closing the player (Back, also while it is still
+                // loading) returns to this sheet, on its play action.
+                returnToRef.current = isTvMode() ? viewing : null
                 setViewing(null)
                 setPlayingLocal({ id: localMovieId, title: t, startPositionSecs, tmdbId: viewing.tmdbId })
               }
@@ -709,7 +714,11 @@ export function MoviesTab() {
           // Related titles carry no certification: withheld under a cap.
           related={ratingGate.capped ? undefined : { kind: 'movie', id: playingLocal.tmdbId }}
           onPickRelated={playRelated}
-          onClose={() => setPlayingLocal(null)}
+          onClose={() => {
+            setPlayingLocal(null)
+            if (returnToRef.current) setViewing(returnToRef.current)
+            returnToRef.current = null
+          }}
         />
       )}
 

@@ -28,7 +28,28 @@ const TEXT_TYPES = /^(text|search|email|url|tel|password|number|)$/
 
 let nativeIme = false
 let synthesizing = false
-const lastFocus = new Map<string, HTMLElement>()
+// Where the viewer was on each screen, as words rather than a node: a
+// screen left and come back to is rendered afresh, so the element is gone
+// but "the Heat card in Recently added movies" can be found again.
+type Place = { group: string; label: string }
+const lastFocus = new Map<string, Place>()
+const GROUP_SEL = 'section[aria-label],[role=region][aria-label],nav[aria-label],ul[aria-label],ol[aria-label],[role=list][aria-label]'
+
+function labelOf(el: Element): string {
+  return (el.getAttribute('aria-label') ?? el.getAttribute('title') ?? el.textContent ?? '').trim().slice(0, 80)
+}
+
+function placeOf(el: Element): Place {
+  return { group: el.closest(GROUP_SEL)?.getAttribute('aria-label') ?? '', label: labelOf(el) }
+}
+
+function findPlace(place: Place, root: ParentNode): HTMLElement | null {
+  if (!place.label) return null
+  for (const el of controlsIn(root)) {
+    if (labelOf(el) === place.label && (el.closest(GROUP_SEL)?.getAttribute('aria-label') ?? '') === place.group) return el
+  }
+  return null
+}
 
 // ── DOM queries ──────────────────────────────────────────────────────────
 
@@ -96,7 +117,8 @@ function focusEl(el: HTMLElement) {
   } catch {
     el.scrollIntoView()
   }
-  if (!topOverlay()) lastFocus.set(routeKey(), el)
+  // Only where the viewer went, never where the app put the highlight.
+  if (userActed && !topOverlay()) lastFocus.set(routeKey(), placeOf(el))
 }
 
 /** The control nearest the top-left of a screen's content: where a viewer
@@ -141,8 +163,9 @@ function initialTarget(scope: HTMLElement | null): HTMLElement | null {
     const all = controlsIn(scope)
     return all.filter((el) => !isCloseButton(el))[0] ?? all[0] ?? scope
   }
-  const remembered = lastFocus.get(routeKey())
-  if (remembered && remembered.isConnected && shown(remembered)) return remembered
+  const place = lastFocus.get(routeKey())
+  const remembered = place ? findPlace(place, document) : null
+  if (remembered) return remembered
   const preferred = document.querySelector<HTMLElement>('main [data-tv-autofocus]')
   if (preferred && shown(preferred)) return preferred
   const main = document.querySelector('main')
@@ -251,6 +274,8 @@ function move(dir: Direction): boolean {
 type TvHistoryState = { tvIdx?: number; tvOverlay?: number }
 let idx = 0
 let closingFromHistory = false
+let sheetOnlyIdx = -1
+let leaveWithSheet = false
 let replacing = false
 
 function state(): TvHistoryState {
@@ -313,9 +338,14 @@ function exitHost() {
 function back(): boolean {
   const overlay = topOverlay()
   if (overlay) {
+    if (overlays().length === 1 && sheetOnlyIdx === (state().tvIdx ?? idx) && sheetOnlyIdx > 0 && !isTvLayer(overlay)) leaveWithSheet = true
     closeOverlay(overlay)
+    scheduleEnsure()
     return true
   }
+  // Something in flight that Back should cancel (a channel being tuned).
+  const cancel = new CustomEvent('eex:tv-cancel', { cancelable: true })
+  if (!window.dispatchEvent(cancel)) return true
   const up = document.querySelector<HTMLElement>('[data-tv-back]')
   if (up && shown(up)) {
     up.click()
@@ -353,6 +383,10 @@ function onHistoryMove() {
   // A fresh entry (a hash navigation): the next screen.
   if (replacing) replacing = false
   else idx += 1
+  // `#/movies/7`: a screen opened only to show one title's sheet (from a
+  // Home card, a search hit). Back from that sheet returns to where the
+  // viewer came from, not to a screen they never asked for.
+  sheetOnlyIdx = /^#\/[a-z]+\/.+/.test(window.location.hash) ? idx : -1
   window.history.replaceState({ ...s, tvIdx: idx }, '')
 }
 
@@ -371,7 +405,16 @@ function syncOverlayHistory() {
       closingFromHistory = false
       return
     }
-    window.history.go(open - have)
+    // (One step further when Back closed the sheet a screen was opened for.)
+    window.history.go(open - have - (leaveWithSheet && open === 0 ? 1 : 0))
+    leaveWithSheet = false
+    if (open === 0) sheetOnlyIdx = -1
+    return
+  }
+  if (open === 0 && leaveWithSheet) {
+    leaveWithSheet = false
+    sheetOnlyIdx = -1
+    window.history.back()
   }
   closingFromHistory = false
 }
@@ -598,7 +641,7 @@ const promptsSeen = new WeakSet<Element>()
 // Has the viewer pressed a key since the top overlay opened? Tracked by
 // depth, not by element: a sheet may re-mount its <dialog> as data arrives.
 let overlayTouched = false
-let overlayDepth = 0
+let overlaySignature = ''
 
 /** A player opens on the picture, not on its Close button: Enter is
  *  play/pause until the viewer moves onto the controls. True the first time
@@ -628,9 +671,11 @@ function settleFocus() {
   syncOverlayHistory()
   const scope = topOverlay()
   if (scope && scope.matches(PLAYER_SEL) && enterPlayer(scope)) return
-  const depth = overlays().length
-  if (depth > overlayDepth) overlayTouched = false
-  overlayDepth = depth
+  // A different sheet on top (by name, so a re-mounted <dialog> is the same
+  // one): its primary action gets the opening focus again.
+  const signature = scope ? `${scope.tagName}|${scope.getAttribute('aria-label') ?? document.getElementById(scope.getAttribute('aria-labelledby') ?? '')?.textContent ?? ''}` : ''
+  if (signature !== overlaySignature) overlayTouched = false
+  overlaySignature = signature
   if (scope && !scope.matches(PLAYER_SEL) && !overlayTouched) {
     // A sheet's primary action holds focus until the viewer presses a key,
     // even when it renders late (Play arrives after the library answers) and
@@ -656,7 +701,9 @@ function settleFocus() {
       routeFocusUntil = 0
     } else {
       const main = document.querySelector('main')
-      const first = main ? (main.querySelector<HTMLElement>('[data-tv-autofocus]') ?? firstByPosition(main)) : null
+      const place = lastFocus.get(routeKey())
+      const back = place && main ? findPlace(place, main) : null
+      const first = back ?? (main ? (main.querySelector<HTMLElement>('[data-tv-autofocus]') ?? firstByPosition(main)) : null)
       if (first && shown(first)) {
         if (first !== document.activeElement) focusEl(first)
         return

@@ -72,7 +72,10 @@ export function installBearerFetch() {
     const headers = new Headers(init?.headers ?? (typeof input === 'object' && 'headers' in input ? input.headers : undefined))
     if (token && !headers.has('Authorization')) headers.set('Authorization', `Bearer ${token}`)
     return original(input, { ...init, headers, credentials: 'omit' }).then((res) => {
-      if (token && res.status === 401 && new URL(url, window.location.href).pathname === '/api/me') storeDeviceToken(null)
+      if (token && res.status === 401 && new URL(url, window.location.href).pathname === '/api/me') {
+        storeDeviceToken(null)
+        noteSignedOut()
+      }
       return res
     })
   }
@@ -99,4 +102,19 @@ export async function revokeThisDevice(): Promise<boolean> {
   }
   storeDeviceToken(null)
   return revoked
+}
+
+const NOTICE_KEY = 'eex.tv.signedOutNotice'
+
+/** Remember to tell the viewer that this TV's access was withdrawn (its
+ *  token was refused), so the pairing screen does not appear unexplained. */
+export function noteSignedOut() {
+  tvStorage.write(NOTICE_KEY, '1')
+}
+
+/** True once after access was withdrawn. */
+export function takeSignedOutNotice(): boolean {
+  const pending = tvStorage.read(NOTICE_KEY) === '1'
+  if (pending) tvStorage.write(NOTICE_KEY, null)
+  return pending
 }

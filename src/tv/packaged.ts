@@ -12,10 +12,8 @@
 // to the hosted site or to TV mode served from the server's own origin.
 
 import { apiUrl } from '../lib/api/base'
-import { deviceId, deviceToken, plainFetch, storeDeviceToken } from './deviceAuth'
-import { isTvMode, tvStorage } from './mode'
-
-const NOTICE_KEY = 'eex.tv.signedOutNotice'
+import { deviceId, deviceToken, noteSignedOut, plainFetch, storeDeviceToken, takeSignedOutNotice } from './deviceAuth'
+import { isTvMode } from './mode'
 
 function apiOrigin(): string | null {
   try {
@@ -78,12 +76,7 @@ export async function tokenWasRefused(signal?: AbortSignal): Promise<boolean> {
  *  screen is back. */
 export function forgetRefusedToken() {
   storeDeviceToken(null)
-  tvStorage.write(NOTICE_KEY, '1')
+  noteSignedOut()
 }
 
-/** True once after a refused token was dropped. */
-export function takeSignedOutNotice(): boolean {
-  const pending = tvStorage.read(NOTICE_KEY) === '1'
-  if (pending) tvStorage.write(NOTICE_KEY, null)
-  return pending
-}
+export { takeSignedOutNotice }

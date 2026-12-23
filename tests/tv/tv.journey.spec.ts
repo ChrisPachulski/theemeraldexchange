@@ -134,9 +134,10 @@ test('browse Home, open a title, play it, and Back unwinds one layer at a time',
   expect(await route(page)).toBe('#/movies')
   for (let i = 0; i < 3 && (await page.getByRole('dialog').count()) > 0; i++) await remote.back()
   await expect(page.getByRole('dialog')).toHaveCount(0)
-  expect(await route(page)).toBe('#/movies')
-  await remote.back()
-  expect(await route(page)).toBe('#/home')
+  // The sheet was opened from Home, so closing it lands back on Home with
+  // the card that opened it highlighted, not on the Movies screen behind it.
+  await expect.poll(() => route(page)).toBe('#/home')
+  await expect(shelf.getByRole('button', { name: /Heat/ })).toBeFocused()
   // At the root Back does nothing harmful: still Home, still usable.
   await remote.back()
   expect(await route(page)).toBe('#/home')

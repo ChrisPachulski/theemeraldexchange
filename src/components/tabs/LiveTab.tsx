@@ -1,4 +1,5 @@
 // src/components/tabs/LiveTab.tsx
+import { isTvMode } from '../../tv/mode'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import EpgGuide, { type GuideChannel } from './EpgGuide'
 import { useQueryClient } from '@tanstack/react-query'
@@ -126,17 +127,34 @@ export default function LiveTab() {
   // (synchronous); the state only drives the busy cursor.
   const tuningRef = useRef(false)
   const [tuning, setTuning] = useState(false)
+  // Bumped to abandon the tune in flight (TV: Back while a channel loads).
+  const tuneGenRef = useRef(0)
   const guardTune = async (tune: () => Promise<void>) => {
     if (tuningRef.current) return
     tuningRef.current = true
     setTuning(true)
+    const gen = tuneGenRef.current
     try {
       await tune()
     } finally {
+      if (gen === tuneGenRef.current) {
+        tuningRef.current = false
+        setTuning(false)
+      }
+    }
+  }
+  useEffect(() => {
+    if (!isTvMode()) return undefined
+    const onCancel = (e: Event) => {
+      if (!tuningRef.current) return
+      e.preventDefault() // Back is spent on this: stay on the guide
+      tuneGenRef.current += 1
       tuningRef.current = false
       setTuning(false)
     }
-  }
+    window.addEventListener('eex:tv-cancel', onCancel)
+    return () => window.removeEventListener('eex:tv-cancel', onCancel)
+  }, [])
   const reportPosition = useReportPosition('live', playing?.itemId ?? '')
   // Swap a fresh grant into the item still playing (live reconnect, remux escalation).
   const swapGrant = useCallback(
@@ -232,8 +250,14 @@ export default function LiveTab() {
       void cast.play(title, 0, { openPanel: true })
       return
     }
+    const gen = tuneGenRef.current
     const attempt = async () => {
       const grant = await iptvApi.grantLive(stream.stream_id.toString())
+      if (gen !== tuneGenRef.current) {
+        // Abandoned while it loaded: give the upstream slot back.
+        if (grant.sessionId) void iptvApi.killSession(grant.sessionId).catch(() => undefined)
+        return
+      }
       setPlaying({ grant, title: stream.name, itemId: stream.stream_id.toString(), live: true })
     }
     try {

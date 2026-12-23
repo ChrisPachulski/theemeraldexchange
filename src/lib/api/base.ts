@@ -27,6 +27,49 @@ export function normalizeApiBase(raw: string | null | undefined): string | null 
   return value
 }
 
+/** A host a household server plausibly answers on over plain http: loopback,
+ *  the private IPv4 ranges, single-label names and the home-network suffixes. */
+function privateHost(host: string): boolean {
+  const h = host.toLowerCase().replace(/^\[|\]$/g, '')
+  if (h === 'localhost' || h === '::1' || !h.includes('.')) return true
+  if (/\.(local|lan|home|internal|home\.arpa)$/.test(h)) return true
+  const m = /^(\d{1,3})\.(\d{1,3})\.\d{1,3}\.\d{1,3}$/.exec(h)
+  if (!m) return false
+  const a = Number(m[1])
+  const b = Number(m[2])
+  return a === 10 || a === 127 || (a === 192 && b === 168) || (a === 172 && b >= 16 && b <= 31) || (a === 169 && b === 254)
+}
+
+/** What a typed server address could mean, best first. An address with a
+ *  scheme is taken as written (http/https only). Without one it is https,
+ *  and for a private-network host http as a fallback (as the Android phone
+ *  app does). Empty when nothing usable was typed. */
+export function serverCandidates(raw: string | null | undefined): string[] {
+  const typed = (raw ?? '').trim()
+  if (!typed || /\s/.test(typed)) return []
+  const scheme = /^([a-z][a-z0-9+.-]*):\/\//i.exec(typed)
+  if (scheme && !/^https?$/i.test(scheme[1])) return []
+  const parse = (value: string): URL | null => {
+    try {
+      const url = new URL(value)
+      return url.hostname && !url.username && !url.password ? url : null
+    } catch {
+      return null
+    }
+  }
+  const clean = (url: URL) => normalizeApiBase(`${url.protocol}//${url.host}${url.pathname}`)
+  if (scheme) {
+    const url = parse(typed)
+    const value = url && clean(url)
+    return value ? [value] : []
+  }
+  const url = parse(`https://${typed}`)
+  if (!url) return []
+  const out = [clean(url)]
+  if (privateHost(url.hostname)) out.push(clean(new URL(`http://${typed}`)))
+  return out.filter((v): v is string => v !== null)
+}
+
 type PackageConfig = { apiBaseUrl?: string | null; tvMode?: boolean }
 
 /** What a TV package (clients/shared/emerald-platform.js) injects before any

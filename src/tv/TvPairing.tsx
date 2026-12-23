@@ -1,5 +1,5 @@
 import { useEffect, useEffectEvent, useState } from 'react'
-import { apiBaseConfigured, apiUrl, setRuntimeApiBase } from '../lib/api/base'
+import { apiBaseConfigured, apiUrl, serverCandidates, setRuntimeApiBase } from '../lib/api/base'
 import { useAuth } from '../lib/auth'
 import { deviceId, storeDeviceToken } from './deviceAuth'
 import { tvPlatform } from './mode'
@@ -50,12 +50,52 @@ function displayUrl(url: string): string {
   return url.replace(/^https?:\/\//, '').replace(/\/#\/link\/.*$/, '/#/link')
 }
 
+/** True when something answers at `base`. The reply is opaque (the server
+ *  owes a not-yet-paired page no CORS headers); only reachability matters. */
+async function answers(base: string): Promise<boolean> {
+  const stop = new AbortController()
+  const timer = window.setTimeout(() => stop.abort(), 6000)
+  try {
+    await fetch(`${base}/api/health`, { mode: 'no-cors', credentials: 'omit', cache: 'no-store', signal: stop.signal })
+    return true
+  } catch {
+    return false
+  } finally {
+    window.clearTimeout(timer)
+  }
+}
+
 function ServerSetup() {
   const [value, setValue] = useState('https://')
   const [error, setError] = useState<string | null>(null)
-  const save = () => {
-    if (!setRuntimeApiBase(value)) {
-      setError('Enter the full address, starting with https://')
+  const [busy, setBusy] = useState(false)
+  const save = async () => {
+    if (busy) return
+    const candidates = serverCandidates(value)
+    if (candidates.length === 0) {
+      setError('That is not a server address. Enter one like emerald.example.com or https://emerald.example.com.')
+      return
+    }
+    // An address typed with its scheme is taken as written; one without is
+    // tried on https first, then (private networks only) on http.
+    let chosen: string | null = candidates.length === 1 && /^https?:\/\//i.test(value.trim()) ? candidates[0] : null
+    if (!chosen) {
+      setBusy(true)
+      setError(null)
+      for (const candidate of candidates) {
+        if (await answers(candidate)) {
+          chosen = candidate
+          break
+        }
+      }
+      setBusy(false)
+    }
+    if (!chosen) {
+      setError(`Nothing answered at ${value.trim()}. Check the address and that this TV is on the same network.`)
+      return
+    }
+    if (!setRuntimeApiBase(chosen)) {
+      setError('This TV could not save the address.')
       return
     }
     window.location.reload()
@@ -67,9 +107,10 @@ function ServerSetup() {
       <p className="tv-pair__lead">Enter the address of your Emerald Exchange server.</p>
       <form
         className="tv-pair__server"
+        noValidate
         onSubmit={(e) => {
           e.preventDefault()
-          save()
+          void save()
         }}
       >
         <input
@@ -80,7 +121,7 @@ function ServerSetup() {
           onChange={(e) => setValue(e.target.value)}
           data-tv-autofocus
         />
-        <button type="submit" className="tv-pair__button">Connect</button>
+        <button type="submit" className="tv-pair__button">{busy ? 'Connecting…' : 'Connect'}</button>
       </form>
       {error && <p className="tv-pair__error" role="alert">{error}</p>}
     </main>
@@ -179,6 +220,11 @@ function LinkCode() {
             {spaced(phase.started.code)}
           </p>
           <p className="tv-pair__lead" role="status">Waiting for approval. This screen updates by itself.</p>
+          {/* The one control here, so the remote always has a visible
+              highlight and something to do if the code went stale. */}
+          <button type="button" className="tv-pair__button tv-pair__button--quiet" onClick={() => setAttempt((n) => n + 1)} data-tv-autofocus>
+            Get a new code
+          </button>
         </>
       )}
       {phase.kind === 'starting' && <p className="tv-pair__lead" role="status">Getting a link code</p>}

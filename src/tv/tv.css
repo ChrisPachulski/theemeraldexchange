@@ -603,3 +603,100 @@ html.tv .home__entries .home__entry {
 html.tv .home::after {
   display: none;
 }
+
+html.tv .tv-pair__button--quiet {
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+}
+
+/* ── Dialogs at TV scale ──────────────────────────────────────────────────
+   Panels are sized in pixels for 12–16px type; at 24px their text and
+   buttons ran to the edge. Same proportions, in rem. */
+html.tv .confirm__panel {
+  width: min(34rem, calc(100vw - 2 * var(--tv-safe-x)));
+  padding: 2rem 2.25rem;
+}
+
+html.tv .confirm__actions {
+  flex-wrap: wrap;
+  gap: 0.75rem;
+}
+
+html.tv .confirm__cancel,
+html.tv .confirm__confirm {
+  white-space: nowrap;
+  padding: 0.75rem 1.5rem;
+}
+
+html.tv .add-series__panel {
+  width: min(40rem, calc(100vw - 2 * var(--tv-safe-x)));
+}
+
+html.tv .iptv-conn-modal__panel {
+  width: min(100%, 44rem);
+  max-height: calc(100vh - 2 * var(--tv-safe-y));
+}
+
+html.tv .iptv-guide-modal__panel {
+  width: min(100%, 60rem);
+}
+
+html.tv .detail__panel {
+  width: min(60rem, calc(100vw - 2 * var(--tv-safe-x)));
+}
+
+html.tv .detail__panel--page,
+html.tv .trailer__panel {
+  width: min(80rem, calc(100vw - 2 * var(--tv-safe-x)));
+}
+
+/* ── Top band on every screen ─────────────────────────────────────────────
+   The brand, the section buttons and the account control are pinned; a
+   screen scrolled under them (the guide's rows, a long list) must fade out
+   instead of showing through the labels. Home already did this; in TV mode
+   every screen does, and the section buttons keep clear of the brand. */
+html.tv main::before {
+  content: '';
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: calc(var(--pod-inset) + var(--pod-h) + 3rem);
+  z-index: calc(var(--z-nav, 200) - 1);
+  pointer-events: none;
+  /* Solid down past the lowest pinned label (the screen name under the
+     brand), then a short fade: a translucent band left scrolled text faintly
+     legible behind the labels. */
+  background: linear-gradient(
+    to bottom,
+    rgb(9, 15, 12) 0,
+    rgb(9, 15, 12) calc(var(--pod-inset) + var(--pod-h) + 1.25rem),
+    rgba(9, 15, 12, 0)
+  );
+}
+
+html.tv .home::before {
+  display: none;
+}
+
+html.tv .top-nav__tabs {
+  display: flex;
+  width: auto;
+  left: 17rem;
+  right: 10.5rem;
+  transform: none;
+  justify-content: center;
+}
+
+html.tv .top-nav__tab {
+  padding: 0 0.6rem;
+  letter-spacing: 0.04em;
+}
+
+html.tv .home__entries {
+  left: 17rem;
+}
+
+html.tv .top-nav__here {
+  margin-top: 0.35rem;
+}

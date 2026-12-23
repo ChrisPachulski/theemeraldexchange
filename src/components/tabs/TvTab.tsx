@@ -1,3 +1,4 @@
+import { isTvMode } from '../../tv/mode'
 import { useMemo, useRef, useState } from 'react'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { SearchInput } from '../search/SearchInput'
@@ -175,6 +176,7 @@ export function TvTab() {
   const sonarrProfiles = useSonarrProfiles()
   const sonarrFolders = useSonarrRootFolders()
   // In-browser playback of a locally-available show's episode.
+  const returnToRef = useRef<typeof viewing>(null)
   const [playingEpisode, setPlayingEpisode] = useState<{
     id: number
     title: string
@@ -221,6 +223,9 @@ export function TvTab() {
     if (!viewing || localShowId == null) return
     const showTitle = viewing.title
     setLinkedEpisode(null)
+    // TV: closing the player (Back, also while it is still loading) returns
+    // to this sheet, on its play action.
+    returnToRef.current = isTvMode() ? viewing : null
     setViewing(null)
     setPlayingEpisode({
       id: ep.id,
@@ -816,7 +821,11 @@ export function TvTab() {
               },
             )
           }
-          onClose={() => setPlayingEpisode(null)}
+          onClose={() => {
+            setPlayingEpisode(null)
+            if (returnToRef.current) setViewing(returnToRef.current)
+            returnToRef.current = null
+          }}
         />
       )}
 

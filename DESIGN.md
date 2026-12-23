@@ -368,7 +368,9 @@ bezel. The In-Library badge deliberately breaks its poster's corner (offset
   Enter/exit: 160ms translate-and-scale fade via `@starting-style`.
 - Confirm modals: Cancel is default-focused; Enter does not submit; only
   ESC and Cancel close, only an explicit Confirm click executes.
-  Destructive confirm buttons wear Warning Coral.
+  Destructive confirm buttons wear Warning Coral. TV mode is the one
+  exception: a remote has no click, so Enter on the Confirm button executes
+  (the dialog still opens on Cancel, so it takes a move and a press).
 - Every modal takes a complete a11y contract via one of two sanctioned
   mechanisms: native `<dialog>` + `showModal()` (with `useDialogDismiss`) —
   AddMovieModal, AddSeriesModal, ConfirmModal, DetailModal — or
