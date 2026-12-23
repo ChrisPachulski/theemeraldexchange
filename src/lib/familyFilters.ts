@@ -281,7 +281,18 @@ export function summarizePlan(
     // either, say so plainly rather than imply a clean bill.
     return missing.length < wanted.length
       ? { state: 'clean', text: `Nothing found to skip or mute. ${tail}`, categories, skippedMs, mutedMs }
-      : { state: 'unchecked', text: NOTICE_UNCHECKED, categories, skippedMs, mutedMs }
+      : {
+          state: 'unchecked',
+          // Analyzed, but for none of this person's categories yet (an admin
+          // still has to review them): name them. Otherwise nobody looked.
+          text:
+            opts.checked.length > 0
+              ? `Not checked for ${joinList(missing.map((c) => CATEGORY_NOUN[c]))}. Nothing will be skipped.`
+              : NOTICE_UNCHECKED,
+          categories,
+          skippedMs,
+          mutedMs,
+        }
   }
   const skipParts: string[] = []
   const muteParts: string[] = []

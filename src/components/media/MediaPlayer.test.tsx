@@ -12,6 +12,7 @@ import type { StreamGrant } from '../../lib/api/iptv'
 vi.mock('../../lib/hooks/useMediaLibrary', () => ({
   useReportWatch: () => vi.fn(),
 }))
+vi.mock('../../lib/auth', () => ({ useAuth: () => ({ isAdmin: false }) }))
 vi.mock('../../lib/hooks/usePolicy', () => ({
   useFamilyFilters: () => null,
 }))

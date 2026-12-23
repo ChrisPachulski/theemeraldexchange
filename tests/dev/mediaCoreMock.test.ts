@@ -121,6 +121,35 @@ describe('media-core mock', () => {
     expect(await unchecked.json()).toEqual({ analysis: null, items: [] })
   })
 
+  it('keeps suggestions from the player until they are approved and signed off', async () => {
+    const send = (method: string, path: string, body: unknown) =>
+      app.request(`/api/media/content-marks${path}`, {
+        method,
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(body),
+      })
+    type Marks = { analysis: { checked: string[] }; items: { id: number }[] }
+    const player = async () =>
+      (await (await app.request('/api/media/content-marks?media_kind=movie&media_id=1')).json()) as Marks
+    const signOff = () => send('POST', '/reviewed', { media_kind: 'movie', media_id: 1, categories: ['violence'] })
+
+    expect((await player()).analysis.checked).toEqual(['language'])
+    const review = await app.request('/api/media/content-marks/review?media_kind=movie&media_id=1')
+    const { items } = (await review.json()) as { items: { id: number; status: string }[] }
+    expect(items.filter((m) => m.status === 'suggested').map((m) => m.id)).toEqual([3, 4])
+
+    expect((await signOff()).status).toBe(409)
+    expect((await send('PUT', '/3', { status: 'approved', end_ms: 5500 })).status).toBe(200)
+    expect((await signOff()).status).toBe(200)
+    const after = await player()
+    expect(after.items.map((m) => m.id)).toEqual([1, 3, 2])
+    expect(after.analysis.checked).toEqual(['violence', 'language'])
+
+    // Undone: the suggestion and the "not checked" come back.
+    await send('PUT', '/3', { status: 'suggested', end_ms: 5800 })
+    expect((await player()).analysis.checked).toEqual(['language'])
+  })
+
   it('stores a content report and counts it per kind', async () => {
     const post = (body: unknown) =>
       app.request('/api/media/content-reports', {

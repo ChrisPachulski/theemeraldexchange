@@ -234,6 +234,25 @@ describe('summarizePlan', () => {
     expect(summarizePlan([], { checked: seen, filters: onlySwearing })?.state).toBe('unchecked')
   })
 
+  it('names what still waits for review on an analyzed film nobody has reviewed', () => {
+    // The server leaves unreviewed categories out of `checked`: only swearing
+    // applies without an admin.
+    const unreviewed = ['language']
+    expect(summarizePlan([], { checked: unreviewed, filters: ALL })?.text).toBe(
+      'Nothing found to skip or mute. Not checked for violence, sex and flashing lights. A help, not a guarantee.',
+    )
+    const muted = buildCutPlan([mark('language', 3, 10_000, 10_400)], ALL, HOUR)
+    expect(summarizePlan(muted, { checked: unreviewed, filters: ALL })?.text).toBe(
+      'Will mute language once. Not checked for violence, sex and flashing lights. A help, not a guarantee.',
+    )
+    // Filtering none of what was checked: still named, never "clean".
+    const scenes = { violence: { action: 'skip', minLevel: 1 }, sex: { action: 'skip', minLevel: 1 } } as const
+    expect(summarizePlan([], { checked: unreviewed, filters: scenes })).toMatchObject({
+      state: 'unchecked',
+      text: 'Not checked for violence and sex. Nothing will be skipped.',
+    })
+  })
+
   it('says nothing when the person has no filter on', () => {
     expect(summarizePlan([], { checked: CHECKED, filters: undefined })).toBeNull()
     expect(summarizePlan([], { checked: [], filters: { violence: { action: 'off', minLevel: 1 } } })).toBeNull()

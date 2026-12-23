@@ -509,6 +509,38 @@ describe('mediaApi family filters', () => {
   })
 })
 
+describe('mediaApi filter review', () => {
+  it('reads the review of one title and of all', async () => {
+    fetchMock.mockResolvedValueOnce(jsonRes({ title: 'A', auto: ['language'], analysis: null, items: [] }))
+    await expect(mediaApi.reviewFilm('movie', 12)).resolves.toEqual({ title: 'A', auto: ['language'], analysis: null, items: [] })
+    expect(String(fetchMock.mock.calls[0][0])).toContain('/api/media/content-marks/review?media_kind=movie&media_id=12')
+    fetchMock.mockResolvedValueOnce(jsonRes({}))
+    await expect(mediaApi.reviewFilms()).resolves.toEqual({ auto: [], films: [] })
+  })
+
+  it('sends decisions, sign-offs, hand-placed marks and removals', async () => {
+    fetchMock.mockImplementation(async () => jsonRes({ ok: true }))
+    await mediaApi.updateMark(3, { status: 'approved', start_ms: 10 })
+    await mediaApi.signOffCategories('movie', 12, ['violence'])
+    await mediaApi.addMark('movie', 12, { category: 'language', level: 2, startMs: 1000.4, endMs: 1500 })
+    await mediaApi.addMark('movie', 12, { category: 'sex', level: 1, startMs: 0, endMs: 9 })
+    await mediaApi.deleteMark(3)
+
+    const calls = fetchMock.mock.calls.map(([url, init]) => [
+      init.method,
+      String(url).replace(/^.*\/api\/media/, ''),
+      init.body === undefined ? null : JSON.parse(init.body),
+    ])
+    expect(calls).toEqual([
+      ['PUT', '/content-marks/3', { status: 'approved', start_ms: 10 }],
+      ['POST', '/content-marks/reviewed', { media_kind: 'movie', media_id: 12, categories: ['violence'] }],
+      ['POST', '/content-marks/manual', { media_kind: 'movie', media_id: 12, category: 'language', level: 2, start_ms: 1000, end_ms: 1500, action: 'mute' }],
+      ['POST', '/content-marks/manual', { media_kind: 'movie', media_id: 12, category: 'sex', level: 1, start_ms: 0, end_ms: 9, action: 'skip' }],
+      ['DELETE', '/content-marks/3', null],
+    ])
+  })
+})
+
 describe('browserCaps', () => {
   it('advertises the conservative mp4/h264 web-safe profile', () => {
     const caps = browserCaps()
