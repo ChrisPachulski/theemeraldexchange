@@ -9,6 +9,7 @@ useDefault = true
 #   crates/media-core/src/tmdb.rs    "0123..." placeholder key in a unit test
 #   crates/ytresolve/src/potoken.rs  literal token in a unit test
 #   server/services/*.test.ts        placeholder secret and a fake JWT (files deleted since)
+#   sim/lib/stack.js                "sim-...-placeholder-..." key for the simulator (read 2026-12-22)
 # Only these past commits are skipped; every new commit is scanned in full.
 # Never add a commit here to wave through a real value: fix the commit instead.
 [[allowlists]]
@@ -19,6 +20,7 @@ commits = [
   "2c9b907d39d07a94225639475475f5bff8e53ad0",
   "47a1209fb2fe2bee8c7281a399d80e2838f64845",
   "a096032c367c646b2b29b8f9f414183a0f615526",
+  "be44b371ea54fd504f1957b7a4da42a59643472e",
   "d0f8dfff2c8680f46ff5000c597f62a6528361fa",
   "d1e4222bcf8b009b406a679bc58eb6fa4aa72ff7",
   "eaed42b558a4392f94975f90cdf390a56a5a8455",
