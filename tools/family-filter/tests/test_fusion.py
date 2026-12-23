@@ -101,14 +101,19 @@ class FusionTest(unittest.TestCase):
     def features(self, **kw):
         out = {n: np.zeros(5) for names in fusion.FEATURES.values() for n in names}
         out.update({k.replace("_", ":"): np.array(v, float) for k, v in kw.items()})
+        for g in fusion.WORDS:
+            out.setdefault(f"seen:{g}", np.zeros(5))
+        for g in fusion.HEARD:
+            out.setdefault(f"heard:{g}", np.zeros(5))
         return out
 
     def test_marks_run_from_shot_edge_to_shot_edge_and_bridge_one_weak_shot(self):
         model = {"violence": flat_model("violence", "see:action"), "sex": flat_model("sex", "nsfw")}
-        got = fusion.marks(self.features(see_action=[0, 2, 0, 2, 0]), self.SHOTS, model, 12000)
+        got = fusion.marks(self.features(see_action=[0, 2, 0, 2, 0], seen_shooting=[0, 3, 0, 2, 0],
+                                         heard_gun=[0, 0.6, 0, 0, 0]), self.SHOTS, model, 12000)
         self.assertEqual([(m["category"], m["start_ms"], m["end_ms"], m["level"], m["action"]) for m in got],
                          [("violence", 2000, 9000, 3, "skip")])
-        self.assertIn("see:action", got[0]["note"])
+        self.assertEqual(got[0]["note"], "Looks like someone shooting, gunshots heard")
 
     def test_nothing_seen_gives_nothing(self):
         model = {"violence": flat_model("violence", "see:action"), "sex": flat_model("sex", "nsfw")}

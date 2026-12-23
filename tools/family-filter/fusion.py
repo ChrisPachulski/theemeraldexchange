@@ -8,6 +8,10 @@ readable numbers, fitted by fit_fusion.py on labelled development films.
 
 Shots then vote with their neighbours, runs of flagged shots become one mark,
 and every mark starts and ends on a shot boundary.
+
+The marks are suggestions for a parent to approve, so each carries a note in
+plain words, and a confidence that is the share of such marks that were right
+on the development films, not the raw score.
 """
 from __future__ import annotations
 
@@ -36,6 +40,17 @@ POOLS = {
 SOUND_POOLS = {
     "hear:gunfire": ("gun", "explosion"),
     "hear:struggle": ("scream", "impact", "shout"),
+}
+# How a note names what was noticed.
+WORDS = {
+    "fight": "people fighting", "shooting": "someone shooting", "threat": "someone threatened with a weapon",
+    "war": "battle scenes", "explosion": "an explosion or large fire", "gore": "blood or a wound",
+    "corpse": "a body on the ground", "injured": "an injured person", "crash": "a crash or wreckage",
+    "nude": "nudity", "sex": "a sex scene", "skimpy": "revealing clothes or a striptease",
+}
+HEARD = {
+    "gun": "gunshots heard", "explosion": "explosions heard", "scream": "screaming heard",
+    "impact": "blows or crashing heard", "shout": "shouting heard",
 }
 FEATURES = {
     "violence": ("see:action", "see:harm", "hear:gunfire", "hear:struggle"),
@@ -73,16 +88,19 @@ def shot_features(shots: Sequence[tuple[int, int]], shot_of: np.ndarray, groups:
             for k, g in enumerate(picture.GROUPS) if g != "neutral"}
     for name, members in POOLS.items():
         out[name] = np.max([seen[g] for g in members], axis=0)
+    out.update({f"seen:{g}": v for g, v in seen.items()})       # for the notes only
     out["nsfw"] = best(np.clip(nsfw, -8, 8))
-    for name, members in SOUND_POOLS.items():
+    for m in HEARD:
         v = np.zeros(n, dtype=np.float32)
         if sounds is not None and len(sounds):
-            level = sounds[:, [sound.KEYS.index(m) for m in members]].max(axis=1)
+            level = sounds[:, sound.KEYS.index(m)]
             for i, (s, e) in enumerate(shots):
                 a, b = int(s // 1000), max(int(s // 1000) + 1, int(np.ceil(e / 1000)))
                 if a < len(level):
                     v[i] = level[a:b].max()
-        out[name] = np.sqrt(v)                  # small probabilities matter most
+        out[f"heard:{m}"] = v
+    for name, members in SOUND_POOLS.items():   # small probabilities matter most
+        out[name] = np.sqrt(np.max([out[f"heard:{m}"] for m in members], axis=0))
     return out
 
 
@@ -135,29 +153,61 @@ def runs(p: np.ndarray, enter: float, stay: float, bridge: int = 1) -> list[tupl
     return [(a, b) for a, b in out]
 
 
+def found(features: dict, shots: Sequence[tuple[int, int]], model: dict, cat: str) -> list[dict]:
+    """Runs of flagged shots for one category: first and last shot, peak scores."""
+    m = model[cat]
+    x = matrix(features, cat)
+    p = with_neighbours(probability(m["any"], x), shots, m["neighbour_share"])
+    strong = with_neighbours(probability(m["strong"], x), shots, m["neighbour_share"])
+    out = []
+    for a, b in runs(p, m["enter"], m["stay"], m["bridge"]):
+        if out and shots[a][0] - shots[out[-1]["last"]][1] < m.get("join_ms", 0):
+            a = out.pop()["first"]
+        out.append({"first": a, "last": b, "any": float(p[a:b + 1].max()), "strong": float(strong[a:b + 1].max())})
+    return out
+
+
+def confidence(model: dict, run: dict) -> float:
+    """How often a run like this one was right on films the weights had not seen."""
+    c = model.get("confidence")
+    if not c:
+        return run["any"]
+    z = c["bias"] + c["any"] * _logit(run["any"]) + c["strong"] * _logit(run["strong"])
+    return float(1.0 / (1.0 + np.exp(-z)))
+
+
+def _logit(p: float) -> float:
+    p = min(max(p, 1e-4), 1 - 1e-4)
+    return float(np.log(p / (1 - p)))
+
+
 def marks(features: dict, shots: Sequence[tuple[int, int]], model: dict, duration_ms: int = 0,
           categories: Sequence[str] = ("violence", "sex")) -> list[dict]:
     out = []
     for cat in categories:
         m = model[cat]
-        x = matrix(features, cat)
-        p = with_neighbours(probability(m["any"], x), shots, m["neighbour_share"])
-        strong = with_neighbours(probability(m["strong"], x), shots, m["neighbour_share"])
-        for a, b in runs(p, m["enter"], m["stay"], m["bridge"]):
+        for run in found(features, shots, model, cat):
+            a, b = run["first"], run["last"]
             s, e = shots[a][0], shots[b][1]
             if duration_ms:
                 e = min(e, duration_ms)
             if e <= s:
                 continue
-            peak, top = float(p[a:b + 1].max()), float(strong[a:b + 1].max())
-            level = 3 if top >= m["level3"] else 2 if peak >= m["level2"] else 1
-            why = _why(m["any"], x[a:b + 1], FEATURES[cat])
-            out.append(spans.make_mark(cat, level, s, e, "skip", peak, DETECTOR,
-                                       f"{b - a + 1} shots, strong {top:.2f}: {why}"))
+            level = 3 if run["strong"] >= m["level3"] else 2 if run["any"] >= m["level2"] else 1
+            out.append(spans.make_mark(cat, level, s, e, "skip", confidence(m, run), DETECTOR,
+                                       note(features, cat, a, b)))
     return sorted(out, key=lambda k: (k["start_ms"], k["end_ms"]))
 
 
-def _why(model: dict, x: np.ndarray, names: Sequence[str]) -> str:
-    """The two features that pushed this run up the most."""
-    push = ((x - np.array(model["mean"])) / np.array(model["scale"]) * np.array(model["weights"])).max(axis=0)
-    return ", ".join(names[i] for i in np.argsort(-push)[:2] if push[i] > 0)
+def note(features: dict, cat: str, a: int, b: int) -> str:
+    """What was noticed in shots a..b, in plain words, the clearest first."""
+    pools = [k for k in FEATURES[cat] if k.startswith("see:")]
+    seen = sorted(((float(features[f"seen:{g}"][a:b + 1].max()), g) for k in pools for g in POOLS[k]
+                   if f"seen:{g}" in features), reverse=True)
+    parts = [WORDS[g] for v, g in seen[:2] if v >= 1.0] or [WORDS[g] for _, g in seen[:1]]
+    if cat == "violence":
+        heard = sorted(((float(features[f"heard:{m}"][a:b + 1].max()), m) for m in HEARD
+                        if f"heard:{m}" in features), reverse=True)
+        parts += [HEARD[m] for v, m in heard[:1] if v >= 0.2]
+    text = ", ".join(parts) or ("possible violence" if cat == "violence" else "possible nudity")
+    return "Looks like " + text if parts else text
