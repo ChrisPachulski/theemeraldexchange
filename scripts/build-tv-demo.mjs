@@ -18,8 +18,10 @@
 //   - the stylesheet the bundle would inject as <style> elements is also
 //     linked as a file (compat/styles.css), so a policy without
 //     'unsafe-inline' styles still gets the full styling;
-//   - demo/art/*.svg posters and demo/media/* (fMP4 HLS, WebVTT) are
-//     generated here with ffmpeg from synthetic sources.
+//   - demo/art/*.svg posters and demo/media/* (fMP4 HLS with .mp4 segment
+//     names, WebVTT) are generated here with ffmpeg from synthetic sources;
+//   - chunk files lose their content hashes (stable names between builds)
+//     and the deployment's own service hosts become example.com.
 //
 // Needs ffmpeg with libx264 and aac on PATH.
 
@@ -119,7 +121,7 @@ ff([
   '-f', 'hls', '-hls_time', String(SEG), '-hls_list_size', '0', '-hls_playlist_type', 'vod', '-hls_segment_type', 'fmp4',
   '-hls_fmp4_init_filename', 'vod_%v_init.mp4',
   '-var_stream_map', 'v:0,agroup:aud,name:video a:0,agroup:aud,language:eng,name:english,default:yes a:1,agroup:aud,language:fra,name:french',
-  '-master_pl_name', 'master.m3u8', '-hls_segment_filename', 'vod_%v_%03d.m4s', 'vod_%v.m3u8',
+  '-master_pl_name', 'master.m3u8', '-hls_segment_filename', 'vod_%v_%03d.mp4', 'vod_%v.m3u8',
 ])
 // ffmpeg writes NAME="audio_1"/"audio_2": give the menu real labels.
 const master = path.join(media, 'master.m3u8')
@@ -130,9 +132,9 @@ ff([
   '-f', 'lavfi', '-i', `sine=frequency=262:sample_rate=44100:duration=${LIVE_SECS},volume=0.12`,
   '-map', '0:v', '-map', '1:a', ...x264, ...aac,
   '-f', 'hls', '-hls_time', String(SEG), '-hls_list_size', '0', '-hls_playlist_type', 'vod', '-hls_segment_type', 'fmp4',
-  '-hls_fmp4_init_filename', 'live_init.mp4', '-hls_segment_filename', 'live_%03d.m4s', 'live_vod.m3u8',
+  '-hls_fmp4_init_filename', 'live_init.mp4', '-hls_segment_filename', 'live_%03d.mp4', 'live_vod.m3u8',
 ])
-const liveSegments = readdirSync(media).filter((f) => /^live_\d+\.m4s$/.test(f)).length
+const liveSegments = readdirSync(media).filter((f) => /^live_\d+\.mp4$/.test(f)).length
 const stamp = (s) => `00:${String(Math.floor(s / 60)).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}.000`
 const cues = ['Subtitles are on.', 'This is the demo library.', 'Every title here is invented.', 'Switch the audio track from the Audio menu.', 'Press Back to return.', 'The Emerald Exchange']
 writeFileSync(
@@ -140,13 +142,47 @@ writeFileSync(
   'WEBVTT\n\n' + cues.map((text, i) => `${stamp(i * 4)} --> ${stamp(i * 4 + 4)}\n${text}\n`).join('\n'),
 )
 
+// ── stable names, neutral hosts ──────────────────────────────────────────
+// The build names its chunks by content hash; a published demo is easier to
+// keep in sync when a file keeps its name from one build to the next (only
+// changed files need uploading again). Two chunks that share a base name
+// are told apart by a counter, larger file first.
+const assets = path.join(out, 'assets')
+const renames = new Map()
+const taken = new Map()
+const hashed = readdirSync(assets)
+  .map((name) => ({ name, m: /^(.*)-[A-Za-z0-9_-]{8}(\.[a-z0-9]+)$/.exec(name), size: statSync(path.join(assets, name)).size }))
+  .filter((f) => f.m)
+  .sort((a, b) => (a.m[1] + a.m[2]).localeCompare(b.m[1] + b.m[2]) || b.size - a.size || a.name.localeCompare(b.name))
+for (const f of hashed) {
+  const base = f.m[1] + f.m[2]
+  const n = taken.get(base) ?? 0
+  taken.set(base, n + 1)
+  renames.set(f.name, n === 0 ? base : `${f.m[1]}.${n + 1}${f.m[2]}`)
+}
+for (const [from, to] of renames) cpSync(path.join(assets, from), path.join(assets, to))
+for (const from of renames.keys()) rmSync(path.join(assets, from))
+/** Chunk references are plain file names inside strings. The deployment's
+ *  own service links (admin shortcuts to the household's hosts) become
+ *  example.com: the demo belongs to nobody's server. */
+const neutral = (text) => {
+  let outText = text
+  for (const [from, to] of renames) outText = outText.split(from).join(to)
+  return outText.replace(/(?:[a-z0-9-]+\.)*theemeraldexchange\.com/gi, 'example.com')
+}
+for (const name of readdirSync(assets)) {
+  if (!/\.(js|css)$/.test(name)) continue
+  const file = path.join(assets, name)
+  writeFileSync(file, neutral(readFileSync(file, 'utf-8')))
+}
+
 // ── scripts and index.html ───────────────────────────────────────────────
 const demoData = { ...data, art, vod: { durationSecs: VOD_SECS }, live: { segments: liveSegments, segmentSecs: SEG } }
 writeFileSync(
   path.join(out, 'demo/mock.js'),
   `window.__EEX_DEMO_DATA__ = ${JSON.stringify(demoData)};\n` + readFileSync(path.join(src, 'mock.js'), 'utf-8'),
 )
-let html = readFileSync(path.join(out, 'index.html'), 'utf-8')
+let html = neutral(readFileSync(path.join(out, 'index.html'), 'utf-8'))
 const inline = /<script([^>]*)id="vite-legacy-entry"([^>]*)>([\s\S]*?)<\/script>/.exec(html)
 if (!inline) throw new Error('build-tv-demo: the legacy entry snippet was not found in dist-tv/index.html')
 writeFileSync(path.join(out, 'demo/boot.js'), inline[3] + '\n')

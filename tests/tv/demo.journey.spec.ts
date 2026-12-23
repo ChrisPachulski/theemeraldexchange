@@ -22,7 +22,7 @@ const DEMO = path.resolve(process.env.TV_DEMO_DIR ?? 'dist-tv-demo')
 const TYPES: Record<string, string> = {
   '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8',
   '.svg': 'image/svg+xml', '.png': 'image/png', '.jpg': 'image/jpeg', '.m3u8': 'application/vnd.apple.mpegurl',
-  '.m4s': 'video/iso.segment', '.mp4': 'video/mp4', '.vtt': 'text/vtt; charset=utf-8',
+  '.mp4': 'video/mp4', '.vtt': 'text/vtt; charset=utf-8',
 }
 // What a strict host would send: own files only, no inline script or style,
 // no eval. blob: is what Media Source playback needs (the <video> source
@@ -145,13 +145,14 @@ test('the demo, embedded and driven by posted keys: pair, open a title, play, su
   const player = frame.getByRole('dialog').filter({ has: video(frame) })
 
   // Pick a subtitle, then the other audio track.
+  await remote.press('ArrowDown') // from the picture onto the control bar
   await remote.goTo(player.getByRole('button', { name: 'Turn on subtitles' }))
   await remote.ok()
   await expect(player.getByRole('button', { name: 'Turn off subtitles' })).toHaveAttribute('aria-pressed', 'true')
   await expect
     .poll(() => video(frame).evaluate((v: HTMLVideoElement) => Array.from(v.textTracks).some((t) => t.mode === 'showing' && (t.cues?.length ?? 0) > 0)))
     .toBe(true)
-  const audio = player.locator('.iptv-player__controls label', { hasText: /^Audio/ }).locator('select')
+  const audio = player.locator('.media-controls__tracks label', { hasText: /^Audio/ }).locator('select')
   await remote.goTo(audio)
   await remote.ok()
   const picker = frame.getByRole('dialog', { name: 'Audio' })

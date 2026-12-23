@@ -193,7 +193,7 @@
     for (var i = seq; i < seq + 4; i++) {
       if (i % n === 0 && i !== seq) lines.push('#EXT-X-DISCONTINUITY')
       lines.push('#EXTINF:' + LIVE_SEGMENT_SECS.toFixed(3) + ',')
-      lines.push(here('demo/media/live_' + ('00' + (i % n)).slice(-3) + '.m4s'))
+      lines.push(here('demo/media/live_' + ('00' + (i % n)).slice(-3) + '.mp4'))
     }
     return lines.join('\n') + '\n'
   }
