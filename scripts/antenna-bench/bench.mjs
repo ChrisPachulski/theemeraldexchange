@@ -246,6 +246,10 @@ async function watch({ s, url, steps, mine, lockMs, pattern, who, alone, session
     })
     samples.push({ i, ...step, channel: c.number, file: c.file, ...r, ...meter() })
     const x = samples.at(-1)
+    // Nobody clicks again in the same instant: a refusal is read for as long as
+    // the channel would have been watched. Otherwise one short refusal fails a
+    // whole run of changes.
+    if (r.outcome !== 'ok') await sleep(step.dwell_ms)
     console.error(`${opt.label ?? ''} lock${lockMs} ${pattern}${who} ${i + 1}, ${queue.length} left ${step.setup ? '(setup) ' : ''}-> ${c.number} ${x.outcome} ${x.first_frame_ms ?? '-'} ms, steady ${x.steady_ms ?? '-'}${x.error ? ` ${x.error}` : ''} other=${x.other_cpu_cores}`)
   }
   // Closing the page now would hand its tuner to a recording still running.
