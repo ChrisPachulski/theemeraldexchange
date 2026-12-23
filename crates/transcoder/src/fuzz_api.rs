@@ -74,7 +74,8 @@ pub fn launch_sites(v: &str) -> Vec<Site> {
                     for (codecs, encoder) in reencodes() {
                         // Another codec needs a client that takes it, and is
                         // the same whatever the source's codec.
-                        if !codecs.is_empty() && !(native && codec == "h264") {
+                        let takes_it = native && codec == "h264";
+                        if !(codecs.is_empty() || takes_it) {
                             continue;
                         }
                         let policy = plan::ReencodePolicy { codecs };
