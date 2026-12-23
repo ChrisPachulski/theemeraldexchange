@@ -11,6 +11,7 @@ pub mod config;
 pub mod jsonl;
 pub mod media_token;
 pub mod parental;
+pub mod plain_search;
 pub mod plex;
 pub mod principal;
 pub mod proxy;
@@ -69,6 +70,8 @@ pub struct AppState {
     pub trailers: Arc<trailer::Trailers>,
     /// The suggestion strip's caches, rotation and media.db handle.
     pub suggestions: Arc<suggestions::Suggestions>,
+    /// Plain-language search: its limiter and the TMDB details cache.
+    pub plain_search: Arc<plain_search::PlainSearch>,
     /// data/usage.jsonl: one line per Claude call.
     pub usage: Arc<jsonl::JsonlLog>,
     /// The streaming proxies' client and the grant's readiness timings.
@@ -97,6 +100,7 @@ impl AppState {
             ratings: Arc::default(),
             trailers: Arc::default(),
             suggestions: Arc::default(),
+            plain_search: Arc::default(),
             usage: Arc::new(jsonl::JsonlLog::new(&config.usage_log_path)),
             proxy: Arc::default(),
             certs: Arc::default(),

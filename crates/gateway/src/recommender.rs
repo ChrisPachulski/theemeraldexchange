@@ -263,12 +263,33 @@ pub async fn score_once<T: DeserializeOwned>(
     req: &impl Serialize,
     caller: Option<&Caller>,
 ) -> Result<T, RecommenderError> {
+    ask(st, "/score", req, caller, SCORE_TIMEOUT).await
+}
+
+/// POST `/search` (plain-language title search). It answers 503 while the
+/// index is loading or search is off there.
+pub async fn search_once<T: DeserializeOwned>(
+    st: &AppState,
+    req: &impl Serialize,
+    caller: Option<&Caller>,
+    timeout: Duration,
+) -> Result<T, RecommenderError> {
+    ask(st, "/search", req, caller, timeout).await
+}
+
+async fn ask<T: DeserializeOwned>(
+    st: &AppState,
+    path: &str,
+    req: &impl Serialize,
+    caller: Option<&Caller>,
+    timeout: Duration,
+) -> Result<T, RecommenderError> {
     let fail = |message: String, status| RecommenderError { message, status };
     let send = async {
         let res = st
             .upstream
             .client()
-            .post(url(st, "/score"))
+            .post(url(st, path))
             .headers(headers(st, caller).await)
             .json(req)
             .send()
@@ -282,13 +303,13 @@ pub async fn score_once<T: DeserializeOwned>(
         if !status.is_success() {
             let code = status.as_u16();
             return Err(fail(
-                format!("recommender /score {code}: {}", head(&body)),
+                format!("recommender {path} {code}: {}", head(&body)),
                 Some(code),
             ));
         }
         serde_json::from_slice(&body).map_err(|e| fail(e.to_string(), None))
     };
-    tokio::time::timeout(SCORE_TIMEOUT, send)
+    tokio::time::timeout(timeout, send)
         .await
         .unwrap_or_else(|_| Err(fail("This operation was aborted".into(), None)))
 }

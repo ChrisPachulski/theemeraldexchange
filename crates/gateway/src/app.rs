@@ -48,6 +48,7 @@ pub fn router(state: AppState) -> Router {
         .merge(crate::arr::router())
         .merge(crate::tmdb::router())
         .merge(crate::suggestions::router(&state))
+        .merge(crate::plain_search::router())
         .merge(crate::usage::router())
         .merge(crate::account::router())
         .merge(crate::plex::router())
@@ -442,6 +443,7 @@ async fn limits(State(st): State<AppState>, headers: HeaderMap) -> Response {
         account_deletion_enabled: bool,
         dvr_enabled: bool,
         theme_music_enabled: bool,
+        plain_search_enabled: bool,
     }
     let c = &st.config;
     let signed_in = auth::session::read_cookie(&headers)
@@ -473,6 +475,7 @@ async fn limits(State(st): State<AppState>, headers: HeaderMap) -> Response {
         account_deletion_enabled: true,
         dvr_enabled: c.dvr_mounted(),
         theme_music_enabled: c.use_media_core && !c.theme_music_disabled,
+        plain_search_enabled: c.plain_search_enabled(),
     })
     .into_response()
 }

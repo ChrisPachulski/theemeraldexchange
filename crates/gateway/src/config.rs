@@ -37,6 +37,9 @@ pub struct Config {
     pub tmdb_api_key: Option<String>,
     pub omdb_api_key: Option<String>,
     pub use_local_recommender: bool,
+    /// PLAIN_SEARCH_ENABLED=1: plain-language search in the app's search box.
+    /// Read through [`Config::plain_search_enabled`].
+    pub plain_search: bool,
     pub recommender_url: String,
     /// Required when USE_LOCAL_RECOMMENDER=1.
     pub recommender_event_secret: Option<String>,
@@ -207,6 +210,7 @@ impl Config {
             tmdb_api_key: opt("TMDB_API_KEY"),
             omdb_api_key: opt("OMDB_API_KEY"),
             use_local_recommender,
+            plain_search: matches!(get("PLAIN_SEARCH_ENABLED").as_deref(), Some("1" | "true")),
             recommender_url: by_env(
                 "RECOMMENDER_URL",
                 "http://recommender:8000",
@@ -271,6 +275,11 @@ impl Config {
 
     pub fn sab_enabled(&self) -> bool {
         self.sab_api_key.is_some()
+    }
+
+    /// Plain-language search is the local recommender's, so it needs both.
+    pub fn plain_search_enabled(&self) -> bool {
+        self.plain_search && self.use_local_recommender
     }
 
     /// /api/dvr is served only with IPTV on.
