@@ -403,6 +403,7 @@ fn odd_sized_source_reencodes_to_even_dimensions() {
             session_dir: &dir,
             start_secs: 0,
             keyframe_secs: None,
+            fill_missing_ts: false,
             encoder: HwEncoder::Cpu,
             hw_decode: false,
             source_codec: Some("h264"),

@@ -196,6 +196,22 @@ pub(crate) const ALT_AUDIO_TS_OFFSET_SECS: u32 = 30;
 /// a millisecond timebase, far smaller than a frame.
 pub(crate) const COPY_SEEK_BACKOFF_SECS: f64 = 0.002;
 
+/// Bitstream filter for a copied video whose packets can arrive untimed.
+///
+/// libavformat drops the timestamp of a Matroska block that lies before zero,
+/// so a file with a negative start hands ffmpeg its first video packets with
+/// neither PTS nor DTS. ffmpeg fills in a DTS when it copies (the previous one
+/// plus the frame duration) but no PTS, and the MPEG-TS and MP4 muxers refuse
+/// a first packet without one: ffmpeg exits before it has written anything.
+/// This gives such a packet its DTS as PTS and leaves every timed packet as it
+/// is. Those frames are then presented in decode order (B-frames a few frames
+/// out of place until the timestamps start), which a viewer barely notices
+/// and is the price of not dropping the whole first GOP.
+///
+/// Only used on the retry of a spawn the muxer refused: on a healthy HEVC
+/// copy ffmpeg 6.1 rounds a few DTS differently with the filter in the chain.
+pub(crate) const FILL_MISSING_VIDEO_TS: &str = r"setts=pts=if(eq(PTS\,NOPTS)\,DTS\,PTS)";
+
 /// Is this media kind a LIVE source (an unbounded stream with no EOF)?
 ///
 /// Live streams must keep `omit_endlist`: ffmpeg only "ends" a live remux when
@@ -263,6 +279,10 @@ pub struct ArgSpec<'a> {
     /// on; `None` for everything else. When set it replaces `start_secs` as
     /// the seek (see [`COPY_SEEK_BACKOFF_SECS`]).
     pub keyframe_secs: Option<f64>,
+    /// Give copied video packets that reach the muxer without a timestamp one
+    /// (see [`FILL_MISSING_VIDEO_TS`]). Off unless a first attempt died
+    /// having written only an empty segment.
+    pub fill_missing_ts: bool,
     /// Selected HW encoder family.
     pub encoder: HwEncoder,
     /// Full-hardware VAAPI decode (see [`ffmpeg_args_hw`] docs).
@@ -345,6 +365,7 @@ pub fn ffmpeg_args_hw(
         session_dir,
         start_secs,
         keyframe_secs: None,
+        fill_missing_ts: false,
         encoder,
         hw_decode,
         source_codec: None,
@@ -369,6 +390,7 @@ pub fn ffmpeg_args_for(spec: &ArgSpec<'_>) -> Vec<String> {
         session_dir,
         start_secs,
         keyframe_secs,
+        fill_missing_ts,
         encoder,
         hw_decode,
         source_codec,
@@ -590,6 +612,10 @@ pub fn ffmpeg_args_for(spec: &ArgSpec<'_>) -> Vec<String> {
     }
 
     // ── Video ────────────────────────────────────────────────────────────
+    if fill_missing_ts && matches!(video, VideoOp::Copy | VideoOp::CopyDolbyVision(_)) {
+        push(&mut a, "-bsf:v");
+        push(&mut a, FILL_MISSING_VIDEO_TS);
+    }
     match video {
         VideoOp::Copy => {
             push(&mut a, "-c:v");
@@ -1423,6 +1449,7 @@ mod tests {
             session_dir: "/tmp/s",
             start_secs: 0,
             keyframe_secs: None,
+            fill_missing_ts: false,
             encoder: HwEncoder::Vaapi,
             hw_decode: true,
             source_codec: Some(source_codec),
@@ -1588,6 +1615,7 @@ mod tests {
             session_dir: "/tmp/s",
             start_secs: 120,
             keyframe_secs: None,
+            fill_missing_ts: false,
             encoder: HwEncoder::Cpu,
             hw_decode: false,
             source_codec: None,
@@ -1985,6 +2013,7 @@ mod tests {
             source_avg_kbps: None,
             client_max_kbps: None,
             source_odd_size,
+            fill_missing_ts: false,
             start_millis: 0,
         })
     }
@@ -2618,6 +2647,7 @@ mod tests {
             session_dir: "/tmp/s",
             start_secs: 0,
             keyframe_secs: None,
+            fill_missing_ts: false,
             encoder: HwEncoder::Cpu,
             hw_decode: false,
             source_codec: None,
@@ -2638,6 +2668,7 @@ mod tests {
             session_dir: "/tmp/s",
             start_secs: 0,
             keyframe_secs: None,
+            fill_missing_ts: false,
             encoder: HwEncoder::Cpu,
             hw_decode: false,
             source_codec: None,
@@ -2705,6 +2736,7 @@ mod tests {
                 session_dir: "/tmp/s",
                 start_secs: 0,
                 keyframe_secs: None,
+                fill_missing_ts: false,
                 encoder: HwEncoder::Cpu,
                 hw_decode: false,
                 source_codec: None,
@@ -2851,6 +2883,7 @@ mod tests {
             session_dir: "/tmp/s",
             start_secs: 0,
             keyframe_secs: None,
+            fill_missing_ts: false,
             encoder: HwEncoder::Cpu,
             hw_decode: false,
             source_codec: None,
@@ -2872,6 +2905,7 @@ mod tests {
             session_dir: "/tmp/s",
             start_secs: 0,
             keyframe_secs: None,
+            fill_missing_ts: false,
             encoder: HwEncoder::Cpu,
             hw_decode: false,
             source_codec: None,
@@ -2913,6 +2947,7 @@ mod tests {
             source_avg_kbps: None,
             client_max_kbps: None,
             source_odd_size: false,
+            fill_missing_ts: false,
         };
         let args = ffmpeg_args_for(&spec(Some(4.0)));
         let i = args.iter().position(|s| s == "-i").unwrap();
@@ -2936,6 +2971,46 @@ mod tests {
         let args = ffmpeg_args_for(&spec(None));
         assert_eq!(args[args.iter().position(|s| s == "-ss").unwrap() + 1], "4");
         assert!(!args.iter().any(|s| s == "-copypriorss"), "{args:?}");
+    }
+
+    // Rig finding 5 (t-negative-audio-start-mkv): the retry of a copy that
+    // died on untimed packets fills their timestamps in; nothing else does.
+    #[test]
+    fn missing_video_timestamps_are_filled_only_on_request_and_only_for_a_copy() {
+        let copy = transcode(VideoOp::Copy, AudioOp::Copy, SubtitleOp::None);
+        let encode = encode(None, false, None);
+        let args = |plan: &TranscodePlan, fill_missing_ts: bool| {
+            ffmpeg_args_for(&ArgSpec {
+                plan,
+                input: "/in.mkv",
+                session_dir: "/tmp/s",
+                start_secs: 0,
+                start_millis: 0,
+                fill_missing_ts,
+                encoder: HwEncoder::Cpu,
+                hw_decode: false,
+                source_codec: None,
+                media_kind: "movie",
+                start_number: 0,
+                source_avg_kbps: None,
+                client_max_kbps: None,
+                keyframe_secs: None,
+                source_odd_size: false,
+            })
+        };
+        let filled = args(&copy, true);
+        let bsf = filled.iter().position(|s| s == "-bsf:v").expect("-bsf:v");
+        assert_eq!(filled[bsf + 1], r"setts=pts=if(eq(PTS\,NOPTS)\,DTS\,PTS)");
+        let i = filled.iter().position(|s| s == "-i").unwrap();
+        assert!(bsf > i, "-bsf:v is an output option");
+        // Without the request the argv is the proven one.
+        let plain = args(&copy, false);
+        assert!(!plain.iter().any(|s| s == "-bsf:v"), "{plain:?}");
+        let mut expect = filled.clone();
+        expect.drain(bsf..bsf + 2);
+        assert_eq!(plain, expect);
+        // An encoder stamps its own packets.
+        assert!(!args(&encode, true).iter().any(|s| s == "-bsf:v"));
     }
 
     #[test]
@@ -3091,6 +3166,7 @@ mod tests {
             session_dir: "/tmp/s",
             start_secs: 0,
             keyframe_secs: None,
+            fill_missing_ts: false,
             encoder: HwEncoder::Vaapi,
             hw_decode: true,
             source_codec: Some("av1"),
@@ -3130,6 +3206,7 @@ mod tests {
             session_dir: "/tmp/s",
             start_secs: 0,
             keyframe_secs: None,
+            fill_missing_ts: false,
             encoder: HwEncoder::Vaapi,
             hw_decode: false,
             source_codec: Some("av1"),
@@ -3173,6 +3250,7 @@ mod tests {
             session_dir: "/tmp/s",
             start_secs: 0,
             keyframe_secs: None,
+            fill_missing_ts: false,
             encoder: HwEncoder::Vaapi,
             hw_decode: true,
             source_codec: Some("hevc"),
