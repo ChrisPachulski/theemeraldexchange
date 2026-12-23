@@ -581,6 +581,17 @@ impl Index {
         self.keywords.get(name).copied()
     }
 
+    /// Every keyword as (slot, folded name).
+    pub fn keyword_names(&self) -> impl Iterator<Item = (u32, &str)> {
+        self.keywords.iter().map(|(name, &slot)| (slot, &**name))
+    }
+
+    pub fn keyword_name(&self, slot: u32) -> Option<&str> {
+        self.keyword_names()
+            .find(|&(s, _)| s == slot)
+            .map(|(_, name)| name)
+    }
+
     pub fn keyword_docs(&self, slot: u32) -> &[u32] {
         range(&self.kw_off, &self.kw_docs, slot)
     }

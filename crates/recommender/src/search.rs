@@ -7,6 +7,7 @@
 //! [`household`] is the seam to members, caps, watched and owned.
 //! [`Service`] ties them together for `POST /search` and `search-eval`.
 
+pub mod concepts;
 pub mod eval;
 pub mod household;
 pub mod index;
@@ -24,9 +25,10 @@ use sqlx::SqlitePool;
 
 use crate::embed::Embedder;
 use crate::{Error, Result};
+use concepts::KeywordVectors;
 use household::Household;
 use index::Index;
-use rank::{Hit, MemberView};
+use rank::{Evidence, Hit, MemberView};
 
 pub const DEFAULT_K: usize = 10;
 pub const MAX_K: usize = 100;
@@ -84,6 +86,10 @@ pub struct Service {
     embedder: OnceLock<Option<Arc<Embedder>>>,
     household: tokio::sync::OnceCell<Household>,
     vectors: Mutex<HashMap<String, Arc<Vec<f32>>>>,
+    /// Keyword vectors for the current index, and every keyword name ever
+    /// embedded (so a refresh only encodes the new ones).
+    concepts: RwLock<Arc<KeywordVectors>>,
+    keyword_cache: Mutex<HashMap<String, Vec<f32>>>,
 }
 
 impl Service {
@@ -96,6 +102,8 @@ impl Service {
             embedder: OnceLock::new(),
             household: tokio::sync::OnceCell::new(),
             vectors: Mutex::new(HashMap::new()),
+            concepts: RwLock::new(Arc::default()),
+            keyword_cache: Mutex::new(HashMap::new()),
         }
     }
 
@@ -104,7 +112,7 @@ impl Service {
     }
 
     /// The index, loading it if this is the first call.
-    pub async fn index(&self) -> Result<Arc<Index>> {
+    pub async fn index(self: &Arc<Self>) -> Result<Arc<Index>> {
         if let Some(ix) = self.current() {
             return Ok(ix);
         }
@@ -115,7 +123,7 @@ impl Service {
         self.rebuild().await
     }
 
-    async fn rebuild(&self) -> Result<Arc<Index>> {
+    async fn rebuild(self: &Arc<Self>) -> Result<Arc<Index>> {
         let t0 = std::time::Instant::now();
         let ix = Arc::new(Index::load(&self.pool).await?);
         tracing::info!(
@@ -124,13 +132,30 @@ impl Service {
             t0.elapsed().as_secs_f64()
         );
         *self.index.write().expect("index lock") = Some(ix.clone());
+        // Searches already run on the new index; keyword vectors follow.
+        let (me, built) = (self.clone(), ix.clone());
+        let concepts = tokio::task::spawn_blocking(move || {
+            let Some(embedder) = me.embedder() else {
+                return Ok(KeywordVectors::default());
+            };
+            let mut cache = me.keyword_cache.lock().expect("keyword cache");
+            KeywordVectors::build(&built, &embedder, &mut cache)
+        })
+        .await
+        .map_err(|e| Error::Embed(e.to_string()))??;
+        tracing::info!(
+            "search keyword vectors ready: {} in {:.1}s total",
+            concepts.len(),
+            t0.elapsed().as_secs_f64()
+        );
+        *self.concepts.write().expect("concepts lock") = Arc::new(concepts);
         Ok(ix)
     }
 
     /// Rebuild when the catalog tables moved since the index was built. The
     /// check is five COUNT/MAX queries; searches keep using the old index
     /// until the new one is swapped in. Returns whether it rebuilt.
-    pub async fn refresh(&self) -> Result<bool> {
+    pub async fn refresh(self: &Arc<Self>) -> Result<bool> {
         let _gate = self.loading.lock().await;
         if let Some(ix) = self.current()
             && ix.generation == index::generation(&self.pool).await?
@@ -244,7 +269,21 @@ impl Service {
             let vec = (!parsed.soft.is_empty())
                 .then(|| me.embed(&parsed.soft))
                 .flatten();
-            let hits = rank::rank(&ix, &parsed, &view, vec.as_deref().map(Vec::as_slice), k);
+            // Keywords are matched on the literal words ("heist" of "funny
+            // heist"); a long description is not about any one keyword.
+            let concepts = if parsed.descriptive || parsed.words.is_empty() {
+                Vec::new()
+            } else {
+                let keywords = me.concepts.read().expect("concepts lock").clone();
+                me.embed(&parsed.words)
+                    .map(|v| keywords.nearest(&v))
+                    .unwrap_or_default()
+            };
+            let evidence = Evidence {
+                query_vec: vec.as_deref().map(Vec::as_slice),
+                concepts,
+            };
+            let hits = rank::rank(&ix, &parsed, &view, &evidence, k);
             (hits, parsed)
         })
         .await

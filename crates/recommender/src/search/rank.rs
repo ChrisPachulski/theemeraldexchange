@@ -19,6 +19,8 @@ const W_LEXICAL: f32 = 1.0;
 const W_LIKE: f32 = 1.6;
 const W_TONE: f32 = 0.7;
 const W_QUALITY: f32 = 0.5;
+/// A keyword the encoder matched to the request, at full confidence.
+const W_CONCEPT: f32 = 0.8;
 /// A request that names a title puts it first, whatever else matches.
 const W_NAMED: f32 = 4.0;
 const W_NAMED_FUZZY: f32 = 3.0;
@@ -155,15 +157,18 @@ fn spread(ix: &Index, sims: &[f32]) -> (f32, f32) {
     (mean as f32, var.sqrt() as f32)
 }
 
-/// Rank the catalog for a parsed request. `query_vec` is the embedded soft
-/// text (None when there is none, or no model is loaded).
-pub fn rank(
-    ix: &Index,
-    p: &Parsed,
-    view: &MemberView,
-    query_vec: Option<&[f32]>,
-    k: usize,
-) -> Vec<Hit> {
+/// What the encoder made of the request; empty without a model.
+#[derive(Default)]
+pub struct Evidence<'a> {
+    /// The embedded soft text.
+    pub query_vec: Option<&'a [f32]>,
+    /// Keywords near the soft text, as (slot, 0..1 weight).
+    pub concepts: Vec<(u32, f32)>,
+}
+
+/// Rank the catalog for a parsed request.
+pub fn rank(ix: &Index, p: &Parsed, view: &MemberView, ev: &Evidence, k: usize) -> Vec<Hit> {
+    let query_vec = ev.query_vec;
     let n = ix.len();
     let mut score = vec![0f32; n];
     // Evidence remembered for the `why` list: bit 0 words, 1 meaning,
@@ -336,6 +341,22 @@ pub fn rank(
             }
         }
     }
+    // Keywords the encoder judged near the request: the strongest one a
+    // title carries counts, so piling up synonyms does not.
+    if !ev.concepts.is_empty() {
+        let mut best = vec![0f32; n];
+        for &(kw, w) in &ev.concepts {
+            for &doc in ix.keyword_docs(kw) {
+                best[doc as usize] = best[doc as usize].max(w);
+            }
+        }
+        for (doc, &w) in best.iter().enumerate() {
+            if w > 0.0 {
+                score[doc] += W_CONCEPT * w;
+                seen[doc] |= 16;
+            }
+        }
+    }
     for name in &p.keywords_not {
         if let Some(kw) = ix.keyword(name) {
             for &doc in ix.keyword_docs(kw) {
@@ -381,14 +402,21 @@ pub fn rank(
                 year: (d.year != 0).then_some(i32::from(d.year)),
                 runtime: (d.runtime != 0).then_some(u32::from(d.runtime)),
                 score: s,
-                why: why(ix, p, view, doc, seen[doc as usize]),
+                why: why(ix, p, view, ev, doc, seen[doc as usize]),
             }
         })
         .collect()
 }
 
 /// Short human reasons, most specific first.
-fn why(ix: &Index, p: &Parsed, view: &MemberView, doc: u32, seen: u8) -> Vec<String> {
+fn why(
+    ix: &Index,
+    p: &Parsed,
+    view: &MemberView,
+    ev: &Evidence,
+    doc: u32,
+    seen: u8,
+) -> Vec<String> {
     let d = &ix.docs[doc as usize];
     let mut out: Vec<String> = Vec::new();
     if seen & 8 != 0 {
@@ -437,6 +465,14 @@ fn why(ix: &Index, p: &Parsed, view: &MemberView, doc: u32, seen: u8) -> Vec<Str
             ix.keyword(name)
                 .is_some_and(|kw| ix.doc_keywords(doc).contains(&kw))
         })
+    {
+        out.push(format!("keyword: {name}"));
+    } else if seen & 16 != 0
+        && let Some(name) = ev
+            .concepts
+            .iter()
+            .find(|(kw, _)| ix.doc_keywords(doc).contains(kw))
+            .and_then(|&(kw, _)| ix.keyword_name(kw))
     {
         out.push(format!("keyword: {name}"));
     } else if seen & 1 != 0 {
