@@ -17,7 +17,7 @@ use std::time::Duration;
 
 use axum::body::Body;
 use axum::extract::State;
-use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
+use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::post;
 use axum::{Json, Router};
@@ -27,7 +27,6 @@ use serde_json::{Value, json};
 
 use crate::AppState;
 use crate::parental::{Title, rating_blocked};
-use crate::principal::Caller;
 use crate::routes::err;
 
 const BODY_LIMIT: usize = 16 * 1024;
@@ -149,45 +148,24 @@ async fn ask(
         tracing::warn!(event = "moments", status, "media-core search failed");
         err(StatusCode::BAD_GATEWAY, "moments_unavailable")
     };
-    let service = Caller {
-        sub: "service:gateway-moments",
-        role: "service",
-        auth_mode: "service",
-        device_id: None,
-    };
-    let mut forward = HeaderMap::new();
-    forward.insert(
-        header::CONTENT_TYPE,
-        HeaderValue::from_static("application/json"),
-    );
-    let req_id = crate::proxy::req_id(headers);
-    if let Some(bearer) = crate::proxy::principal(st, &service, req_id).await? {
-        forward.insert(header::AUTHORIZATION, bearer);
-    }
-    let url = format!("{}/api/media/moments/search", st.config.media_core_url);
     let body = json!({ "query": query, "limit": limit }).to_string();
+    let timeout = st.moments.timeout;
     let answer = async {
-        let res = st
-            .proxy
-            .send(
-                "media-core",
-                Method::POST,
-                &url,
-                forward,
-                Some(body.into()),
-                st.moments.timeout,
-            )
-            .await
-            .map_err(|_| None)?;
+        let sent = crate::proxy::search_moments(st, headers, body, timeout).await?;
+        let Some(res) = sent else {
+            return Err(failed(None));
+        };
         let status = res.status().as_u16();
         if status != 200 {
-            return Err(Some(status));
+            return Err(failed(Some(status)));
         }
-        res.json::<Answer>().await.map_err(|_| Some(status))
+        match res.json::<Answer>().await {
+            Ok(a) => Ok(a.moments),
+            Err(_) => Err(failed(Some(status))),
+        }
     };
-    match tokio::time::timeout(st.moments.timeout, answer).await {
-        Ok(Ok(a)) => Ok(a.moments),
-        Ok(Err(status)) => Err(failed(status)),
+    match tokio::time::timeout(timeout, answer).await {
+        Ok(answered) => answered,
         Err(_) => Err(failed(None)),
     }
 }
