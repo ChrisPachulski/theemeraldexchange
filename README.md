@@ -49,7 +49,7 @@ admin panels use them.
 ## Quick start: run your own Emerald server
 
 Like running a Jellyfin server: one prebuilt multi-arch image (amd64 + arm64), one container, no
-accounts, no domain, no build. On any box with Docker and its Compose plugin (and a POSIX shell with curl):
+accounts, no domain, no build. On any box with Docker 19.03 or newer (and a POSIX shell with curl); without a recent Compose plugin the installer uses one from a container:
 
 ```bash
 mkdir emerald && cd emerald
@@ -89,7 +89,9 @@ HTTPS certificates switched off, the installer says so and where to switch them 
 - **Five containers** instead of one: `EMERALD_BUNDLE=services` before `sh` runs
   [`selfhost/docker-compose.yml`](selfhost/docker-compose.yml). Only it has trailers, Whisper
   subtitles, the recommender's text model and Intel hardware conversion. An install keeps the
-  bundle it was made with; the installer refuses to switch it.
+  bundle it was made with, with one exception: `EMERALD_BUNDLE=one` in its folder moves
+  everything (library, people, sign-ins, live TV) into one container and keeps the old volumes
+  as a backup. That is also the way up from version 0.9.
 - **One program, no Docker**: `emerald --media /path/to/media` (the `emerald` crate) runs the
   gateway, media-core, transcoder, IPTV and recommender in one process, serves the web app it
   embeds, keeps its data in your per-user data folder and prints the address to open. It needs

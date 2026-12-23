@@ -19,7 +19,7 @@
 # pulling the image (from a registry on this machine, so NOT a download over a
 # household's line), starting, claiming, scanning. A person's typing is not in
 # it. Folders and Docker versions are those of real systems; their kernels,
-# file systems, ACLs and CPUs are not: see README.md here.
+# file systems, ACLs and CPUs are not.
 #
 # Env: EMERALD_IMAGE (required), IMX_JOBS (cases at once, default 1: more
 # distorts the seconds), IMX_SELFHOST (another selfhost/ folder to test, e.g. an

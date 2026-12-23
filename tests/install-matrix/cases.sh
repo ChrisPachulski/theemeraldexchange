@@ -42,6 +42,7 @@ case_truenas() {
 case_raspberrypi() {
   what="Raspberry Pi OS: kernel without the memory and pids controllers"
   boot='umount /sys/fs/cgroup/memory /sys/fs/cgroup/pids'
+  after=no_limits
 }
 case_macos() {
   what="macOS: BSD sed/grep/date, /Users"
@@ -97,6 +98,11 @@ case_folderfull() {
 # Neither the registry nor the release server can be reached any more.
 cut_off='for h in '"$p"'-reg '"$p"'-www; do ip route add blackhole "$(getent hosts $h | cut -d" " -f1)" 2>/dev/null || ip route add blackhole "$(nslookup $h 2>/dev/null | sed -n "s/^Address: *\([0-9.]*\)$/\1/p" | tail -n1)"; done'
 
+# The machine really was one: Docker says it cannot limit, and the server has no limit.
+no_limits() {
+  machine 'docker info 2>&1' > "$log.info"; cat "$log.info" >> "$log"
+  grep -qi 'no memory limit support' "$log.info"
+}
 again() {
   install "$log.2"; cat "$log.2" >> "$log"
   [[ $rc == 0 ]] && grep -q 'already has an owner' "$log.2" && play "$log.2" -

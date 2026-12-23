@@ -237,6 +237,7 @@ find_media() {
     "'"*"'"|'"'*'"') media=${media#?}; media=${media%?} ;;
     *) [ -d "$media" ] || { v=$(printf '%s' "$media" | sed 's/\\\([^A-Za-z0-9]\)/\1/g'); [ ! -d "$v" ] || media=$v; } ;;
   esac
+  # shellcheck disable=SC2088
   case "$media" in
     "~"|"~/"*) media="${HOME:-}${media#?}" ;;
     # A Windows path typed into WSL.
@@ -357,7 +358,7 @@ fi
 
 echo "→ Starting (waits until the server is healthy)"
 if [ "$bundle" = one ]; then svc=emerald; code_file=/data/claim-code; media_svc=emerald
-else svc=backend; code_file=/app/data/claim-code; media_svc=media-core
+else svc=backend; code_file=/app/data/claim-code; media_svc="media-core"
 fi
 
 # ── the move: five containers' data into the one container's volume. Everything
@@ -571,7 +572,7 @@ dc="$dc -f $compose_file"
 bounded() {
   limit=$1; shift
   # exec: the process to stop is then the command, not a shell waiting for it.
-  run=exec; "$@" </dev/null &
+  run="exec"; "$@" </dev/null &
   cmd=$!; run=""
   ( sleep "$limit" & nap=$!; trap 'kill "$nap"' TERM; wait "$nap" && kill "$cmd" ) >/dev/null 2>&1 &
   dog=$!
@@ -635,7 +636,7 @@ DONE
   and press "Enable HTTPS" under "HTTPS Certificates" (with "MagicDNS" on, on
   the same page). Then, on a phone with the Tailscale app signed in, open:
 
-    https://${name:-<this server's name on that page>}
+    https://${name:-<the name of this server on that page>}
 
   Nothing to run again here; the server picks the setting up by itself.
 DONE
