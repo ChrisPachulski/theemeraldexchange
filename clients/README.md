@@ -92,6 +92,8 @@ Re-runnable checks: `scripts/build-clients.sh <assets>`, `node clients/test/veri
 `clients/androidtv/check-java.sh`, and the two vitest files under `tests/contracts/clients-*.test.ts`
 (part of `npm test`).
 
+Steps for one sitting with every device: [DEVICE-DAY.md](DEVICE-DAY.md).
+
 ## Needed from the owner
 
 - Accounts: Samsung developer (certificate), LG developer (Developer Mode / Seller Lounge), Google Play
