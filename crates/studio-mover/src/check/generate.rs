@@ -1446,7 +1446,8 @@ pub fn generate(cfg: &GenConfig) -> Generated {
         d.encoding = *r.pick(&[0u8, 0, 0, 1, 1, 2]);
         d.bom = d.encoding == 0 && r.chance(30);
         d.sep_hint = d.delim != ',' && r.chance(25);
-        d.trailing = r.chance(12);
+        // Padding is a habit of a file; it needs a few rows to show.
+        d.trailing = r.chance(12) && rows.len() >= 8;
         d.blank_lines = r.chance(15);
         d.repeat_header = r.chance(10);
         match r.below(12) {
@@ -1614,7 +1615,8 @@ pub fn generate(cfg: &GenConfig) -> Generated {
                 write_field(&mut s, &cell, d.delim, d.quote_all);
             }
         }
-        if d.trailing && w.structural == 0 && ri % 3 != 0 {
+        // A spreadsheet pads every row to the same width, damaged or not.
+        if d.trailing && (ri % 3 != 0 || w.structural != 0) {
             s.push(d.delim);
             s.push(d.delim);
         }

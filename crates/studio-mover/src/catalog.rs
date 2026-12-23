@@ -66,11 +66,21 @@ fn page_no(link: &str) -> Option<u64> {
 pub fn classify(name: &str, root: &Value) -> (PageKind, Vec<Value>) {
     let lname = name.to_ascii_lowercase();
     let base = lname.rsplit('/').next().unwrap_or(&lname);
+    // collection_123_items_page_2.json, items-123.json, collection_items_123.json:
+    // the first number in the name that is not a page number.
     let coll_from_name = || {
-        digits_after(base, "collection_")
-            .or_else(|| digits_after(base, "collections_"))
-            .or_else(|| digits_after(base, "collection-"))
-            .map(str::to_string)
+        let tokens: Vec<&str> = base
+            .split(|c: char| !c.is_ascii_alphanumeric())
+            .filter(|t| !t.is_empty())
+            .collect();
+        tokens
+            .iter()
+            .enumerate()
+            .find(|(i, t)| {
+                t.bytes().all(|b| b.is_ascii_digit())
+                    && !(*i > 0 && matches!(tokens[i - 1], "page" | "p" | "part"))
+            })
+            .map(|(_, t)| t.to_string())
     };
     let coll_from_link = |v: &Value| {
         href(v, "self")
@@ -548,7 +558,16 @@ impl Catalog {
                 }
             }
         }
-        pv.source_file = best.map(|b| b.2);
+        pv.source_file = best.map(|b| b.2).or_else(|| {
+            // Some dumps put the file address on the video itself.
+            ["source_url", "download_url", "file_url"]
+                .iter()
+                .find_map(|k| text(v.get(*k)))
+                .map(|url| SourceFile {
+                    url,
+                    ..Default::default()
+                })
+        });
         if pv.source_file.is_none() && pv.files_api_url.is_none() {
             pv.needs_human.push("video_no_source".into());
             rep.add(

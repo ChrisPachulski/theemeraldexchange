@@ -109,6 +109,25 @@ pub fn customers_col(name: &str) -> Option<Col> {
     })
 }
 
+/// Header names too vague to trust when a specific name for the same
+/// column is also present.
+const VAGUE: [&str; 14] = [
+    "id",
+    "type",
+    "product",
+    "created",
+    "created_at",
+    "user_id",
+    "interval",
+    "device",
+    "promotion",
+    "coupon",
+    "first",
+    "last",
+    "mail",
+    "customer",
+];
+
 /// Columns of the transactions CSV.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum TxCol {
@@ -124,7 +143,8 @@ fn tx_col(name: &str) -> Option<TxCol> {
         "user_id" | "customer_id" | "userid" => TxCol::UserId,
         "user_email" | "email" | "customer_email" => TxCol::Email,
         "product_id" | "productid" => TxCol::ProductId,
-        "renews_at" | "renewal_date" | "next_renewal" | "next_charge_date" => TxCol::RenewsAt,
+        "renews_at" | "renewal_date" | "next_renewal" | "next_charge_date"
+        | "next_billing_date" | "current_period_end" => TxCol::RenewsAt,
         "refunded_at" => TxCol::RefundedAt,
         _ => return None,
     })
@@ -306,6 +326,7 @@ struct MemberAcc {
     ids: Vec<String>,
     first: Option<String>,
     last: Option<String>,
+    full: Option<String>,
     created: Option<i64>,
     created_on: Option<NaiveDate>,
     created_degraded: bool,
@@ -387,11 +408,28 @@ enum Cell<'a> {
 }
 
 impl Columns {
-    fn new(header: &[String], map: &dyn Fn(&str) -> Option<usize>) -> Self {
+    /// `map` gives the column of a header name; `exact` says whether the
+    /// name is specific. A vague name (`id`, `type`, `created`) is used only
+    /// when no specific name maps to the same column: an `id` column next
+    /// to `customer_id` is something else.
+    fn new(
+        header: &[String],
+        map: &dyn Fn(&str) -> Option<usize>,
+        exact: &dyn Fn(&str) -> bool,
+    ) -> Self {
         let mut idx = vec![Vec::new(); NCOLS];
+        let mut exact_idx = vec![Vec::new(); NCOLS];
         for (i, h) in header.iter().enumerate() {
             if let Some(c) = map(h) {
                 idx[c].push(i);
+                if exact(h) {
+                    exact_idx[c].push(i);
+                }
+            }
+        }
+        for (all, ex) in idx.iter_mut().zip(exact_idx) {
+            if !ex.is_empty() {
+                *all = ex;
             }
         }
         Columns {
@@ -466,20 +504,23 @@ const CRITICAL: [Col; 10] = [
     Col::ActionType,
 ];
 
-fn plausible(cols: &Columns, fields: &[String]) -> bool {
+/// How many typed columns of a row hold a value that cannot belong there.
+/// An unreadable email counts double: without it the row is nobody's.
+fn faults(cols: &Columns, fields: &[String]) -> u32 {
     let val = |c: Col| match cols.get(c as usize, fields) {
         Cell::Val(v) => Some(v),
         _ => None,
     };
+    let mut n = 0;
     match val(Col::Email) {
         Some(v) if normalise_email(v).is_ok() => {}
-        _ => return false,
+        _ => n += 2,
     }
     for c in [Col::CustomerId, Col::ProductId] {
         if let Some(v) = val(c)
             && matches!(canon_id(v), SourceId::Invalid)
         {
-            return false;
+            n += 1;
         }
     }
     for c in DATE_COLS {
@@ -487,33 +528,121 @@ fn plausible(cols: &Columns, fields: &[String]) -> bool {
             && !v.is_empty()
             && parse_ts(v).is_err()
         {
-            return false;
+            n += 1;
         }
     }
     if let Some(v) = val(Col::Status)
         && !v.is_empty()
         && parse_status(v).is_none()
     {
-        return false;
+        n += 1;
     }
     if let Some(v) = val(Col::Frequency)
         && parse_freq(v) == Freq::Unknown
     {
-        return false;
+        n += 1;
     }
     if let Some(v) = val(Col::MarketingOptIn)
         && !v.is_empty()
         && parse_bool(v).is_none()
     {
-        return false;
+        n += 1;
     }
-    if let Some(v) = val(Col::Platform)
+    if let Some(v) = val(Col::ProviderCustomerId)
         && !v.is_empty()
-        && billing_platform(v).is_none()
+        && !valid_provider_id(v)
     {
-        return false;
+        n += 1;
     }
-    true
+    n
+}
+
+fn plausible(cols: &Columns, fields: &[String]) -> bool {
+    faults(cols, fields) == 0
+}
+
+/// Read `extra + 1` neighbouring fields starting at `i` as one field that
+/// held unquoted delimiters. `None` when that cannot be what happened:
+/// a quoted field has certain boundaries, and a split field is ordinary
+/// text, so none of its pieces is empty, a timestamp or an email address.
+fn rejoin_at(rec: &Record, i: usize, extra: usize, delim: char) -> Option<Vec<String>> {
+    let pieces = rec.fields.get(i..=i + extra)?;
+    if rec.quoted.get(i..=i + extra)?.iter().any(|q| *q) {
+        return None;
+    }
+    if pieces.iter().any(|p| {
+        let c = clean_cell(p);
+        c.is_empty() || parse_ts(c).is_ok() || normalise_email(c).is_ok()
+    }) {
+        return None;
+    }
+    let mut f: Vec<String> = rec.fields[..i].to_vec();
+    f.push(pieces.join(&delim.to_string()));
+    f.extend_from_slice(&rec.fields[i + extra + 1..]);
+    Some(f)
+}
+
+/// Width of a header without the empty cells a spreadsheet adds at the end.
+fn header_width(fields: &[String]) -> usize {
+    fields
+        .iter()
+        .rposition(|f| !clean_cell(f).is_empty())
+        .map_or(fields.len().min(1), |i| i + 1)
+}
+
+/// Find the header: the first of the first ten records that satisfies
+/// `ok`. Returns the header (the first record if none satisfies it) and the
+/// records before it.
+fn find_header<R: io::Read>(
+    rd: &mut CsvReader<R>,
+    ok: &dyn Fn(&[String]) -> bool,
+) -> io::Result<(Option<Record>, Vec<Record>, bool)> {
+    let mut before: Vec<Record> = Vec::new();
+    for _ in 0..10 {
+        let Some(rec) = rd.next_record()? else { break };
+        if ok(&rec.fields) {
+            return Ok((Some(rec), before, true));
+        }
+        before.push(rec);
+    }
+    if before.is_empty() {
+        return Ok((None, before, false));
+    }
+    let first = before.remove(0);
+    Ok((Some(first), before, false))
+}
+
+fn customers_header_ok(fields: &[String]) -> bool {
+    fields.iter().any(|f| customers_col(f) == Some(Col::Email))
+        && customers_header_score(fields) >= 2
+}
+
+fn tx_header_ok(fields: &[String]) -> bool {
+    let has = |c: TxCol| fields.iter().any(|f| tx_col(f) == Some(c));
+    has(TxCol::ProductId) && has(TxCol::RenewsAt) && (has(TxCol::UserId) || has(TxCol::Email))
+}
+
+/// What a delimited file looks like from its header: `customers`,
+/// `transactions` or `unknown`.
+pub fn sniff_csv(bundle: &dyn Bundle, name: &str) -> io::Result<&'static str> {
+    let score = |f: &[String]| customers_header_score(f).max(tx_header_score(f));
+    let mut rd = CsvReader::new(bundle.open(name)?, &score)?;
+    for _ in 0..10 {
+        let Some(rec) = rd.next_record()? else { break };
+        let names: Vec<String> = rec.fields.iter().map(|f| norm_header(f)).collect();
+        let has = |n: &str| names.iter().any(|x| x == n);
+        // Columns only a list of charges has.
+        let charges = has("renews_at") || has("refunded_at") || has("amount") || has("site_id");
+        let tx = tx_header_ok(&rec.fields);
+        let people = customers_header_ok(&rec.fields);
+        if tx && (charges || !people) {
+            return Ok("transactions");
+        }
+        if people {
+            return Ok("customers");
+        }
+    }
+    Ok("unknown")
 }
 
 struct Rows<R: io::Read> {
@@ -584,17 +713,18 @@ impl People {
         name: &str,
         score: &dyn Fn(&[String]) -> usize,
         date_idx: &dyn Fn(&[String]) -> Vec<usize>,
+        header_ok: &dyn Fn(&[String]) -> bool,
     ) -> io::Result<(OrderEvidence, Vec<usize>)> {
         let mut rd = CsvReader::new(bundle.open(name)?, score)?;
         let mut ev = OrderEvidence::default();
         let mut pad: std::collections::BTreeMap<usize, u64> = std::collections::BTreeMap::new();
         let mut n_rows = 0u64;
-        let Some(header) = rd.next_record()? else {
+        let (Some(header), _, _) = find_header(&mut rd, header_ok)? else {
             return Ok((ev, Vec::new()));
         };
-        let width = header.fields.len();
+        let width = header_width(&header.fields);
         rd.set_expected(width);
-        let idx = date_idx(&header.fields);
+        let idx = date_idx(&header.fields[..width]);
         while let Some(rec) = rd.next_record()? {
             n_rows += 1;
             if rec.fields.len() != width {
@@ -628,13 +758,19 @@ impl People {
         name: &str,
         rep: &mut MoveReport,
     ) -> io::Result<()> {
-        let (ev, _) = Self::evidence(bundle, name, &tx_header_score, &|h| {
-            h.iter()
-                .enumerate()
-                .filter(|(_, n)| matches!(tx_col(n), Some(TxCol::RenewsAt | TxCol::RefundedAt)))
-                .map(|(i, _)| i)
-                .collect()
-        })?;
+        let (ev, _) = Self::evidence(
+            bundle,
+            name,
+            &tx_header_score,
+            &|h| {
+                h.iter()
+                    .enumerate()
+                    .filter(|(_, n)| matches!(tx_col(n), Some(TxCol::RenewsAt | TxCol::RefundedAt)))
+                    .map(|(i, _)| i)
+                    .collect()
+            },
+            &tx_header_ok,
+        )?;
         let order = ev.decide();
         let mut rd = CsvReader::new(bundle.open(name)?, &tx_header_score)?;
         let mut fr = FileReport {
@@ -643,13 +779,15 @@ impl People {
             date_order: order_name(order, &ev),
             ..Default::default()
         };
-        let Some(header) = rd.next_record()? else {
+        let (Some(header), _, _) = find_header(&mut rd, &tx_header_ok)? else {
             rep.files.push(fr);
             return Ok(());
         };
         let width = header.fields.len();
         rd.set_expected(width);
-        let cols = Columns::new(&header.fields, &|h| tx_col(h).map(|c| c as usize));
+        let cols = Columns::new(&header.fields, &|h| tx_col(h).map(|c| c as usize), &|h| {
+            !VAGUE.contains(&norm_header(h).as_str())
+        });
         let usable = cols.has(TxCol::ProductId as usize)
             && cols.has(TxCol::RenewsAt as usize)
             && (cols.has(TxCol::UserId as usize) || cols.has(TxCol::Email as usize));
@@ -775,13 +913,19 @@ impl People {
         catalog: &mut Catalog,
         rep: &mut MoveReport,
     ) -> io::Result<()> {
-        let (ev, padding) = Self::evidence(bundle, name, &customers_header_score, &|h| {
-            h.iter()
-                .enumerate()
-                .filter(|(_, n)| customers_col(n).is_some_and(|c| DATE_COLS.contains(&c)))
-                .map(|(i, _)| i)
-                .collect()
-        })?;
+        let (ev, padding) = Self::evidence(
+            bundle,
+            name,
+            &customers_header_score,
+            &|h| {
+                h.iter()
+                    .enumerate()
+                    .filter(|(_, n)| customers_col(n).is_some_and(|c| DATE_COLS.contains(&c)))
+                    .map(|(i, _)| i)
+                    .collect()
+            },
+            &customers_header_ok,
+        )?;
         let order = ev.decide();
         let rd = CsvReader::new(bundle.open(name)?, &customers_header_score)?;
         let mut rows = Rows { rd, peeked: None };
@@ -824,13 +968,35 @@ impl People {
                 }
                 rep.files.push(fr);
             };
-        let Some(header) = rows.next()? else {
+        let (Some(header), before, found) = find_header(&mut rows.rd, &customers_header_ok)? else {
             finish(&rows, fr, rep);
             return Ok(());
         };
-        let width = header.fields.len();
+        // Lines above the header (a title, a note) carry no customer.
+        let mut unread_before = before.len() as u64;
+        if found {
+            unread_before = 0;
+            for b in &before {
+                rep.add(
+                    Entity::Row,
+                    Code::PreambleSkipped,
+                    None,
+                    Some(name),
+                    Some(b.line_start),
+                    None,
+                    b.fields.join(" "),
+                );
+            }
+        }
+        let mut header = header;
+        let width = header_width(&header.fields);
+        header.fields.truncate(width);
         rows.rd.set_expected(width);
-        let cols = Columns::new(&header.fields, &|h| customers_col(h).map(|c| c as usize));
+        let cols = Columns::new(
+            &header.fields,
+            &|h| customers_col(h).map(|c| c as usize),
+            &|h| !VAGUE.contains(&norm_header(h).as_str()),
+        );
         let header_norm: Vec<String> = header.fields.iter().map(|h| norm_header(h)).collect();
         if !cols.has(Col::Email as usize) {
             rep.add(
@@ -843,7 +1009,7 @@ impl People {
                 header.fields.join("|"),
             );
             // The first row may itself be data; count it and every other row.
-            let mut n = 1u64;
+            let mut n = 1u64 + unread_before;
             while rows.next()?.is_some() {
                 n += 1;
             }
@@ -950,9 +1116,39 @@ impl People {
                     n >= width + k && rec.fields[n - k..].iter().all(|f| clean_cell(f).is_empty())
                 });
                 if let Some(k) = habit {
-                    rec.fields.truncate(n - k);
-                    rec.quoted.truncate(n - k);
-                    trailing += 1;
+                    let trim_faults = if n - k == width {
+                        faults(&cols, &rec.fields[..width])
+                    } else {
+                        0
+                    };
+                    // If the padded reading leaves typed columns holding
+                    // values that cannot be theirs, the row may instead be
+                    // one whose extra fields come from an unquoted
+                    // delimiter; that is looked at below.
+                    let rejoinable = trim_faults > 0
+                        && (0..width).any(|i| {
+                            rejoin_at(&rec, i, n - width, delim)
+                                .is_some_and(|f| plausible(&cols, &f))
+                        });
+                    if !rejoinable {
+                        rec.fields.truncate(n - k);
+                        rec.quoted.truncate(n - k);
+                        trailing += 1;
+                        if trim_faults >= 2 {
+                            // Padding is the only reading, yet several typed
+                            // columns are off: not to be trusted.
+                            damaged = Some(Code::RowMisaligned);
+                            rep.add(
+                                Entity::Row,
+                                Code::RowMisaligned,
+                                None,
+                                Some(name),
+                                Some(rec.line_start),
+                                None,
+                                "",
+                            );
+                        }
+                    }
                 }
             }
             if rec.fields.len() > width {
@@ -968,19 +1164,9 @@ impl People {
                     }
                 }
                 for i in 0..width {
-                    // A field written in quotes has certain boundaries: it
-                    // is never part of a split field.
-                    if rec
-                        .quoted
-                        .get(i..=i + extra)
-                        .is_none_or(|q| q.iter().any(|x| *x))
+                    if let Some(f) = rejoin_at(&rec, i, extra, delim)
+                        && plausible(&cols, &f)
                     {
-                        continue;
-                    }
-                    let mut f: Vec<String> = rec.fields[..i].to_vec();
-                    f.push(rec.fields[i..=i + extra].join(&delim.to_string()));
-                    f.extend_from_slice(&rec.fields[i + extra + 1..]);
-                    if plausible(&cols, &f) {
                         cands.push((false, f));
                     }
                 }
@@ -1038,13 +1224,22 @@ impl People {
                     && !rec.no_final_newline
                     && let Some(next) = rows.peek()?
                     && next.fields.len() >= 2
-                    && n + next.fields.len() - 1 == width
+                    && (n + next.fields.len() - 1 == width
+                        || padding
+                            .iter()
+                            .any(|k| n + next.fields.len() - 1 == width + k))
                 {
                     let mut f = rec.fields.clone();
                     let last = f.len() - 1;
                     f[last] = format!("{}\n{}", f[last], next.fields[0]);
                     f.extend_from_slice(&next.fields[1..]);
-                    if plausible(&cols, &f) {
+                    // The file's habitual padding, at the end of the second line.
+                    let padded =
+                        f.len() > width && f[width..].iter().all(|x| clean_cell(x).is_empty());
+                    if padded {
+                        f.truncate(width);
+                    }
+                    if f.len() == width && plausible(&cols, &f) {
                         let next = rows.next()?.unwrap_or_default();
                         rec.fields = f;
                         rec.line_end = next.line_end;
@@ -1174,9 +1369,11 @@ impl People {
                 );
             }
             let (mut first, mut last) = (first, last);
-            if first.is_empty() && last.is_empty() && !full.is_empty() {
-                first = full;
-            }
+            let full = if name_unreadable || damaged.is_some() {
+                String::new()
+            } else {
+                full
+            };
             if name_unreadable {
                 first.clear();
                 last.clear();
@@ -1198,6 +1395,7 @@ impl People {
                         ids: Vec::new(),
                         first: None,
                         last: None,
+                        full: None,
                         created: None,
                         created_on: None,
                         created_degraded: false,
@@ -1304,7 +1502,11 @@ impl People {
                     m.name_unreadable = true;
                 }
                 let mut differ = false;
-                for (slot, v) in [(&mut m.first, &first), (&mut m.last, &last)] {
+                for (slot, v) in [
+                    (&mut m.first, &first),
+                    (&mut m.last, &last),
+                    (&mut m.full, &full),
+                ] {
                     if v.is_empty() {
                         continue;
                     }
@@ -1314,7 +1516,7 @@ impl People {
                         Some(_) => differ = true,
                     }
                 }
-                if !first.is_empty() || !last.is_empty() {
+                if !first.is_empty() || !last.is_empty() || !full.is_empty() {
                     m.name_unreadable = false;
                 }
                 match parse_bool(&opt_raw) {
@@ -1496,6 +1698,7 @@ impl People {
                     Code::RowTruncated => "row_possibly_truncated",
                     Code::RowTooFewFields => "row_too_few_fields",
                     Code::RowStrayQuote => "row_stray_quote",
+                    Code::RowMisaligned => "row_possibly_misaligned",
                     _ => "row_duplicate_columns_disagree",
                 });
                 rep.add(
@@ -2157,6 +2360,17 @@ impl People {
                 email: m.email.clone(),
                 first_name: m.first.clone(),
                 last_name: m.last.clone(),
+                full_name: m.full.clone().or_else(|| {
+                    let parts: Vec<&str> = [m.first.as_deref(), m.last.as_deref()]
+                        .into_iter()
+                        .flatten()
+                        .collect();
+                    if parts.is_empty() {
+                        None
+                    } else {
+                        Some(parts.join(" "))
+                    }
+                }),
                 created_at: m.created.map(fmt_utc),
                 created_on: if m.created.is_none() {
                     m.created_on.map(|d| d.to_string())

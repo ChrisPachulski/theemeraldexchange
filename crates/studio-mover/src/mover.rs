@@ -103,8 +103,35 @@ pub fn run_move(bundle: &dyn Bundle, options: &Options) -> io::Result<(ImportPla
     };
     let files = bundle.files()?;
     let mut complete = true;
+    // What each file is: by its name, and for delimited files by its header
+    // when the name does not settle it.
+    let kinds: Vec<&'static str> = files
+        .iter()
+        .map(|f| {
+            let by_name = file_kind(f);
+            let l = f.to_ascii_lowercase();
+            if !(l.ends_with(".csv") || l.ends_with(".tsv") || l.ends_with(".txt")) {
+                return by_name;
+            }
+            match (
+                by_name,
+                crate::people::sniff_csv(bundle, f).unwrap_or("unknown"),
+            ) {
+                (_, "customers") => "customers",
+                (_, "transactions") => "transactions",
+                (k, _) => k,
+            }
+        })
+        .collect();
+    let of_kind = |k: &'static str| {
+        files
+            .iter()
+            .zip(&kinds)
+            .filter(move |(_, kind)| **kind == k)
+            .map(|(f, _)| f)
+    };
     // Manifest first.
-    for name in files.iter().filter(|f| file_kind(f) == "manifest") {
+    for name in of_kind("manifest") {
         let mut buf = Vec::new();
         let parsed = bundle
             .open(name)
@@ -132,7 +159,7 @@ pub fn run_move(bundle: &dyn Bundle, options: &Options) -> io::Result<(ImportPla
     rep.as_of = opts.as_of.map(dates::fmt_utc);
     // Catalogue.
     let mut catalog = Catalog::new(&opts.tenant);
-    for name in files.iter().filter(|f| file_kind(f) == "json") {
+    for name in of_kind("json") {
         let mut buf = Vec::new();
         let read = bundle.open(name).and_then(|mut r| r.read_to_end(&mut buf));
         let root: Option<Value> = read
@@ -169,7 +196,7 @@ pub fn run_move(bundle: &dyn Bundle, options: &Options) -> io::Result<(ImportPla
             _ => catalog.add_page(name, &root, &kind, list, &mut rep),
         }
     }
-    for name in files.iter().filter(|f| file_kind(f) == "ignored") {
+    for name in of_kind("ignored") {
         rep.add(
             Entity::File,
             Code::FileIgnored,
@@ -194,7 +221,7 @@ pub fn run_move(bundle: &dyn Bundle, options: &Options) -> io::Result<(ImportPla
             as_of: opts.as_of,
         },
     );
-    for name in files.iter().filter(|f| file_kind(f) == "transactions") {
+    for name in of_kind("transactions") {
         if let Err(e) = people.read_transactions(bundle, name, &mut rep) {
             rep.add(
                 Entity::File,
@@ -207,7 +234,7 @@ pub fn run_move(bundle: &dyn Bundle, options: &Options) -> io::Result<(ImportPla
             );
         }
     }
-    for name in files.iter().filter(|f| file_kind(f) == "customers") {
+    for name in of_kind("customers") {
         if let Err(e) = people.read_customers(bundle, name, &mut catalog, &mut rep) {
             complete = false;
             rep.add(

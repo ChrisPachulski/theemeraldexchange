@@ -364,6 +364,16 @@ fn parse_zone(s: &str) -> Option<Zone> {
         "PT" => return Some(Zone::Named(chrono_tz::America::Los_Angeles)),
         _ => {}
     }
+    // "+0000 UTC": an offset followed by a zone name that says the same.
+    if let Some((off, name)) = up.split_once(' ') {
+        let a = parse_zone(off)?;
+        let b = parse_zone(name)?;
+        return if a == b && matches!(a, Zone::Offset(_)) {
+            Some(a)
+        } else {
+            None
+        };
+    }
     let body = up
         .strip_prefix("UTC")
         .or_else(|| up.strip_prefix("GMT"))
@@ -714,6 +724,8 @@ mod tests {
             "4 March 2025 15:30:00 Z",
             "04-Mar-2025 15:30:00 +00:00",
             "2025-03-04 10:30:00 EST",
+            "2025-03-04 15:30:00 +0000 UTC",
+            "2025-03-04 10:30:00 -0500 EST",
         ] {
             assert_eq!(ex(s), Some(t), "{s}");
         }

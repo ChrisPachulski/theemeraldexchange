@@ -180,6 +180,9 @@ pub struct PlanMember {
     pub first_name: Option<String>,
     /// Last name.
     pub last_name: Option<String>,
+    /// Name in one piece: the export's `name` column when it has one,
+    /// otherwise first and last name joined by a space.
+    pub full_name: Option<String>,
     /// When the account was created, if the export gives an exact instant.
     pub created_at: Option<String>,
     /// Creation date when only the calendar date is certain.
