@@ -422,4 +422,20 @@ Encoders:
         assert!(!validated.videotoolbox);
         assert!(validated.libx264);
     }
+
+    /// The launch check refusing one of these probes would quietly put every
+    /// transcode on the CPU: with a program that always succeeds, all pass.
+    #[tokio::test]
+    async fn the_launch_check_lets_every_hardware_probe_start() {
+        let detected = AvailableEncoders {
+            libx264: true,
+            videotoolbox: true,
+            nvenc: true,
+            vaapi: true,
+            qsv: true,
+        };
+        let v = detected.validate("true").await;
+        assert!(v.videotoolbox && v.nvenc && v.vaapi && v.qsv);
+        assert!(vaapi_full_hw_supported("true").await);
+    }
 }
