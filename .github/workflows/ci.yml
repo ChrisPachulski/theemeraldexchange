@@ -471,6 +471,9 @@ jobs:
       - name: Recommender snapshot export test
         run: scripts/test-export-recommender-snapshot.sh
 
+      - name: Household evaluation wrapper test
+        run: scripts/test-household-eval.sh
+
       - name: Plex theme sync test
         run: scripts/test-sync-plex-themes.sh
 
