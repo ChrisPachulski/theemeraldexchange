@@ -63,12 +63,6 @@ impl Upstream {
     pub fn creds(&self) -> Option<&Creds> {
         self.creds.as_ref()
     }
-
-    /// The remux should re-encode from its first launch: the lineup already
-    /// says the video is MPEG-2, which AVPlayer cannot take as a copy.
-    pub fn reencode_hint(&self) -> bool {
-        self.tuner.as_ref().is_some_and(TunerChannel::is_mpeg2)
-    }
 }
 
 #[derive(Debug, PartialEq, Eq)]

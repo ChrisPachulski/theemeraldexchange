@@ -811,7 +811,7 @@ async fn one_resolver_answers_for_both_sources() {
         "http://provider.example:8080/live/us%20er/p%2Fw/42.ts"
     );
     assert_eq!(x.source, Source::Xtream);
-    assert!(x.tuner.is_none() && !x.reencode_hint());
+    assert!(x.tuner.is_none());
     assert_eq!(
         x.feed_url("43"),
         "http://provider.example:8080/live/us%20er/p%2Fw/43.ts"
@@ -829,18 +829,10 @@ async fn one_resolver_answers_for_both_sources() {
         (ch.device_id.as_str(), ch.guide_number.as_str()),
         ("10A1B2C3", "5.1")
     );
-    assert!(a.reencode_hint(), "MPEG-2 is known before the first launch");
     assert_eq!(
         a.feed_url("43"),
         a.url,
         "a tuner channel has no provider sibling"
-    );
-    assert!(
-        !resolve(&id_of(1, "8.1").to_string())
-            .await
-            .ok()
-            .unwrap()
-            .reencode_hint()
     );
 
     // Protected, never listed, another device's block, a disabled channel.
@@ -1411,7 +1403,7 @@ fn fake_ffmpeg_that(dir: &std::path::Path, first: &str) -> (String, String) {
     std::fs::write(
         &bin,
         format!(
-            "#!/bin/sh\n[ \"$1\" = --probe ] && exit 0\n\
+            "#!/bin/sh\ncase \"$1\" in --probe|-version) exit 0;; esac\n\
              for a in \"$@\"; do printf '%s\\n' \"$a\"; done > '{}/argv'\n\
              for a in \"$@\"; do out=\"$a\"; done\n\
              {first}\n\
@@ -1527,70 +1519,57 @@ async fn a_native_player_gets_a_master_playlist_that_announces_the_captions() {
 }
 
 #[tokio::test]
-async fn flipping_back_finds_the_encoder_where_it_was_left() {
+async fn an_encoder_waits_for_a_warm_channel_and_is_the_one_used() {
     let scratch = tempfile::tempdir().unwrap();
     let (bin, tmp) = fake_ffmpeg(scratch.path());
     let (t, _dev) = with_device(
-        3,
+        2,
         &[
             ("IPTV_FFMPEG_BIN", bin.as_str()),
             ("IPTV_REMUX_TMP_DIR", tmp.as_str()),
-            ("IPTV_TUNER_WARM", "2"),
+            ("IPTV_TUNER_WARM", "1"),
         ],
     )
     .await;
-    let who = ("plex:7", "member");
-    let open = async |number: &str| {
-        let g = t.grant(id_of(1, number), "plex:7", "?client=web").await;
-        assert_eq!(g.status, StatusCode::OK, "{:?}", g.body);
-        let m = t.send("GET", &media_url(&g.json()), who, None).await;
-        assert_eq!(m.status, StatusCode::OK, "{:?}", m.body);
-    };
-    let sessions = || {
-        let mut v: Vec<(String, bool)> = t
-            .state
-            .streams
-            .live
-            .remux
-            .list()
-            .iter()
-            .map(|s| {
-                (
-                    s.session_id.clone(),
-                    t.state.streams.live.remux.is_paused(&s.session_id),
-                )
-            })
-            .collect();
-        v.sort();
-        v
-    };
-    open("5.1").await;
-    let first = sessions()[0].0.clone();
-    open("5.2").await;
-    let now = sessions();
-    assert_eq!(now.len(), 2);
-    assert!(
-        now.contains(&(first.clone(), true)),
-        "left, and frozen: {now:?}"
+    let ch = id_of(1, "5.2");
+    let remux = &t.state.streams.live.remux;
+    assert_eq!(
+        t.grant(ch, "plex:7", "?intent=warm").await.status,
+        StatusCode::OK
     );
-    open("5.1").await;
-    assert!(
-        sessions().contains(&(first.clone(), false)),
-        "the same one again"
-    );
-    // Only the channel left last is kept.
-    open("8.1").await;
-    eventually("one running, one frozen", || {
-        let s = sessions();
-        s.len() == 2 && s.contains(&(first.clone(), true))
+    eventually("the channel is described", || {
+        let hub = t.tuners().hubs.get("10A1B2C3", ch);
+        hub.and_then(|h| h.info()).is_some()
     })
     .await;
-    t.state
+    // What the periodic pass does.
+    t.tuners().warm(&t.db).await.unwrap();
+    eventually("an encoder waits", || remux.spares() == [ch]).await;
+    let spare = std::fs::read_dir(&tmp)
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    assert_eq!(
+        t.grant(ch, "plex:7", "?client=web").await.status,
+        StatusCode::OK
+    );
+    assert!(remux.spares().is_empty());
+    let entry = t
+        .state
         .streams
         .live
-        .remux
-        .drain(Duration::from_secs(2))
-        .await;
+        .get_active(&ch.to_string(), "plex:7")
+        .unwrap();
+    assert_eq!(
+        entry.dir, spare,
+        "it goes on in the directory it was started for"
+    );
+    // Nothing warm any more: nothing waits.
+    remux.prepare(Vec::new());
+    remux.drain(Duration::from_secs(2)).await;
+    eventually("the directory is gone", || !spare.exists()).await;
 }
 
 #[tokio::test]

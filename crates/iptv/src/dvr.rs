@@ -851,7 +851,6 @@ pub fn build_record_args(
     duration_secs: f64,
     proxy: &[String],
 ) -> Vec<String> {
-    let secs = duration_secs.max(1.0).floor() as u64 + ORPHAN_BOUND_SECS;
     let s = String::from;
     let mut a: Vec<String> = [
         "-hide_banner",
@@ -871,13 +870,39 @@ pub fn build_record_args(
             UPSTREAM_USER_AGENT,
             "-analyzeduration",
             ANALYZE_US,
-            "-copyts",
-            "-t",
         ]
         .map(s),
     );
+    a.extend(copy_args(upstream, file, duration_secs));
+    a
+}
+
+/// The same capture fed through stdin by the tuner hub: ffmpeg opens no
+/// socket, and the hub notices a dead connection.
+pub fn build_hub_record_args(file: &str, duration_secs: f64) -> Vec<String> {
+    let mut a: Vec<String> = [
+        "-hide_banner",
+        "-nostats",
+        "-protocol_whitelist",
+        "file,pipe",
+        "-analyzeduration",
+        ANALYZE_US,
+        "-f",
+        "mpegts",
+    ]
+    .map(String::from)
+    .into();
+    a.extend(copy_args("pipe:0", file, duration_secs));
+    a
+}
+
+/// Input to file, every track copied with the broadcast's own timestamps.
+fn copy_args(input: &str, file: &str, duration_secs: f64) -> Vec<String> {
+    let secs = duration_secs.max(1.0).floor() as u64 + ORPHAN_BOUND_SECS;
+    let s = String::from;
+    let mut a: Vec<String> = ["-copyts", "-t"].map(s).into();
     a.push(secs.to_string());
-    a.extend(["-i", upstream].map(s));
+    a.extend(["-i", input].map(s));
     a.extend(
         [
             // Every video and audio track (captions ride in the video).

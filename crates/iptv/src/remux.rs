@@ -315,9 +315,6 @@ impl Probe {
 enum Sig {
     /// SIGTERM now, SIGKILL after the grace.
     Term,
-    /// SIGSTOP / SIGCONT (tuner sessions only).
-    Freeze,
-    Thaw,
 }
 
 struct Session {
@@ -327,10 +324,6 @@ struct Session {
     last_seen: Instant,
     child: u64,
     ctl: UnboundedSender<Sig>,
-    /// Frozen since: its viewer left and may flip back (tuner sessions only).
-    paused: Option<Instant>,
-    /// What a tuner session reads.
-    hub: Option<Arc<crate::tuner::Hub>>,
 }
 
 #[derive(Default)]
@@ -415,10 +408,19 @@ struct Shared {
     inner: Mutex<Inner>,
     reencode: Mutex<HashMap<String, Instant>>,
     film: Mutex<HashMap<String, Instant>>,
-    /// How long a left tuner session stays frozen instead of ending.
-    linger: Duration,
+    /// Threads of a tuner encode. Its input is paced by the broadcast, so more
+    /// threads do not cost more CPU; they shorten the burst at the start.
+    encoder_threads: u64,
     /// Tuner pictures at most this high; 0: the CPU budget decides.
     tuner_height: u64,
+    /// Encoders waiting for input, by the warm channel each is for.
+    spares: Mutex<HashMap<i64, tuner::Spare>>,
+    spare_turn: AtomicU64,
+    /// When a tuner channel was last started, and with which sound.
+    last_tune: Mutex<Instant>,
+    last_audio: Mutex<tuner::Audio>,
+    /// This ffmpeg's deinterlacers repeat captions (asked once).
+    doubles_captions: tokio::sync::OnceCell<bool>,
     /// The dearest tuner encode still tried, after one could not keep up.
     too_dear: Mutex<Option<(tuner::Rung, Instant)>>,
     /// Feeds that declare a track after the short probe has ended.
@@ -509,9 +511,16 @@ impl Remux {
             reencode: Mutex::default(),
             film: Mutex::default(),
             patient: Mutex::default(),
-            linger: Duration::from_secs(config.iptv_tuner_linger_secs),
+            encoder_threads: std::thread::available_parallelism()
+                .map_or(2, |n| n.get() as u64)
+                .clamp(1, 4),
             tuner_height: config.iptv_tuner_max_height,
             too_dear: Mutex::default(),
+            spares: Mutex::default(),
+            spare_turn: AtomicU64::new(0),
+            last_tune: Mutex::new(Instant::now()),
+            last_audio: Mutex::new(tuner::Audio::Aac),
+            doubles_captions: tokio::sync::OnceCell::new(),
             // A restart can land mid-evening: boot counts as viewer activity.
             activity: Mutex::new(Instant::now()),
             ids: AtomicU64::new(0),
@@ -702,17 +711,6 @@ impl Remux {
         remembered(&self.0.reencode, stream_id)
     }
 
-    /// The caller already knows this channel's video is not H.264 (a tuner
-    /// lineup says MPEG-2): the next launch re-encodes from the start instead
-    /// of copying, probing, killing and relaunching.
-    pub fn expect_reencode(&self, stream_id: &str) {
-        self.0
-            .reencode
-            .lock()
-            .unwrap()
-            .insert(stream_id.into(), Instant::now() + REENCODE_MEMORY);
-    }
-
     /// True while this channel was recently seen padding film to 30 fps.
     pub fn is_film(&self, stream_id: &str) -> bool {
         remembered(&self.0.film, stream_id)
@@ -808,6 +806,7 @@ impl Remux {
     /// SIGTERM every session, then wait (bounded) until every signalled child
     /// has exited, so shutdown does not race an ffmpeg still writing.
     pub async fn drain(&self, grace: Duration) {
+        self.drop_spares();
         {
             let mut inner = self.0.inner.lock().unwrap();
             let ids: Vec<String> = inner.sessions.keys().cloned().collect();
@@ -908,8 +907,6 @@ impl Remux {
                         last_seen: now,
                         child: id,
                         ctl: tx,
-                        paused: None,
-                        hub: None,
                     },
                 );
                 drop(inner);
@@ -1328,7 +1325,6 @@ async fn supervise(
                             let _ = child.start_kill();
                             term_kill.get_or_insert(Instant::now() + t.kill_grace);
                         }
-                        Some(Sig::Freeze | Sig::Thaw) => {}
                         None => rx_open = false,
                     },
                 }

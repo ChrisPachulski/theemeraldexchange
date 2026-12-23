@@ -568,9 +568,61 @@ async fn antenna_back_to_back_on_one_tuner_loses_nothing_at_the_boundary() {
     assert!(overlap >= 1.0, "{overlap}");
 }
 
-/// What it was before: the first stops, the second dials the tuner again.
+/// Without the handover the first capture stops and the second starts, but
+/// both read the same hub, whose connection outlives the change: still no gap.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn antenna_back_to_back_without_handover_has_a_gap() {
+async fn antenna_back_to_back_without_handover_keeps_the_tuner_connection() {
     let (_, gaps, _) = back_to_back(false).await;
-    assert_eq!(gaps.len(), 1, "{gaps:?}");
+    assert!(gaps.iter().sum::<f64>() < 1.0, "{gaps:?}");
+}
+
+/// A recording and viewers of its channel on a device with one tuner: they
+/// share it, and their coming and going costs the recording nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn antenna_viewers_share_the_recordings_tuner_and_cost_it_nothing() {
+    use crate::tuner::{Purpose, hub::Join};
+    let air = air(1, &["5.1"], vec![]).await;
+    let svc = air.boot().await;
+    let tuners = svc.state.streams.tuners.clone();
+    let ch = tuners
+        .candidates(&svc.pool, air.channel(&svc, "5.1").await)
+        .await
+        .unwrap()
+        .remove(0);
+    // One viewer is there first and leaves in the middle of the recording.
+    let watch = |n: usize| {
+        let lease = tuners
+            .leases
+            .join(
+                &ch.device_id,
+                ch.stream_id,
+                Purpose::Live,
+                &format!("live:{n}"),
+            )
+            .unwrap();
+        (lease, tuners.hubs.open(&ch).reader(Join::Latest, false))
+    };
+    let _rt = svc.rt().enter();
+    let (first_lease, mut first) = watch(0);
+    assert!(first.next().await.is_some());
+    let rec = air.record(&svc, "5.1", 0, 16, 0).await;
+    air.recording(&rec.id, 100_000).await;
+    for n in 1..5 {
+        let (lease, mut r) = watch(n);
+        assert!(r.next().await.is_some());
+        tokio::time::sleep(Duration::from_millis(700)).await;
+        drop((lease, r));
+    }
+    drop((first_lease, first));
+    let row = svc.completed(&rec.id).await;
+    let m = measure(&air, &svc, "shared with viewers", &row, "5.1").await;
+    assert!(m.gaps.is_empty(), "{:?}", m.gaps);
+    assert_eq!(journal::list_parts(&air.dir(&rec.id)).len(), 1);
+    assert!(m.on_disk > 14.0, "{}", m.on_disk);
+    let connects = air.tuner.ground_truth().events();
+    let connects = connects
+        .iter()
+        .filter(|e| matches!(e, softtuner::Event::Connect { .. }))
+        .count();
+    assert_eq!(connects, 1, "one connection for all of them");
 }

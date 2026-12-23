@@ -737,6 +737,14 @@ pub(crate) fn test_public(base: &str) {
     TEST_PUBLIC_PORTS.lock().unwrap().push(port);
 }
 
+/// This local server stands for a private host. Its port may be one an earlier
+/// test had marked public before the kernel handed it out again.
+#[cfg(test)]
+pub(crate) fn test_private(base: &str) {
+    let port = Url::parse(base).unwrap().port().unwrap();
+    TEST_PUBLIC_PORTS.lock().unwrap().retain(|p| *p != port);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

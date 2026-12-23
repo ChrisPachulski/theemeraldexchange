@@ -385,9 +385,10 @@ export function buildHlsConfig(vodHls: boolean, tuner = false) {
         }
       : tuner
       ? {
-          liveSyncDuration: 6,
-          liveMaxLatencyDuration: 40,
-          maxBufferLength: 40,
+          // Never far behind the broadcast: further than this it seeks.
+          liveSyncDuration: 3,
+          liveMaxLatencyDuration: 10,
+          maxBufferLength: 20,
           maxMaxBufferLength: 60,
           backBufferLength: 10,
           maxLiveSyncPlaybackRate: 1,
@@ -504,25 +505,27 @@ export function createHlsStallWatchdog(opts: {
 // already has seconds behind it at once; one tuned just now gets its media in
 // real time and would play from hand to mouth. So while there is little ahead
 // the picture runs a touch slower (the pitch is kept), which builds a cushion
-// instead of stopping to buffer.
-export const CUSHION = { low: 0.8, enough: 1.6, rate: 0.93 }
+// instead of stopping to buffer. With more ahead than it needs (after a stop
+// the picture is that much older) it runs a touch faster, back to now.
+export const CUSHION = { low: 0.8, enough: 1.6, rate: 0.93, high: 4, highEnough: 3, highRate: 1.06 }
 
 export function createLiveCushion(video: {
   currentTime: number
   playbackRate: number
   buffered: { length: number; start: (i: number) => number; end: (i: number) => number }
 }): () => void {
-  let slow = false
+  let rate = 1
   return () => {
     const t = video.currentTime
     let ahead = 0
     for (let i = 0; i < video.buffered.length; i += 1) {
       if (video.buffered.start(i) <= t + 0.1 && video.buffered.end(i) > t) ahead = video.buffered.end(i) - t
     }
-    if (slow ? ahead >= CUSHION.enough : ahead < CUSHION.low) {
-      slow = !slow
-      video.playbackRate = slow ? CUSHION.rate : 1
-    }
+    const was = rate
+    if (ahead < CUSHION.low) rate = CUSHION.rate
+    else if (ahead > CUSHION.high) rate = CUSHION.highRate
+    else if (rate < 1 ? ahead >= CUSHION.enough : ahead <= CUSHION.highEnough) rate = 1
+    if (rate !== was) video.playbackRate = rate
   }
 }
 

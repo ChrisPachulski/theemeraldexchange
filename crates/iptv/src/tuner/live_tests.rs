@@ -233,6 +233,44 @@ async fn a_recording_reads_through_a_reset_a_refusal_and_a_silence_and_says_so()
 }
 
 #[tokio::test]
+async fn viewers_come_and_go_and_the_recording_has_every_packet() {
+    let app = synth(1, vec![], &[]).await;
+    let ch = app
+        .tuners()
+        .candidates(&app.state.pool, app.id("5.1"))
+        .await
+        .unwrap()
+        .remove(0);
+    let mut rec = app
+        .tuners()
+        .record(&ch, "record:1", hub::Join::Oldest)
+        .unwrap();
+    let reading = tokio::spawn(async move { record_for(&mut rec, 6.0).await });
+    for n in 0..4 {
+        let who = format!("plex:{n}");
+        let g = app.grant("5.1", &who, "").await;
+        tokio::time::sleep(Duration::from_millis(600)).await;
+        let path = format!("/api/iptv/sessions/{}", g.session.replace(':', "%3A"));
+        assert_eq!(
+            app.send("DELETE", &path, &who).await.status(),
+            StatusCode::OK
+        );
+    }
+    let (data, gaps) = reading.await.unwrap();
+    assert!(gaps.is_empty(), "{gaps:?}");
+    let mut ix = ts::Indexer::default();
+    ix.push(&data);
+    assert!(ix.counters.packets > 1000);
+    assert_eq!((ix.counters.cc_errors, ix.counters.resyncs), (0, 0));
+    let connects = app.tuner.ground_truth().events();
+    let connects = connects
+        .iter()
+        .filter(|e| matches!(e, softtuner::Event::Connect { .. }))
+        .count();
+    assert_eq!(connects, 1);
+}
+
+#[tokio::test]
 async fn a_full_device_is_a_typed_refusal_and_a_viewer_can_still_share() {
     let app = synth(1, vec![], &[("IPTV_TUNER_WARM", "2")]).await;
     app.grant("5.1", ME, "").await;
@@ -255,6 +293,9 @@ mod encoder {
 
     use super::*;
     use std::process::Command;
+
+    /// A picture that is asked for is not stepped down on a busy machine.
+    const STEADY: &[(&str, &str)] = &[("IPTV_TUNER_MAX_HEIGHT", "1080")];
 
     fn ff(args: &[&str]) {
         let out = Command::new("ffmpeg")
@@ -379,7 +420,14 @@ mod encoder {
         );
         let rows: Vec<Vec<String>> = rows
             .lines()
-            .map(|l| l.split(',').map(String::from).collect())
+            // Some versions add an empty line for a frame's side data.
+            .map(|l| {
+                l.split(',')
+                    .filter(|f| !f.is_empty())
+                    .map(String::from)
+                    .collect()
+            })
+            .filter(|r: &Vec<String>| !r.is_empty())
             .collect();
         let mut t: Vec<f64> = rows
             .iter()
@@ -409,7 +457,7 @@ mod encoder {
         for h264 in [false, true] {
             let src = dir.path().join("i.ts");
             clip(&src, h264, "720x480", true, "6", "8");
-            let app = air(&src, &[]).await;
+            let app = air(&src, STEADY).await;
             let (out, text) = watch(&app, "?client=web", 5.0, dir.path()).await;
             let (fps, rows) = frames(&out);
             assert!((59.0..61.0).contains(&fps), "h264={h264} {fps}");
@@ -473,7 +521,7 @@ mod encoder {
         let dir = tempfile::tempdir().unwrap();
         let src = dir.path().join("p.ts");
         clip(&src, false, "640x360", false, "2", "8");
-        let app = air(&src, &[]).await;
+        let app = air(&src, STEADY).await;
         let (out, _) = watch(&app, "?client=web", 4.0, dir.path()).await;
         let (fps, _) = frames(&out);
         assert!((59.0..61.0).contains(&fps), "{fps}");
@@ -490,9 +538,183 @@ mod encoder {
             a.lines().next().unwrap_or("").to_string()
         };
         assert_eq!(sound(&out), "aac,2");
-        let app = air(&src, &[]).await;
+        let app = air(&src, STEADY).await;
         let (out, _) = watch(&app, "?client=avplayer", 4.0, dir.path()).await;
         assert_eq!(sound(&out), "ac3,2");
+    }
+
+    /// Two seconds between random access points, B-frames across them (open
+    /// groups), and a picture stored narrower than it is shown.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_long_open_group_with_b_frames_starts_with_sound_and_picture_together() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("g.ts");
+        let video = picture("480x480", true) + ",setsar=20/11";
+        ff(&[
+            "-f",
+            "lavfi",
+            "-i",
+            &video,
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=440:sample_rate=48000",
+            "-t",
+            "12",
+            "-c:a",
+            "ac3",
+            "-ac",
+            "6",
+            "-b:a",
+            "384k",
+            "-pix_fmt",
+            "yuv420p",
+            "-flags",
+            "+ildct+ilme",
+            "-top",
+            "1",
+            "-g",
+            "60",
+            "-bf",
+            "2",
+            "-sc_threshold",
+            "1000000000",
+            "-c:v",
+            "mpeg2video",
+            "-b:v",
+            "4M",
+            "-maxrate",
+            "4M",
+            "-bufsize",
+            "3M",
+            "-f",
+            "mpegts",
+            src.to_str().unwrap(),
+        ]);
+        let app = air(&src, STEADY).await;
+        let (out, _) = watch(&app, "?client=web", 6.0, dir.path()).await;
+        let (fps, _) = frames(&out);
+        assert!((58.5..61.0).contains(&fps), "{fps}");
+        let first = |s: &str| -> f64 {
+            let rows = probe(
+                &out,
+                &["-select_streams", s, "-show_entries", "packet=pts_time"],
+            );
+            let t = rows
+                .lines()
+                .filter_map(|l| l.trim_end_matches(',').parse::<f64>().ok());
+            t.fold(f64::MAX, f64::min)
+        };
+        let (v, a) = (first("v:0"), first("a:0"));
+        assert!((v - a).abs() < 0.12, "picture {v}, sound {a}");
+        let shape = probe(
+            &out,
+            &[
+                "-select_streams",
+                "v:0",
+                "-show_entries",
+                "stream=display_aspect_ratio",
+            ],
+        );
+        assert_eq!(shape.lines().next(), Some("16:9"));
+    }
+
+    /// Seconds between the newest picture the tuner has sent and the first one
+    /// a player shows from this playlist. The clip's brightness is its clock.
+    async fn age(app: &App, playlist: &str, dir: &std::path::Path) -> f64 {
+        // The player starts three seconds before the end of what is listed.
+        let lens: Vec<f64> = playlist
+            .lines()
+            .filter_map(|l| l.strip_prefix("#EXTINF:")?.split(',').next()?.parse().ok())
+            .collect();
+        let start = (lens.iter().sum::<f64>() - 3.0).max(0.0);
+        let mut t = 0.0;
+        let n = lens.iter().position(|d| {
+            t += d;
+            t > start + 0.001
+        });
+        let seg = app.segment(playlist, n.unwrap(), ME).await;
+        let now = chrono::Utc::now().timestamp_millis() as f64 / 1000.0;
+        let file = dir.join("first.ts");
+        std::fs::write(&file, seg).unwrap();
+        let out = Command::new("ffmpeg")
+            .args(["-v", "error", "-i"])
+            .arg(&file)
+            .args([
+                "-frames:v",
+                "1",
+                "-vf",
+                "extractplanes=y,scale=1:1:flags=area",
+            ])
+            .args(["-f", "rawvideo", "-"])
+            .output()
+            .unwrap();
+        let shown = (out.stdout[0] as f64 - 20.0) / 8.0;
+        let round = app.tuner.media_info()[0].as_ref().unwrap().duration_secs;
+        let age = (now - shown).rem_euclid(round);
+        // A picture is sent up to a second before it is due.
+        if age > round - 3.0 { age - round } else { age }
+    }
+
+    /// Two channels, back and forth: every picture is a fresh one.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn flipping_between_two_channels_never_shows_an_old_picture() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("clock.ts");
+        let video = "color=c=black:size=320x180:rate=30000/1001,geq=lum=20+8*T:cb=128:cr=128";
+        ff(&[
+            "-f",
+            "lavfi",
+            "-i",
+            video,
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=440:sample_rate=48000",
+            "-t",
+            "26.026",
+            "-c:a",
+            "ac3",
+            "-ac",
+            "2",
+            "-b:a",
+            "192k",
+            "-pix_fmt",
+            "yuv420p",
+            "-g",
+            "15",
+            "-c:v",
+            "mpeg2video",
+            "-b:v",
+            "2M",
+            "-f",
+            "mpegts",
+            src.to_str().unwrap(),
+        ]);
+        let app = App::start(
+            softtuner::Config {
+                channels: vec![
+                    Channel::new("5.1", "A", &src),
+                    Channel::new("8.1", "B", &src),
+                ],
+                ..Default::default()
+            },
+            &[("IPTV_TUNER_MAX_HEIGHT", "1080"), ("IPTV_TUNER_WARM", "1")],
+        )
+        .await;
+        let mut ages = Vec::new();
+        for flip in 0..7 {
+            let g = app.grant(["5.1", "8.1"][flip % 2], ME, "?client=web").await;
+            let (st, text) = app.playlist(&g, ME, "").await;
+            assert_eq!(st, StatusCode::OK, "{text}");
+            ages.push(age(&app, &text, dir.path()).await);
+            // Keep polling as a player does.
+            for _ in 0..8 {
+                app.playlist(&g, ME, "").await;
+                tokio::time::sleep(Duration::from_millis(500)).await;
+            }
+        }
+        assert!(ages.iter().all(|a| *a <= 5.0), "{ages:.1?}");
     }
 
     /// The sound turns from stereo to 5.1 and back in the middle of the
@@ -529,13 +751,14 @@ mod encoder {
                 join: softtuner::config::Join::FileStart,
                 ..Default::default()
             },
-            &[],
+            STEADY,
         )
         .await;
         let (out, text) = watch(&app, "?client=web", 14.0, dir.path()).await;
         // Stereo first, then one seam, then 5.1 for good: the stereo part of
         // the next round is carried inside it.
-        assert_eq!(text.matches("#EXT-X-DISCONTINUITY\n").count(), 1, "{text}");
+        let seams = text.matches("#EXT-X-DISCONTINUITY\n").count();
+        assert_eq!(seams, 1, "{text}");
         let rows = probe(
             &out,
             &["-select_streams", "a:0", "-show_entries", "frame=channels"],
@@ -633,7 +856,7 @@ mod encoder {
             caption_text(&src).contains("HELLO ANTENNA"),
             "the clip itself"
         );
-        let app = air(&src, &[]).await;
+        let app = air(&src, STEADY).await;
         let (out, _) = watch(&app, "?client=web", 8.0, dir.path()).await;
         let text = caption_text(&out);
         assert!(text.contains("HELLO ANTENNA"), "{text}");
@@ -668,7 +891,7 @@ async fn timings() {
             ],
             ..Default::default()
         },
-        &[("IPTV_TUNER_LINGER_SECS", "0"), ("IPTV_TUNER_WARM", "0")],
+        &[("IPTV_TUNER_WARM", "0")],
     )
     .await;
     for warm in [true, false] {

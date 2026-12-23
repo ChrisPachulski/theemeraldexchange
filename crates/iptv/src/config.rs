@@ -49,9 +49,6 @@ pub struct Config {
     pub iptv_tuner_ring_secs: u64,
     pub iptv_tuner_ring_mb: u64,
     pub iptv_tuner_ring_recording_mb: u64,
-    /// Seconds a left channel's encoder is kept frozen for a flip back
-    /// (IPTV_TUNER_LINGER_SECS, 0 turns it off).
-    pub iptv_tuner_linger_secs: u64,
     /// Highest picture of a tuner channel; 0 lets the CPU budget decide
     /// between 1080 and 720 lines (IPTV_TUNER_MAX_HEIGHT).
     pub iptv_tuner_max_height: u64,
@@ -189,7 +186,6 @@ impl Config {
             iptv_tuner_ring_secs: pos("IPTV_TUNER_RING_SECS", 10)?,
             iptv_tuner_ring_mb: pos("IPTV_TUNER_RING_MB", 32)?,
             iptv_tuner_ring_recording_mb: pos("IPTV_TUNER_RING_RECORDING_MB", 96)?,
-            iptv_tuner_linger_secs: nat("IPTV_TUNER_LINGER_SECS", 8)?,
             iptv_tuner_max_height: nat("IPTV_TUNER_MAX_HEIGHT", 0)?,
             iptv_db_path: raw("IPTV_DB_PATH", "./data/iptv.db"),
             iptv_epg_path: opt("IPTV_EPG_PATH").unwrap_or_else(|| "/xmltv.php".into()),
@@ -317,6 +313,9 @@ mod tests {
         let t = test_config(&[("HDHOMERUN_HOSTS", " 127.0.0.1:8080 ,, tuner.lan ")]);
         assert_eq!(t.hdhomerun_hosts, ["127.0.0.1:8080", "tuner.lan"]);
         assert!(t.tuners_enabled() && !t.sync_enabled());
+        assert_eq!((c.iptv_tuner_warm, c.iptv_tuner_ring_secs), (3, 10));
+        let off = test_config(&[("IPTV_TUNER_WARM", "0")]);
+        assert_eq!((off.iptv_tuner_warm, off.iptv_tuner_max_height), (0, 0));
         let unset = Config::from_lookup(|k| (k == "STREAM_TOKEN_SECRET").then(|| "s".repeat(40)));
         assert!(unset.unwrap().hdhomerun_discover, "discovery defaults on");
         let c = test_config(&[

@@ -25,20 +25,22 @@ use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 use sqlx::SqlitePool;
-use tokio::io::{AsyncBufReadExt, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::Command;
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
 use super::journal::{self, Event, Journal};
 use super::{
-    PARTIAL_TOLERANCE_SECS, Recorder, Recording, build_record_args, get_recording, live_url,
+    PARTIAL_TOLERANCE_SECS, Recorder, Recording, build_hub_record_args, build_record_args,
+    get_recording, live_url,
 };
 use crate::concurrency::{Acquire, Kind, Tracker};
 use crate::config::Config;
 use crate::remux::Remux;
 use crate::streams::Streams;
-use crate::tuner::{self, Lease, Purpose};
+use crate::tuner::hub::{Event as HubEvent, GapReason, Join, Reader};
+use crate::tuner::{self, Hub, Lease, Purpose};
 use crate::xtream::{Creds, iso};
 
 pub(crate) type Clock = Box<dyn Fn() -> DateTime<Utc> + Send + Sync>;
@@ -198,17 +200,96 @@ struct Shared {
 pub struct FfmpegRecorder(Arc<Shared>);
 
 /// Where a capture's bytes come from: THE seam between the recorder and its
-/// upstream. Today it is a URL ffmpeg dials through the egress proxy (an
-/// Xtream live URL, or a tuner's `/auto/v<n>` with the tuner held by `lease`).
-/// When the in-process hub offers a Record reader for a tuner channel, this
-/// is the type that gains a variant for it and [`FfmpegRecorder::spawn_part`]
-/// the one place that turns it into ffmpeg's input (a pipe instead of a URL);
-/// nothing else in the recorder knows where bytes come from.
-struct Feed {
-    url: String,
-    /// The tuner this capture holds for its whole window, reconnects
-    /// included. Dropped (freeing the tuner) when the supervisor ends.
-    _lease: Option<Lease>,
+/// upstream. [`FfmpegRecorder::spawn_part`] is the one place that turns it
+/// into ffmpeg's input; nothing else in the recorder knows.
+enum Feed {
+    /// An Xtream live URL ffmpeg dials through the egress proxy.
+    Url(String),
+    /// A tuner channel, read from the hub that holds its one connection.
+    Hub(HubFeed),
+}
+
+/// One reader for the whole window, whatever happens to ffmpeg or to the
+/// connection: each part goes on where the one before it stopped reading.
+struct HubFeed {
+    reader: Arc<tokio::sync::Mutex<HubReader>>,
+    hub: Arc<Hub>,
+    /// Why the feed ended the part it was on, for the journal.
+    ended: Arc<Mutex<Option<String>>>,
+    /// The tuner, shared with whoever watches the channel. Dropped when the
+    /// supervisor ends.
+    lease: Lease,
+}
+
+struct HubReader {
+    reader: Reader,
+    /// Read from the hub and not (completely) taken by ffmpeg.
+    unsent: Option<axum::body::Bytes>,
+}
+
+/// A channel whose pictures never announce themselves is recorded from
+/// wherever it is after this long.
+const NO_START_AFTER: Duration = Duration::from_secs(5);
+
+/// Copy the hub into one part's ffmpeg. A gap in the stream ends the part
+/// (ffmpeg sees the end of its input and closes the file), so that the journal
+/// knows of it; the next part starts with the first byte after the gap.
+async fn pipe(
+    feed: Arc<tokio::sync::Mutex<HubReader>>,
+    ended: Arc<Mutex<Option<String>>>,
+    mut stdin: tokio::process::ChildStdin,
+) {
+    let mut feed = feed.lock().await;
+    let mut wrote = false;
+    loop {
+        let bytes = match feed.unsent.clone() {
+            Some(b) => b,
+            None => {
+                let next = if feed.reader.started() {
+                    feed.reader.next().await
+                } else {
+                    let hub = feed.reader.hub().clone();
+                    match tokio::time::timeout(NO_START_AFTER, feed.reader.next()).await {
+                        Ok(ev) => ev,
+                        Err(_) => {
+                            if hub.last_data().is_some() {
+                                feed.reader.rejoin(Join::Oldest);
+                            }
+                            continue;
+                        }
+                    }
+                };
+                match next {
+                    Some(HubEvent::Data(d)) => d.bytes,
+                    Some(HubEvent::Format(_)) => continue,
+                    Some(HubEvent::Gap(g)) => {
+                        if !wrote {
+                            continue;
+                        }
+                        let ms = g.to.duration_since(g.from).unwrap_or_default().as_millis();
+                        *ended.lock().unwrap() = Some(match g.reason {
+                            GapReason::Upstream => {
+                                format!("tuner connection lost for {ms} ms")
+                            }
+                            GapReason::Overrun => {
+                                format!("recorder too slow: {} bytes lost", g.lost_bytes)
+                            }
+                        });
+                        return;
+                    }
+                    // Only when the lease is gone, which is when we end.
+                    None => return,
+                }
+            }
+        };
+        // Kept until it is through: ffmpeg can die under the write.
+        feed.unsent = Some(bytes.clone());
+        if stdin.write_all(&bytes).await.is_err() {
+            return;
+        }
+        feed.unsent = None;
+        wrote = true;
+    }
 }
 
 /// How one ffmpeg attempt ended.
@@ -333,7 +414,6 @@ impl FfmpegRecorder {
         feed: &Feed,
     ) -> Result<(tokio::process::Child, u32, PathBuf), String> {
         let sh = &self.0;
-        let proxy = sh.remux.proxy_args().ok_or("egress proxy down")?;
         let dir = self.file_path_for(&rec.id);
         std::fs::create_dir_all(&dir).map_err(|e| format!("dvr dir: {e}"))?;
         // A recording begun before parts wrote `<DVR_DIR>/<id>.ts`. Resumed
@@ -345,10 +425,17 @@ impl FfmpegRecorder {
         let part = journal::next_part(&dir);
         let path = dir.join(journal::part_name(part));
         let secs = (until_ms - self.now_ms()) as f64 / 1000.0;
-        let args = build_record_args(&feed.url, &path.to_string_lossy(), secs, &proxy);
+        let file = path.to_string_lossy();
+        let (args, stdin) = match feed {
+            Feed::Url(url) => {
+                let proxy = sh.remux.proxy_args().ok_or("egress proxy down")?;
+                (build_record_args(url, &file, secs, &proxy), Stdio::null())
+            }
+            Feed::Hub(_) => (build_hub_record_args(&file, secs), Stdio::piped()),
+        };
         let mut child = Command::new(&sh.ffmpeg)
             .args(&args)
-            .stdin(Stdio::null())
+            .stdin(stdin)
             .stdout(Stdio::null())
             .stderr(Stdio::piped())
             .kill_on_drop(true)
@@ -358,6 +445,10 @@ impl FfmpegRecorder {
                 tracing::warn!(recording_id = rec.id, detail, "dvr ffmpeg spawn error");
                 format!("ffmpeg spawn error: {detail}")
             })?;
+        if let (Feed::Hub(h), Some(stdin)) = (feed, child.stdin.take()) {
+            *h.ended.lock().unwrap() = None;
+            tokio::spawn(pipe(h.reader.clone(), h.ended.clone(), stdin));
+        }
         self.log(
             &rec.id,
             Event::Start {
@@ -415,7 +506,13 @@ impl FfmpegRecorder {
     /// Watch the running attempt until it exits, stalls or is stopped (its
     /// end is journalled here), or until the scheduler asks for it to be
     /// handed to the next recording (`Err`, with ffmpeg still running).
-    async fn watch(&self, id: &str, live: &mut Live, ctl: &Ctl) -> Result<PartEnd, Handover> {
+    async fn watch(
+        &self,
+        id: &str,
+        live: &mut Live,
+        ctl: &Ctl,
+        feed: &Feed,
+    ) -> Result<PartEnd, Handover> {
         let sh = &self.0;
         let t = &sh.tuning;
         let describe = |(code, signal): (Option<i32>, Option<i32>)| {
@@ -431,7 +528,11 @@ impl FfmpegRecorder {
                 }
                 status = live.child.wait() => {
                     let exit = describe(exit_of(&status));
-                    break (exit.clone(), exit);
+                    let ended = match feed {
+                        Feed::Hub(h) => h.ended.lock().unwrap().take(),
+                        Feed::Url(_) => None,
+                    };
+                    break (ended.unwrap_or_else(|| exit.clone()), exit);
                 }
                 _ = ctl.pass.notified() => {
                     if let Some(req) = ctl.handover.lock().unwrap().take() {
@@ -448,6 +549,13 @@ impl FfmpegRecorder {
                         // Nothing to flush from a stalled input: do not wait.
                         let _ = live.child.start_kill();
                         let exit = describe(exit_of(&live.child.wait().await));
+                        let refusal = match feed {
+                            Feed::Hub(h) => h.hub.refusal(),
+                            Feed::Url(_) => None,
+                        };
+                        if let Some(why) = refusal {
+                            break (format!("tuner refused: {why:?}"), format!("tuner refused: {why:?}"));
+                        }
                         let reason = format!("stall: no data for {}s", quiet.as_secs());
                         break (reason, exit);
                     }
@@ -594,7 +702,7 @@ impl FfmpegRecorder {
                 Ok((child, part, path)) => {
                     let mut live = Live::new(child, part, path, self.now_ms());
                     let end = loop {
-                        match self.watch(&rec.id, &mut live, &ctl).await {
+                        match self.watch(&rec.id, &mut live, &ctl, &feed).await {
                             Ok(end) => break end,
                             Err(req) => {
                                 let Some(dir) = self.pass(&rec, &mut live, &req.to) else {
@@ -614,8 +722,8 @@ impl FfmpegRecorder {
                                     kind_cap: None,
                                     replace_live: false,
                                 });
-                                if let Some(lease) = &feed._lease {
-                                    lease.set_title(Some(rec.title.clone()));
+                                if let Feed::Hub(h) = &feed {
+                                    h.lease.set_title(Some(rec.title.clone()));
                                 }
                                 ctl.until.store(req.until_ms, Ordering::Relaxed);
                                 {
@@ -819,8 +927,9 @@ fn exit_of(status: &std::io::Result<std::process::ExitStatus>) -> (Option<i32>, 
 }
 
 impl FfmpegRecorder {
-    /// A tuner channel's feed: its device's stream URL and one of that
-    /// device's tuners. `Ok(None)` when every tuner is held by an active
+    /// A tuner channel's feed: a reader on the channel's hub and a Record
+    /// lease, which shares the tuner of whoever watches the channel already
+    /// and otherwise takes one (a warm one if need be). `Ok(None)` when every tuner is held by an active
     /// watch or another recording (deferred; the next tick asks again).
     async fn tune(&self, rec: &Recording) -> Result<Option<Feed>, String> {
         let sh = &self.0;
@@ -832,16 +941,13 @@ impl FfmpegRecorder {
         let ch = up.tuner.ok_or("tuner channel: not a tuner channel")?;
         let leases = &sh.streams.tuners.leases;
         let holder = record_session_id(&rec.id);
-        let lease = || leases.try_lease(&ch.device_id, ch.stream_id, Purpose::Record, &holder);
+        let lease = || leases.join(&ch.device_id, ch.stream_id, Purpose::Record, &holder);
         let lease = match lease() {
             Ok(l) => l,
             Err(busy) => {
                 // A preview or an idle viewer gives its tuner up for a
                 // recording; an active watch or another recording does not.
-                // The pool's lease is free at once. The device frees the
-                // tuner when the viewer's socket closes, about a second
-                // later; until then it answers 805 and ffmpeg's attempt
-                // fails, which the supervisor retries like any reconnect.
+                // The hub waits for the old socket to close before it dials.
                 let freed = leases.preempt_for_record(&busy.device_id).is_some();
                 match freed.then(lease) {
                     Some(Ok(l)) => l,
@@ -860,10 +966,18 @@ impl FfmpegRecorder {
             }
         };
         lease.set_title(Some(rec.title.clone()));
-        Ok(Some(Feed {
-            url: up.url,
-            _lease: Some(lease),
-        }))
+        let hub = sh.streams.tuners.hubs.open(&ch);
+        Ok(Some(Feed::Hub(HubFeed {
+            // Every byte from the newest picture on: what is before it could
+            // not be shown.
+            reader: Arc::new(tokio::sync::Mutex::new(HubReader {
+                reader: hub.reader(Join::Latest, true),
+                unsent: None,
+            })),
+            hub,
+            ended: Arc::default(),
+            lease,
+        })))
     }
 
     /// `Recorder::start`.
@@ -893,10 +1007,7 @@ impl FfmpegRecorder {
                 }
                 return Ok(None);
             }
-            Feed {
-                url: live_url(&sh.creds.clone()?, rec.channel_stream_id),
-                _lease: None,
-            }
+            Feed::Url(live_url(&sh.creds.clone()?, rec.channel_stream_id))
         };
         // Reserve before dialing; a synthetic sub never dedupes against a real
         // viewer. A refusal (the tracker's own cap) defers like a busy upstream.

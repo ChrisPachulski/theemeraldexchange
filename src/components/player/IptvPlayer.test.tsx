@@ -199,11 +199,11 @@ describe('tuner channels', () => {
     const cfg = buildHlsConfig(false, true)
     new Hls(cfg).destroy()
     expect(cfg.lowLatencyMode).toBe(true)
-    expect(cfg).toMatchObject({ liveSyncDuration: 6, maxLiveSyncPlaybackRate: 1 })
+    expect(cfg).toMatchObject({ liveSyncDuration: 3, liveMaxLatencyDuration: 10, maxLiveSyncPlaybackRate: 1 })
     expect(buildHlsConfig(false).lowLatencyMode).toBe(false)
   })
 
-  it('slows down a touch while little is buffered, and returns to normal speed', () => {
+  it('slows down a touch while little is buffered, speeds up when too much is, and returns to normal', () => {
     let end = 0.5
     const video = { currentTime: 0, playbackRate: 1, buffered: { length: 1, start: () => 0, end: () => end } }
     const tick = createLiveCushion(video)
@@ -216,6 +216,16 @@ describe('tuner channels', () => {
     tick()
     expect(video.playbackRate).toBe(1)
     end = 1.0
+    tick()
+    expect(video.playbackRate).toBe(1)
+    // Too much ahead is a picture too old: a little faster until it is not.
+    end = 4.5
+    tick()
+    expect(video.playbackRate).toBe(CUSHION.highRate)
+    end = 3.5
+    tick()
+    expect(video.playbackRate).toBe(CUSHION.highRate)
+    end = 2.9
     tick()
     expect(video.playbackRate).toBe(1)
   })
