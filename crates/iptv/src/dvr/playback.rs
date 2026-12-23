@@ -48,21 +48,24 @@ pub(crate) fn parse_range(h: Option<&str>, size: u64) -> Option<Result<(u64, u64
 /// The files that make up the recording at `path` and how many bytes of each
 /// play: a directory's non-empty parts in order (a torn trailing TS packet
 /// left off), or the one file.
-async fn pieces(path: &str) -> Option<Vec<(PathBuf, u64)>> {
+async fn pieces(path: &str) -> Option<Vec<(PathBuf, u64, u64)>> {
     let meta = tokio::fs::metadata(path).await.ok()?;
     if meta.is_file() {
-        return Some(vec![(PathBuf::from(path), meta.len())]);
+        return Some(vec![(PathBuf::from(path), 0, meta.len())]);
     }
     let dir = PathBuf::from(path);
     // Directory listing and a first-byte read per part: off the runtime.
     tokio::task::spawn_blocking(move || {
+        // A part shared with the recording before or after on the channel
+        // (a capture handed over) plays only this recording's share.
+        let shares = journal::shares(&journal::read(&dir));
         journal::list_parts(&dir)
             .into_iter()
             .map(|p| {
-                let len = journal::playable_len(&p);
-                (p.path, len)
+                let (offset, len) = journal::share(&p, &shares);
+                (p.path, offset, len)
             })
-            .filter(|(_, len)| *len > 0)
+            .filter(|(_, _, len)| *len > 0)
             .collect::<Vec<_>>()
     })
     .await
@@ -71,9 +74,9 @@ async fn pieces(path: &str) -> Option<Vec<(PathBuf, u64)>> {
 }
 
 /// Bytes `[start, start + len)` of the pieces laid end to end.
-fn stream(pieces: Vec<(PathBuf, u64)>, start: u64, len: u64) -> Body {
+fn stream(pieces: Vec<(PathBuf, u64, u64)>, start: u64, len: u64) -> Body {
     struct State {
-        pieces: std::vec::IntoIter<(PathBuf, u64)>,
+        pieces: std::vec::IntoIter<(PathBuf, u64, u64)>,
         /// Bytes still to skip before the range starts.
         skip: u64,
         /// Bytes still to send.
@@ -92,12 +95,12 @@ fn stream(pieces: Vec<(PathBuf, u64)>, start: u64, len: u64) -> Body {
                 return None;
             }
             if st.open.is_none() {
-                let (path, size) = st.pieces.next()?;
+                let (path, offset, size) = st.pieces.next()?;
                 if st.skip >= size {
                     st.skip -= size;
                     continue;
                 }
-                let opened = open_at(&path, st.skip).await;
+                let opened = open_at(&path, offset + st.skip).await;
                 let file = match opened {
                     Ok(f) => f,
                     Err(e) => return Some((Err(e), st)),
@@ -146,7 +149,7 @@ pub(crate) async fn serve(path: &str, range: Option<&str>) -> Response {
     let Some(pieces) = pieces(path).await else {
         return error(StatusCode::NOT_FOUND, "file_missing").into_response();
     };
-    let size: u64 = pieces.iter().map(|(_, len)| len).sum();
+    let size: u64 = pieces.iter().map(|(_, _, len)| len).sum();
     let base = [
         (header::CONTENT_TYPE, "video/mp2t".to_string()),
         (header::ACCEPT_RANGES, "bytes".to_string()),

@@ -83,6 +83,12 @@ impl Default for Tuning {
     }
 }
 
+/// A recording handed a running capture starts at least this far back in the
+/// shared file, whatever its padding: far enough to open on a keyframe before
+/// its programme starts, and to overlap the tail of the one before it, so no
+/// picture falls between the two files.
+const HANDOVER_PREROLL_MS: i64 = 2_000;
+
 /// The tracker session a recording holds while it dials the provider.
 pub(crate) fn record_session_id(id: &str) -> String {
     format!("record:{id}")
@@ -108,6 +114,51 @@ struct Ctl {
     /// The scheduler closed the window: the stop is the end of the recording,
     /// not an interruption.
     closed: Arc<AtomicBool>,
+    /// A request to hand the running capture to the next recording.
+    handover: Arc<Mutex<Option<Handover>>>,
+    pass: Arc<tokio::sync::Notify>,
+}
+
+/// "Give your capture to `to`": see [`FfmpegRecorder::pass`].
+struct Handover {
+    to: Recording,
+    until_ms: i64,
+    /// The new recording's directory, or None when it could not be done.
+    reply: tokio::sync::oneshot::Sender<Option<String>>,
+}
+
+/// One running ffmpeg attempt and what the supervisor knows of its part.
+struct Live {
+    child: tokio::process::Child,
+    part: u32,
+    path: PathBuf,
+    spawned: Instant,
+    size: u64,
+    grew_at: Instant,
+    synced_at: Instant,
+    /// Wall clock (ms) of the last growth.
+    last_wall: i64,
+    had_data: bool,
+    /// (wall ms, file size) at each look that saw growth.
+    samples: Vec<(i64, u64)>,
+}
+
+impl Live {
+    fn new(child: tokio::process::Child, part: u32, path: PathBuf, now_ms: i64) -> Live {
+        let now = Instant::now();
+        Live {
+            child,
+            part,
+            path,
+            spawned: now,
+            size: 0,
+            grew_at: now,
+            synced_at: now,
+            last_wall: now_ms,
+            had_data: false,
+            samples: Vec::new(),
+        }
+    }
 }
 
 struct Shared {
@@ -130,6 +181,9 @@ struct Shared {
     /// and not on every (per-second) tick.
     deferred: Mutex<HashSet<String>>,
     wake: Arc<tokio::sync::Notify>,
+    /// Tests only: stop and redial instead of handing a capture over, to
+    /// measure what the handover saves.
+    no_handover: AtomicBool,
 }
 
 /// Runs one supervised capture per recording. Cheap to clone; clones share
@@ -163,13 +217,7 @@ struct PartEnd {
 
 impl FfmpegRecorder {
     pub fn new(pool: SqlitePool, config: Arc<Config>, streams: Arc<Streams>) -> Self {
-        Self::with_clock(
-            pool,
-            config,
-            streams,
-            Box::new(Utc::now),
-            Tuning::default(),
-        )
+        Self::with_clock(pool, config, streams, Box::new(Utc::now), Tuning::default())
     }
 
     pub(crate) fn with_clock(
@@ -195,6 +243,7 @@ impl FfmpegRecorder {
             children: Mutex::default(),
             deferred: Mutex::default(),
             wake: Arc::default(),
+            no_handover: AtomicBool::new(false),
         }))
     }
 
@@ -205,6 +254,11 @@ impl FfmpegRecorder {
 
     pub fn dvr_dir(&self) -> &Path {
         &self.0.dir
+    }
+
+    #[cfg(all(test, feature = "requires-ffmpeg"))]
+    pub(crate) fn without_handover(&self) {
+        self.0.no_handover.store(true, Ordering::Relaxed);
     }
 
     /// Have the scheduler tick now: the schedule changed.
@@ -275,12 +329,7 @@ impl FfmpegRecorder {
         let part = journal::next_part(&dir);
         let path = dir.join(journal::part_name(part));
         let secs = (until_ms - self.now_ms()) as f64 / 1000.0;
-        let args = build_record_args(
-            &feed.url,
-            &path.to_string_lossy(),
-            secs,
-            &proxy,
-        );
+        let args = build_record_args(&feed.url, &path.to_string_lossy(), secs, &proxy);
         let mut child = Command::new(&sh.ffmpeg)
             .args(&args)
             .stdin(Stdio::null())
@@ -299,6 +348,7 @@ impl FfmpegRecorder {
                 part,
                 at: self.now_ms(),
                 pid: child.id().unwrap_or(0),
+                offset: 0,
             },
         );
         if let Some(stderr) = child.stderr.take() {
@@ -346,75 +396,49 @@ impl FfmpegRecorder {
         exit_of(&status)
     }
 
-    /// Watch one attempt until it exits, stalls or is stopped, and journal
-    /// its end.
-    async fn watch(
-        &self,
-        id: &str,
-        part: u32,
-        path: &Path,
-        mut child: tokio::process::Child,
-        ctl: &Ctl,
-    ) -> PartEnd {
+    /// Watch the running attempt until it exits, stalls or is stopped (its
+    /// end is journalled here), or until the scheduler asks for it to be
+    /// handed to the next recording (`Err`, with ffmpeg still running).
+    async fn watch(&self, id: &str, live: &mut Live, ctl: &Ctl) -> Result<PartEnd, Handover> {
         let sh = &self.0;
         let t = &sh.tuning;
-        let spawned = Instant::now();
-        let (mut size, mut grew_at, mut synced_at) = (0u64, spawned, spawned);
-        let mut last_wall = self.now_ms();
-        let mut had_data = false;
         let describe = |(code, signal): (Option<i32>, Option<i32>)| {
             let code = code.map_or_else(|| "null".into(), |c| c.to_string());
             let signal = signal.map(signal_name).unwrap_or_default();
             format!("ffmpeg exited code={code} signal={signal}")
         };
-        // `closing`: what ffmpeg flushed as it exited was read earlier, so
-        // it adds bytes without moving the time the part last grew.
-        let mut look = |size: &mut u64, grew_at: &mut Instant, had_data: &mut bool, closing| {
-            let len = std::fs::metadata(path).map_or(0, |m| m.len());
-            if len > *size {
-                *size = len;
-                *grew_at = Instant::now();
-                if !(closing && *had_data) {
-                    last_wall = self.now_ms();
-                }
-                if !std::mem::replace(had_data, true) {
-                    self.log(
-                        id,
-                        Event::Data {
-                            part,
-                            at: last_wall,
-                        },
-                    );
-                }
-            }
-            last_wall
-        };
         let (reason, exit) = loop {
             tokio::select! {
                 _ = ctl.term.cancelled() => {
-                    let exit = describe(self.terminate(&mut child).await);
+                    let exit = describe(self.terminate(&mut live.child).await);
                     break ("stop".to_string(), exit);
                 }
-                status = child.wait() => {
+                status = live.child.wait() => {
                     let exit = describe(exit_of(&status));
                     break (exit.clone(), exit);
                 }
+                _ = ctl.pass.notified() => {
+                    if let Some(req) = ctl.handover.lock().unwrap().take() {
+                        self.look(id, live, false);
+                        return Err(req);
+                    }
+                }
                 _ = tokio::time::sleep(t.watch_every) => {
-                    look(&mut size, &mut grew_at, &mut had_data, false);
-                    let quiet = grew_at.elapsed();
-                    if (had_data && quiet >= t.stall_after)
-                        || (!had_data && quiet >= t.first_byte_after)
+                    self.look(id, live, false);
+                    let quiet = live.grew_at.elapsed();
+                    if (live.had_data && quiet >= t.stall_after)
+                        || (!live.had_data && quiet >= t.first_byte_after)
                     {
                         // Nothing to flush from a stalled input: do not wait.
-                        let _ = child.start_kill();
-                        let exit = describe(exit_of(&child.wait().await));
+                        let _ = live.child.start_kill();
+                        let exit = describe(exit_of(&live.child.wait().await));
                         let reason = format!("stall: no data for {}s", quiet.as_secs());
                         break (reason, exit);
                     }
-                    if had_data && synced_at.elapsed() >= t.fsync_every {
-                        synced_at = Instant::now();
+                    if live.had_data && live.synced_at.elapsed() >= t.fsync_every {
+                        live.synced_at = Instant::now();
                         sh.tracker.heartbeat(&record_session_id(id));
-                        let path = path.to_path_buf();
+                        let path = live.path.clone();
                         // Off the runtime: an fsync on a busy disk can take a while.
                         tokio::task::spawn_blocking(move || {
                             if let Ok(f) = std::fs::File::open(path) {
@@ -426,56 +450,177 @@ impl FfmpegRecorder {
             }
         };
         // What ffmpeg flushed on its way out.
-        let last = look(&mut size, &mut grew_at, &mut had_data, true);
+        self.look(id, live, true);
         let at = self.now_ms();
         self.log(
             id,
             Event::End {
-                part,
+                part: live.part,
                 at,
-                last: if had_data { last } else { at },
-                bytes: size,
+                last: if live.had_data { live.last_wall } else { at },
+                bytes: live.size,
                 reason: reason.clone(),
+                limit: None,
             },
         );
-        PartEnd {
+        Ok(PartEnd {
             reason,
             exit,
-            had_data,
-            lived: spawned.elapsed(),
+            had_data: live.had_data,
+            lived: live.spawned.elapsed(),
+        })
+    }
+
+    /// Note the part's size. `closing`: what ffmpeg flushed as it exited was
+    /// read earlier, so it adds bytes without moving the time the part last
+    /// grew.
+    fn look(&self, id: &str, live: &mut Live, closing: bool) {
+        let len = std::fs::metadata(&live.path).map_or(0, |m| m.len());
+        if len <= live.size {
+            return;
+        }
+        live.size = len;
+        live.grew_at = Instant::now();
+        if !(closing && live.had_data) {
+            live.last_wall = self.now_ms();
+        }
+        // Where the file was when: a later recording of this channel can be
+        // handed the capture from any of these points.
+        live.samples.push((live.last_wall, len));
+        if !std::mem::replace(&mut live.had_data, true) {
+            self.log(
+                id,
+                Event::Data {
+                    part: live.part,
+                    at: live.last_wall,
+                },
+            );
         }
     }
 
+    /// Hand the running capture from `from` to the next recording of the same
+    /// channel without touching ffmpeg: no reconnect, so not a packet of air
+    /// time is lost between the two.
+    ///
+    /// The part file being written becomes a part of both recordings (a hard
+    /// link). `from` ends at the bytes on disk now (`limit`); the next one
+    /// starts as far back in the same file as its own start padding reaches
+    /// (`offset`), so it opens on programme it would otherwise have had to
+    /// tune early for, and the overrun of `from` is at its head. Returns the
+    /// new recording's directory, or None when the link could not be made
+    /// (the caller then stops one and starts the other).
+    fn pass(&self, from: &Recording, live: &mut Live, to: &Recording) -> Option<String> {
+        let dir = self.file_path_for(&to.id);
+        std::fs::create_dir_all(&dir).ok()?;
+        let part = journal::next_part(&dir);
+        let linked = dir.join(journal::part_name(part));
+        std::fs::hard_link(&live.path, &linked).ok()?;
+        journal::sync_dir(&dir);
+        let packet = journal::TS_PACKET;
+        let limit = live.size - live.size % packet;
+        // The last look at or before the new recording's padded start.
+        let (hard_start, _) = to.hard()?;
+        let wanted = hard_start - (to.pad_start_secs.max(0) * 1000).max(HANDOVER_PREROLL_MS);
+        let (since, offset) = live
+            .samples
+            .iter()
+            .rev()
+            .find(|(at, _)| *at <= wanted)
+            .map_or((live.samples.first().map_or(wanted, |s| s.0), 0), |s| *s);
+        let offset = (offset - offset % packet).min(limit);
+        let at = self.now_ms();
+        self.log(
+            &from.id,
+            Event::End {
+                part: live.part,
+                at,
+                last: live.last_wall,
+                bytes: limit,
+                reason: format!("handover to {}", to.id),
+                limit: Some(limit),
+            },
+        );
+        self.log(
+            &to.id,
+            Event::Start {
+                part,
+                at: since,
+                pid: live.child.id().unwrap_or(0),
+                offset,
+            },
+        );
+        self.log(&to.id, Event::Data { part, at: since });
+        live.part = part;
+        live.path = linked;
+        Some(dir.to_string_lossy().into_owned())
+    }
+
     /// The whole window: attempt after attempt until stopped or the window
-    /// closes.
+    /// closes. A handover swaps the recording under a running attempt.
     async fn supervise(
         self,
-        rec: Recording,
+        mut rec: Recording,
         first: (tokio::process::Child, u32, PathBuf),
         ctl: Ctl,
         feed: Feed,
     ) {
         let sh = &self.0;
         let t = &sh.tuning;
-        let id = rec.id.clone();
         let mut next = Some(first);
         let mut failures = 0u32;
         let mut last_exit;
-        loop {
+        'window: loop {
             let attempt = match next.take() {
                 Some(a) => Ok(a),
                 None => self.spawn_part(&rec, ctl.until.load(Ordering::Relaxed), &feed),
             };
             match attempt {
                 Ok((child, part, path)) => {
-                    let end = self.watch(&id, part, &path, child, &ctl).await;
+                    let mut live = Live::new(child, part, path, self.now_ms());
+                    let end = loop {
+                        match self.watch(&rec.id, &mut live, &ctl).await {
+                            Ok(end) => break end,
+                            Err(req) => {
+                                let Some(dir) = self.pass(&rec, &mut live, &req.to) else {
+                                    let _ = req.reply.send(None);
+                                    continue;
+                                };
+                                // From here this supervisor records `to`.
+                                let from = std::mem::replace(&mut rec, req.to);
+                                sh.tracker.release(&record_session_id(&from.id));
+                                let _ = sh.tracker.try_acquire(Acquire {
+                                    sub: format!("dvr:{}", rec.id),
+                                    session_id: record_session_id(&rec.id),
+                                    kind: Kind::Live,
+                                    resource_id: rec.channel_stream_id.to_string(),
+                                    ip: None,
+                                    title: Some(rec.channel_name.clone()),
+                                    kind_cap: None,
+                                    replace_live: false,
+                                });
+                                if let Some(lease) = &feed._lease {
+                                    lease.set_title(Some(rec.title.clone()));
+                                }
+                                ctl.until.store(req.until_ms, Ordering::Relaxed);
+                                {
+                                    let mut children = sh.children.lock().unwrap();
+                                    children.remove(&from.id);
+                                    children.insert(rec.id.clone(), ctl.clone());
+                                }
+                                if let Err(e) = self.settle(&from.id, true, "").await {
+                                    tracing::warn!(recording_id = from.id, error = %e, "dvr finalize failed");
+                                }
+                                let _ = req.reply.send(Some(dir));
+                            }
+                        }
+                    };
                     last_exit = end.exit;
                     if ctl.term.is_cancelled() {
-                        break;
+                        break 'window;
                     }
                     tracing::warn!(
-                        recording_id = id,
-                        part,
+                        recording_id = rec.id,
+                        part = live.part,
                         reason = end.reason,
                         "dvr capture interrupted inside its window; reconnecting"
                     );
@@ -488,13 +633,14 @@ impl FfmpegRecorder {
                 Err(e) => {
                     let at = self.now_ms();
                     self.log(
-                        &id,
+                        &rec.id,
                         Event::End {
                             part: 0,
                             at,
                             last: at,
                             bytes: 0,
                             reason: e.clone(),
+                            limit: None,
                         },
                     );
                     last_exit = e;
@@ -506,12 +652,12 @@ impl FfmpegRecorder {
             if self.now_ms() >= ctl.until.load(Ordering::Relaxed) {
                 break;
             }
-            match self.settle(&id, false, &last_exit).await {
+            match self.settle(&rec.id, false, &last_exit).await {
                 // Cancelled, deleted or finished under us: nothing to resume.
                 Ok(false) => break,
                 Ok(true) => {}
                 Err(e) => {
-                    tracing::warn!(recording_id = id, error = %e, "dvr coverage update failed")
+                    tracing::warn!(recording_id = rec.id, error = %e, "dvr coverage update failed")
                 }
             }
             // 0, backoff, 2x, 4x ... capped.
@@ -523,6 +669,11 @@ impl FfmpegRecorder {
                 _ = ctl.term.cancelled() => break,
                 _ = tokio::time::sleep(wait) => {}
             }
+        }
+        let id = rec.id.clone();
+        // A handover asked for as this ended gets its answer: no.
+        if let Some(req) = ctl.handover.lock().unwrap().take() {
+            let _ = req.reply.send(None);
         }
         // Free the slot (and the tuner) as soon as ffmpeg let go of the socket.
         sh.tracker.release(&record_session_id(&id));
@@ -770,6 +921,7 @@ impl FfmpegRecorder {
                     last: file.as_ref().map_or(at, |f| f.modified_ms),
                     bytes: file.map_or(0, |f| f.bytes),
                     reason: "interrupted".into(),
+                    limit: None,
                 },
             );
         }
@@ -788,6 +940,8 @@ impl FfmpegRecorder {
             done: CancellationToken::new(),
             until: Arc::new(AtomicI64::new(until_ms)),
             closed: Arc::new(AtomicBool::new(false)),
+            handover: Arc::default(),
+            pass: Arc::default(),
         };
         sh.children
             .lock()
@@ -832,6 +986,26 @@ impl Recorder for FfmpegRecorder {
             if let Err(e) = this.settle(&id, true, "").await {
                 tracing::warn!(recording_id = id, error = %e, "dvr finalize failed");
             }
+        }
+    }
+
+    async fn hand_over(&self, from: &str, to: &Recording, until: DateTime<Utc>) -> Option<String> {
+        if self.0.no_handover.load(Ordering::Relaxed) {
+            return None;
+        }
+        let ctl = self.0.children.lock().unwrap().get(from).cloned()?;
+        let (reply, answer) = tokio::sync::oneshot::channel();
+        *ctl.handover.lock().unwrap() = Some(Handover {
+            to: to.clone(),
+            until_ms: until.timestamp_millis(),
+            reply,
+        });
+        ctl.pass.notify_one();
+        // The supervisor answers within one look; if it is already gone the
+        // request is dropped with it.
+        tokio::select! {
+            dir = answer => dir.ok().flatten(),
+            _ = ctl.done.cancelled() => None,
         }
     }
 

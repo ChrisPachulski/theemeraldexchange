@@ -27,8 +27,16 @@ pub const TS_PACKET: u64 = 188;
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "e", rename_all = "snake_case")]
 pub enum Event {
-    /// ffmpeg spawned for `part`.
-    Start { part: u32, at: i64, pid: u32 },
+    /// ffmpeg spawned for `part`. `offset`: the recording's share of the part
+    /// file starts this many bytes in (a capture handed over from the
+    /// recording before it on the channel; the file is shared by hard link).
+    Start {
+        part: u32,
+        at: i64,
+        pid: u32,
+        #[serde(default, skip_serializing_if = "is_zero")]
+        offset: u64,
+    },
     /// The part's first byte reached the disk.
     Data { part: u32, at: i64 },
     /// The part is closed. `last` is when it last grew.
@@ -38,9 +46,51 @@ pub enum Event {
         last: i64,
         bytes: u64,
         reason: String,
+        /// The recording's share of the part file ends here, though the file
+        /// goes on growing (the capture was handed to the next recording).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        limit: Option<u64>,
     },
     /// The recording was finalized.
     Final { at: i64 },
+}
+
+fn is_zero(n: &u64) -> bool {
+    *n == 0
+}
+
+/// The byte range of each part that belongs to the recording: `(offset,
+/// limit)` from the journal, for parts shared with a neighbouring recording.
+/// A part the journal does not mention is the recording's from end to end.
+pub fn shares(events: &[Event]) -> std::collections::HashMap<u32, (u64, Option<u64>)> {
+    let mut out = std::collections::HashMap::new();
+    for e in events {
+        match e {
+            Event::Start { part, offset, .. } if *offset > 0 => {
+                out.entry(*part).or_insert((0, None)).0 = *offset;
+            }
+            Event::End {
+                part,
+                limit: Some(limit),
+                ..
+            } => out.entry(*part).or_insert((0, None)).1 = Some(*limit),
+            _ => {}
+        }
+    }
+    out
+}
+
+/// The recording's playable share of a part: `(offset, length)`. All of the
+/// file unless the journal says otherwise, minus a torn trailing TS packet.
+pub fn share(
+    part: &PartFile,
+    shares: &std::collections::HashMap<u32, (u64, Option<u64>)>,
+) -> (u64, u64) {
+    let whole = playable_len(part);
+    let (offset, limit) = shares.get(&part.n).copied().unwrap_or((0, None));
+    let end = limit.map_or(whole, |l| l.min(whole));
+    let offset = offset.min(end);
+    (offset, end - offset)
 }
 
 pub fn part_name(n: u32) -> String {
@@ -220,7 +270,16 @@ pub fn coverage(events: &[Event], parts: &[PartFile], window: (i64, i64), now: i
     let mut cov = Coverage::default();
     // (stop, reason) of each part that held data, to explain the gap after it.
     let mut ends: Vec<(i64, String)> = Vec::new();
+    let shares = shares(events);
     for p in parts.iter().filter(|p| p.bytes > 0) {
+        // Bytes that are this recording's: a shared part counts its share.
+        let bytes = match shares.get(&p.n) {
+            Some((offset, limit)) => limit
+                .unwrap_or(p.bytes)
+                .min(p.bytes)
+                .saturating_sub(*offset),
+            None => p.bytes,
+        };
         let (mut started, mut data, mut end) = (None, None, None);
         for e in events {
             match e {
@@ -246,12 +305,12 @@ pub fn coverage(events: &[Event], parts: &[PartFile], window: (i64, i64), now: i
             None => (p.modified_ms, "interrupted".to_string()),
         };
         let stop = stop.max(start);
-        cov.bytes += p.bytes;
+        cov.bytes += bytes;
         cov.parts.push(Interval {
             part: p.n,
             start,
             stop,
-            bytes: p.bytes,
+            bytes,
         });
         ends.push((stop, reason));
     }
@@ -394,6 +453,7 @@ mod tests {
             part: 1,
             at: 10,
             pid: 5,
+            offset: 0,
         };
         let end = Event::End {
             part: 1,
@@ -401,6 +461,7 @@ mod tests {
             last: 40,
             bytes: 3,
             reason: "stall".into(),
+            limit: None,
         };
         let mut j = Journal::open(&dir).unwrap();
         j.append(&start).unwrap();
@@ -443,6 +504,7 @@ mod tests {
                 part: 1,
                 at: 1_000,
                 pid: 1,
+                offset: 0,
             },
             Event::Data { part: 1, at: 2_000 },
             Event::End {
@@ -451,11 +513,13 @@ mod tests {
                 last: 10_000,
                 bytes: 100,
                 reason: "stall".into(),
+                limit: None,
             },
             Event::Start {
                 part: 2,
                 at: 12_000,
                 pid: 2,
+                offset: 0,
             },
             Event::Data {
                 part: 2,
@@ -467,6 +531,7 @@ mod tests {
                 last: 20_000,
                 bytes: 50,
                 reason: "stop".into(),
+                limit: None,
             },
         ];
         let cov = coverage(&events, &[p1.clone(), p2.clone()], (0, 30_000), 60_000);
@@ -537,6 +602,7 @@ mod tests {
             part: 1,
             at: p1.modified_ms - 3_000,
             pid: 1,
+            offset: 0,
         }];
         let cov = coverage(&started, std::slice::from_ref(&p1), (0, 1), i64::MAX);
         assert_eq!(cov.captured_secs, 3.0);
@@ -547,6 +613,7 @@ mod tests {
             last: 500,
             bytes: 0,
             reason: "exit code=1".into(),
+            limit: None,
         }];
         let cov = coverage(&failed, &[], (0, 1_000), i64::MAX);
         assert_eq!(cov.gaps.len(), 1);
@@ -566,6 +633,66 @@ mod tests {
         // Not MPEG-TS: served whole.
         assert_eq!(playable_len(&part(d.path(), 4, &[1u8; 200])), 200);
         assert_eq!(playable_len(&part(d.path(), 5, b"abc")), 3);
+    }
+
+    #[test]
+    fn a_shared_part_counts_and_plays_only_the_recordings_share() {
+        let d = tempfile::tempdir().unwrap();
+        let mut ts = vec![0u8; 188 * 10];
+        ts[0] = 0x47;
+        let p = part(d.path(), 1, &ts);
+        let start = |offset| Event::Start {
+            part: 1,
+            at: 0,
+            pid: 1,
+            offset,
+        };
+        let end = |limit| Event::End {
+            part: 1,
+            at: 9,
+            last: 9,
+            bytes: 188 * 6,
+            reason: "handover to x".into(),
+            limit,
+        };
+        // The recording that handed its capture on: up to the limit, though
+        // the file kept growing.
+        let first = [start(0), end(Some(188 * 6))];
+        assert_eq!(share(&p, &shares(&first)), (0, 188 * 6));
+        assert_eq!(
+            coverage(&first, std::slice::from_ref(&p), (0, 1), 99).bytes,
+            188 * 6
+        );
+        // The one that took it over: from its offset to the end of the file.
+        let second = [start(188 * 4)];
+        assert_eq!(share(&p, &shares(&second)), (188 * 4, 188 * 6));
+        assert_eq!(
+            coverage(&second, std::slice::from_ref(&p), (0, 1), 99).bytes,
+            188 * 6
+        );
+        // Handed on again later: both ends.
+        let middle = [start(188 * 4), end(Some(188 * 9))];
+        assert_eq!(share(&p, &shares(&middle)), (188 * 4, 188 * 5));
+        // Nonsense in the journal never reaches outside the file.
+        let wild = [start(188 * 50), end(Some(188 * 99))];
+        assert_eq!(share(&p, &shares(&wild)), (188 * 10, 0));
+        // No journal: the whole file.
+        assert_eq!(share(&p, &shares(&[])), (0, 188 * 10));
+        // An old journal line without the new fields still reads.
+        let old: Event = serde_json::from_str(r#"{"e":"start","part":1,"at":5,"pid":7}"#).unwrap();
+        assert_eq!(
+            old,
+            Event::Start {
+                part: 1,
+                at: 5,
+                pid: 7,
+                offset: 0
+            }
+        );
+        assert_eq!(
+            serde_json::to_string(&old).unwrap(),
+            r#"{"e":"start","part":1,"at":5,"pid":7}"#
+        );
     }
 
     #[test]

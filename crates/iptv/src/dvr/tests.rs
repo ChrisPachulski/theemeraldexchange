@@ -1776,9 +1776,9 @@ mod range_props {
     }
 }
 
-mod crash;
 #[cfg(feature = "requires-ffmpeg")]
 mod antenna;
+mod crash;
 #[cfg(feature = "requires-ffmpeg")]
 mod real;
 mod series;

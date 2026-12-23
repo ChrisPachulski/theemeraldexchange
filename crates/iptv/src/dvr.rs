@@ -597,6 +597,19 @@ pub trait Recorder: Send + Sync {
     fn finish(&self, id: &str) -> impl Future<Output = ()> + Send {
         self.stop(id)
     }
+    /// Hand the running capture of `from` to `to`, the next recording of the
+    /// same channel, without reconnecting: `from` is finished, `to` carries
+    /// on in the same stream, and nothing is lost between them. Returns where
+    /// `to` is being written, or None when it cannot be done (the caller
+    /// finishes one and starts the other instead).
+    fn hand_over(
+        &self,
+        _from: &str,
+        _to: &Recording,
+        _until: DateTime<Utc>,
+    ) -> impl Future<Output = Option<String>> + Send {
+        async { None }
+    }
     /// The window of a running capture now ends at `until`.
     fn extend(&self, _id: &str, _until: DateTime<Utc>) {}
     fn running(&self) -> HashSet<String>;
@@ -668,7 +681,38 @@ pub async fn tick<R: Recorder>(
     let plan = transitions(now, rows, &decided);
     let running = recorder.running();
 
+    // Back to back on one channel with no second tuner: the capture that is
+    // running carries straight on into the next recording.
+    let mut handed: HashSet<String> = HashSet::new();
+    for a in plan.to_stop.iter().filter(|a| running.contains(&a.id)) {
+        let next = plan.to_start.iter().find(|b| {
+            b.status == "scheduled"
+                && b.channel_stream_id == a.channel_stream_id
+                && !running.contains(&b.id)
+                && !handed.contains(&b.id)
+        });
+        let Some(b) = next else {
+            continue;
+        };
+        let until = from_ms(plan.until[&b.id]);
+        if let Some(path) = recorder.hand_over(&a.id, b, until).await {
+            sqlx::query(
+                "UPDATE dvr_recordings SET status='recording', file_path=?, error=NULL, updated_at=?
+                  WHERE id=? AND status IN ('scheduled','recording')",
+            )
+            .bind(path)
+            .bind(iso(now))
+            .bind(&b.id)
+            .execute(pool)
+            .await?;
+            handed.insert(a.id.clone());
+            handed.insert(b.id.clone());
+        }
+    }
     for r in &plan.to_stop {
+        if handed.contains(&r.id) {
+            continue;
+        }
         recorder.finish(&r.id).await;
         if get_recording(pool, &r.id)
             .await?
@@ -701,6 +745,9 @@ pub async fn tick<R: Recorder>(
     }
     for r in &plan.to_start {
         let until = from_ms(plan.until[&r.id]);
+        if handed.contains(&r.id) {
+            continue;
+        }
         if running.contains(&r.id) {
             recorder.extend(&r.id, until);
             continue;

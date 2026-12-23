@@ -55,6 +55,7 @@ async fn a_crash_mid_part_resumes_into_the_next_part_and_explains_the_gap() {
             part: 1,
             at: t(NOW).timestamp_millis() - 60_000,
             pid: 999_999,
+            offset: 0,
         })
         .unwrap();
     // Boot: one tick.

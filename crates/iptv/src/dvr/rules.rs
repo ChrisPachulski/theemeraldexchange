@@ -1074,7 +1074,13 @@ pub async fn expand<R: Recorder>(
             .flatten()
             .map(|(a, _, _)| a.clone())
             .collect();
-        list.extend(repeats.get(&rec.id).into_iter().flatten().map(Candidate::airing));
+        list.extend(
+            repeats
+                .get(&rec.id)
+                .into_iter()
+                .flatten()
+                .map(Candidate::airing),
+        );
         if !list.is_empty() {
             alternates.insert(rec.id.clone(), list);
         }
