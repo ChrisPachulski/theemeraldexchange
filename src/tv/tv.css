@@ -123,12 +123,44 @@ html.tv a[target='_blank'] {
   display: none;
 }
 
-/* ── Hover-only affordances ───────────────────────────────────────────────
-   Anything revealed on :hover must also be revealed for focus. */
+/* ── Hover-only and :focus-visible-only affordances ───────────────────────
+   A remote has no hover, and the 2022 sets (Chromium 85) do not know
+   :focus-visible, :is() or :has(): a rule that needs one is dropped there.
+   What such rules reveal is shown for plain :focus here, or always. */
 html.tv .epg-guide__chan-fav,
-html.tv .media-card__actions,
-html.tv .trending__card-actions {
+html.tv .feedback-dots,
+html.tv .trending__dismiss {
   opacity: 1;
+}
+
+html.tv .trending__card:focus .trending__reason {
+  opacity: 1;
+  max-height: 3.5em;
+}
+
+html.tv .detail__episode--play:focus .detail__episode-thumb::after,
+html.tv .add-series__info:focus::after {
+  opacity: 1;
+}
+
+html.tv .detail__episode--play:focus .detail__episode-thumb-num {
+  opacity: 0;
+}
+
+/* Dynamic viewport units (dvh) are dropped by Chromium < 108; the plain unit
+   is the same length on a TV. (The TV build rewrites every one at build
+   time; these cover TV mode on the regular build for the two that change
+   behaviour: the guide scrolls inside its own box.) */
+html.tv .epg-guide {
+  height: calc(100vh - 12.5rem);
+}
+
+html.tv .epg-guide-wrap {
+  max-height: max(380px, calc(100vh - var(--hero-pad-top) - 6rem));
+}
+
+html.tv .epg-guide-wrap .epg-guide {
+  height: auto;
 }
 
 /* ── TV layers: on-screen keyboard and option list ────────────────────── */
@@ -388,56 +420,139 @@ html.tv .replay-btn {
   display: none;
 }
 
-/* ── Player: always edge to edge ──────────────────────────────────────────
-   A television has no windowed player. Same layout the app uses when the
-   modal is the fullscreen element (MediaControls.css), without needing the
-   Fullscreen API (absent or prompt-gated on TV engines). */
+/* ── Player: the picture is the screen ────────────────────────────────────
+   The video fills all of it; the title and the controls are drawn over it,
+   inside the safe margins, and fade when no key has been pressed for a few
+   seconds (remote.ts sets html.tv-idle). No Fullscreen API involved: TV
+   engines lack it or gate it behind a prompt. */
 html.tv .iptv-player-modal {
-  justify-content: flex-start;
+  padding: 0;
   background: #000;
-  padding: var(--tv-safe-y) var(--tv-safe-x);
 }
 
-html.tv .iptv-player-modal__header {
+html.tv .iptv-player-modal > .iptv-player,
+html.tv .iptv-player-modal__stage,
+html.tv .iptv-player-modal__stage > .iptv-player {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  width: auto;
   max-width: none;
-  padding: 0 0 0.5rem;
-}
-
-html.tv .iptv-player-modal__stage {
-  width: 100%;
-  flex: 1 1 auto;
-  min-height: 0;
-  display: flex;
-  flex-direction: column;
-}
-
-html.tv .iptv-player-modal .iptv-player {
-  width: 100%;
-  flex: 1 1 auto;
-  min-height: 0;
-  display: flex;
-  flex-direction: column;
-  justify-content: center;
+  z-index: 0;
 }
 
 html.tv .iptv-player-modal .iptv-player__video {
-  flex: 1 1 auto;
+  position: absolute;
+  top: 0;
+  left: 0;
   width: 100%;
   height: 100%;
   max-height: none;
-  min-height: 0;
   object-fit: contain;
 }
 
+html.tv .iptv-player-modal__header {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  z-index: 3;
+  max-width: none;
+  padding: var(--tv-safe-y) var(--tv-safe-x) 2.5rem;
+  background: linear-gradient(to bottom, rgba(0, 0, 0, 0.8), rgba(0, 0, 0, 0));
+}
+
 html.tv .iptv-player-modal .media-controls {
+  position: absolute;
+  left: var(--tv-safe-x);
+  right: var(--tv-safe-x);
+  bottom: var(--tv-safe-y);
+  z-index: 3;
   width: auto;
-  align-self: stretch;
+  margin: 0;
+}
+
+/* Questions and states shown instead of, or over, the picture. */
+html.tv .iptv-player-modal > .iptv-tab__status,
+html.tv .iptv-player-modal > .media-resume {
+  position: relative;
+  z-index: 2;
+}
+
+/* Live TV has no control bar: its track pickers sit bottom-left. */
+html.tv .iptv-player > .iptv-player__controls {
+  position: absolute;
+  left: var(--tv-safe-x);
+  bottom: var(--tv-safe-y);
+  z-index: 3;
+  margin: 0;
+  padding: 0.5rem 0.75rem;
+  background: rgba(0, 0, 0, 0.7);
+  border-radius: var(--r-md);
+}
+
+html.tv .iptv-mini-guide {
+  position: absolute;
+  left: var(--tv-safe-x);
+  right: var(--tv-safe-x);
+  bottom: var(--tv-safe-y);
+  z-index: 4;
+  width: auto;
+  padding: 0.75rem;
+  background: rgba(0, 0, 0, 0.82);
+  border-radius: var(--r-md);
+}
+
+/* Audio and subtitles side by side in the bar, each named in words. */
+html.tv .media-controls__tracks {
+  display: inline-flex;
+  align-items: center;
+}
+
+html.tv .media-controls__tracks .iptv-player__controls {
+  margin: 0;
+  flex-wrap: nowrap;
+}
+
+html.tv .media-controls__button--labelled {
+  width: auto;
+  padding: 0 0.75rem;
+  border-radius: var(--r-pod);
+  white-space: nowrap;
+}
+
+html.tv .media-controls__button--labelled > span {
+  margin-left: 0.4rem;
+  font-size: var(--t-xs);
 }
 
 html.tv .iptv-player__selector select,
 html.tv .playback-settings__row select {
   min-height: 2.4rem;
   padding: 0 0.75rem;
+}
+
+/* A television is always full screen and has no second window. */
+html.tv .media-controls [aria-label='Full screen'],
+html.tv .media-controls [aria-label='Exit full screen'],
+html.tv .media-controls [aria-label='Picture in picture'] {
+  display: none;
+}
+
+/* Idle: only the picture. Prompts (Up next, Still watching) stay. */
+html.tv .iptv-player-modal__header,
+html.tv .iptv-player-modal .media-controls,
+html.tv .iptv-player > .iptv-player__controls {
+  transition: opacity var(--dur-slow) var(--ease);
+}
+
+html.tv-idle .iptv-player-modal__header,
+html.tv-idle .iptv-player-modal .media-controls,
+html.tv-idle .iptv-player > .iptv-player__controls {
+  opacity: 0;
+  pointer-events: none;
 }
 
 /* Nothing of the page's chrome floats over the picture (set by remote.ts;

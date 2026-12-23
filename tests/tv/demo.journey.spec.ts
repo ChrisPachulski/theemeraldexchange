@@ -22,7 +22,7 @@ const DEMO = path.resolve(process.env.TV_DEMO_DIR ?? 'dist-tv-demo')
 const TYPES: Record<string, string> = {
   '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8',
   '.svg': 'image/svg+xml', '.png': 'image/png', '.jpg': 'image/jpeg', '.m3u8': 'application/vnd.apple.mpegurl',
-  '.m4s': 'video/iso.segment', '.mp4': 'video/mp4', '.vtt': 'text/vtt; charset=utf-8',
+  '.mp4': 'video/mp4', '.vtt': 'text/vtt; charset=utf-8',
 }
 // What a strict host would send: own files only, no inline script or style,
 // no eval. blob: is what Media Source playback needs (the <video> source
@@ -145,13 +145,14 @@ test('the demo, embedded and driven by posted keys: pair, open a title, play, su
   const player = frame.getByRole('dialog').filter({ has: video(frame) })
 
   // Pick a subtitle, then the other audio track.
+  await remote.press('ArrowDown') // from the picture onto the control bar
   await remote.goTo(player.getByRole('button', { name: 'Turn on subtitles' }))
   await remote.ok()
   await expect(player.getByRole('button', { name: 'Turn off subtitles' })).toHaveAttribute('aria-pressed', 'true')
   await expect
     .poll(() => video(frame).evaluate((v: HTMLVideoElement) => Array.from(v.textTracks).some((t) => t.mode === 'showing' && (t.cues?.length ?? 0) > 0)))
     .toBe(true)
-  const audio = player.locator('.iptv-player__controls label', { hasText: /^Audio/ }).locator('select')
+  const audio = player.locator('.media-controls__tracks label', { hasText: /^Audio/ }).locator('select')
   await remote.goTo(audio)
   await remote.ok()
   const picker = frame.getByRole('dialog', { name: 'Audio' })
@@ -208,7 +209,7 @@ test('the demo still pairs when storage throws', async ({ page }) => {
 })
 
 test('the other demo screens have content: a show with episodes, search, users, downloads, music', async ({ page }) => {
-  const { frame, remote } = await open(page)
+  const { frame, remote, watch } = await open(page)
   await expect(frame.getByRole('region', { name: 'Continue watching' })).toBeVisible({ timeout: 15_000 })
   // Resume the episode in progress with one press.
   await expect(frame.getByRole('region', { name: 'Continue watching' }).getByRole('button', { name: /Emberline/ })).toBeFocused()
@@ -227,6 +228,19 @@ test('the other demo screens have content: a show with episodes, search, users, 
     }, route)
     if (probe) await expect(frame.getByRole('main').getByText(probe).first()).toBeAttached()
   }
+  // Album covers (protected artwork on a real server) load from the demo's
+  // own files too, with nothing a strict img-src would refuse.
+  await frame.evaluate(() => {
+    window.location.hash = '#/music'
+  })
+  await remote.goTo(frame.getByRole('list', { name: 'Artists' }).getByRole('button', { name: /The Brine Choir/ }))
+  await remote.ok()
+  const cover = frame.getByRole('list', { name: 'Albums' }).locator('img').first()
+  await expect(cover).toHaveAttribute('src', /\/embed\/tv\/demo\/art\/album1\.svg$/)
+  await expect.poll(() => cover.evaluate((img: HTMLImageElement) => img.complete && img.naturalWidth > 0)).toBe(true)
+  await frame.evaluate(() => {
+    window.location.hash = '#/search'
+  })
   // Search with the on-screen keyboard.
   const field = frame.getByRole('searchbox').or(frame.getByRole('textbox', { name: /Search everything/ })).first()
   await remote.goTo(field)
@@ -234,4 +248,6 @@ test('the other demo screens have content: a show with episodes, search, users, 
   await remote.type('tide')
   await remote.closeKeyboard()
   await expect(frame.getByRole('main').getByText(/Low Tide Protocol|Tidewatch/).first()).toBeVisible()
+  expect(watch.violations, 'CSP violations').toEqual([])
+  expect(watch.errors, 'page errors').toEqual([])
 })

@@ -3,6 +3,7 @@ import { apiBaseConfigured, apiUrl, setRuntimeApiBase } from '../lib/api/base'
 import { useAuth } from '../lib/auth'
 import { deviceId, storeDeviceToken } from './deviceAuth'
 import { tvPlatform } from './mode'
+import { isPackagedClient, takeSignedOutNotice } from './packaged'
 
 // The signed-out screen of TV mode: pairing by link code, no keyboard.
 //
@@ -90,10 +91,14 @@ function LinkCode() {
   const { retrySession } = useAuth()
   const [phase, setPhase] = useState<Phase>({ kind: 'starting' })
   const [attempt, setAttempt] = useState(0)
+  const [signedOut] = useState(() => takeSignedOutNotice())
   const onLinked = useEffectEvent((token: string) => {
     storeDeviceToken(token)
     setPhase({ kind: 'linked' })
-    void retrySession()
+    // A packaged client skipped everything but pairing until now (it could
+    // read nothing else): start over with the token in place.
+    if (isPackagedClient()) window.location.reload()
+    else void retrySession()
   })
 
   useEffect(() => {
@@ -158,6 +163,9 @@ function LinkCode() {
     <main role="main" className="tv-pair" aria-labelledby="tv-pair-title">
       <p className="tv-pair__eyebrow">The Emerald Exchange</p>
       <h1 id="tv-pair-title" className="tv-pair__title">Link this TV</h1>
+      {signedOut && (
+        <p className="tv-pair__error" role="alert">This TV was signed out. Link it again to keep watching.</p>
+      )}
       {phase.kind === 'code' && (
         <>
           <ol className="tv-pair__steps">

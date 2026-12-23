@@ -193,7 +193,7 @@
     for (var i = seq; i < seq + 4; i++) {
       if (i % n === 0 && i !== seq) lines.push('#EXT-X-DISCONTINUITY')
       lines.push('#EXTINF:' + LIVE_SEGMENT_SECS.toFixed(3) + ',')
-      lines.push(here('demo/media/live_' + ('00' + (i % n)).slice(-3) + '.m4s'))
+      lines.push(here('demo/media/live_' + ('00' + (i % n)).slice(-3) + '.mp4'))
     }
     return lines.join('\n') + '\n'
   }
@@ -415,7 +415,14 @@
     // Artwork asked for by fetch (TV mode loads protected covers that way)
     // is the static poster file.
     var art = artFor(url.pathname)
-    if (art) return realFetch(art)
+    if (art) {
+      // The app would show this from a blob: URL, which a strict img-src
+      // refuses. Hand it a blob that createObjectURL (below) maps straight
+      // back to the static file.
+      var tagged = new window.Blob([], { type: 'image/svg+xml' })
+      tagged.__eexDemoArt = art
+      return Promise.resolve({ ok: true, status: 200, blob: function () { return Promise.resolve(tagged) } })
+    }
     var headers = headerMap((init && init.headers) || (input && input.headers))
     var method = ((init && init.method) || (input && input.method) || 'GET').toUpperCase()
     var signal = init && init.signal
@@ -496,6 +503,11 @@
   }
 
   // ── artwork: /api/media/images/* -> demo/art/*.svg ─────────────────────
+  var createObjectURL = URL.createObjectURL
+  URL.createObjectURL = function (object) {
+    if (object && object.__eexDemoArt) return object.__eexDemoArt
+    return createObjectURL.apply(URL, arguments)
+  }
   var ART = {}
   ;(DATA.art || []).forEach(function (name) { ART[name] = true })
   function artFor(value) {
