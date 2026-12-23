@@ -54,7 +54,8 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
     --mount=type=cache,target=/build/target,sharing=locked \
     if [ -z "${CARGO_BUILD_JOBS:-}" ]; then unset CARGO_BUILD_JOBS; fi \
  && cargo build --release -p transcoder \
- && cp /build/target/release/transcoder /usr/local/bin/transcoder-bin
+ && cp /build/target/release/transcoder /usr/local/bin/transcoder-bin \
+ && cp /build/target/release/preencode-plan /usr/local/bin/preencode-plan-bin
 
 # ---------------------------------------------------------------------------
 # whisper.cpp for spoken-language identification (src/langid.rs, media-core's
@@ -134,6 +135,9 @@ RUN apt-get update \
 # From the persisted copy made in the builder (the `target/` cache mount that
 # produced it is ephemeral and not present in the builder layer).
 COPY --from=builder /usr/local/bin/transcoder-bin /usr/local/bin/transcoder
+# The nightly pre-encode queue refresh, run from the host's cron through
+# `docker exec` (scripts/preencode-refresh.sh). It opens no socket.
+COPY --from=builder /usr/local/bin/preencode-plan-bin /usr/local/bin/preencode-plan
 # Language identification (see the whisper stage): binary and model, read-only.
 COPY --from=whisper /usr/local/bin/whisper-cli /usr/local/bin/whisper-cli
 COPY --from=whisper /opt/whisper /opt/whisper

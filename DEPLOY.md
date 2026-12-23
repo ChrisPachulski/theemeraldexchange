@@ -281,6 +281,15 @@ Rollout in two steps, so there is a baseline to compare against:
    transcode slot and gets out of the way of any playback session: a software
    encode is paused, a GPU encode is aborted and retried later.
 
+`queue.json` is rewritten every night at 00:40 by a cron line the deploy
+installs (`scripts/preencode-refresh.sh`): the host exports the watch history
+read-only and pipes it to `preencode-plan` inside the transcoder container,
+which replaces the queue atomically. Set the window to open after 00:40. It
+queues only for client caps recorded in `plays.jsonl`, so the queue stays empty
+until step 1 has seen a play; `/var/log/exchange-preencode.log` says what each
+run queued and why. Details and the offline replay:
+`scripts/preencode-predictor.md`.
+
 To turn it off, unset `TRANSCODER_PREENCODE_DIR` and redeploy; the directory can
 then be deleted. Deleting `entries/` at any time is safe too: a missing title is
 just a normal live transcode.

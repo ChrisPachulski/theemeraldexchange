@@ -477,5 +477,8 @@ jobs:
       - name: Watch-history export test
         run: scripts/test-export-watch-history.sh
 
+      - name: Pre-encode queue refresh test
+        run: scripts/test-preencode-refresh.sh
+
       - name: Exposure monitor test
         run: scripts/test-exposure-monitor.sh

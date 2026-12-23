@@ -40,11 +40,13 @@ What the databases do not record, and what stands in for it:
 - **When a play began.** Derived: a finished play is taken to have run the
   file's length, a part-watched one its position.
 
-The pre-encode store logs `(file_id, caps profile, timestamp)` for each
-transcode session from now on. Pass that log with `--transcode-log` (lines of
-`{"type":"transcode","file_id":7,"profile":"web_h264","at":1766000000}`): a
-line beside a recorded play gives that play its real profile, and the member's
-assumed profile follows what their plays mostly used.
+The transcoder records the caps each play really sent in `plays.jsonl` in the
+store directory (no member id in it). Pass it to the replay as
+`--transcode-log plays.jsonl`: a line beside a recorded play of the same file
+gives that play its real profile, and a member is then scored with the profile
+their plays mostly used. The named profiles (`web_h264`, `web_hevc`,
+`apple_native`) are stand-ins for the replay only, modelled on what the web
+client's probe and the Apple apps send. They are never written to a queue.
 
 ## Producing the export (on the NAS)
 
@@ -82,30 +84,56 @@ second), `--assume-profile web_h264|web_hevc|apple_native`, `--transcode-log`.
 `run demo` runs both synthetic households end to end. `run synth --household
 unpredictable --out x.jsonl` writes one as an export.
 
-### Tonight's queue
+## The nightly refresh (nothing to run by hand)
 
-```sh
-scripts/export-watch-history.sh --paths paths.tsv > watch-history.jsonl
-run plan --history watch-history.jsonl --paths paths.tsv --config tuned.json \
-  --store store.json --budget-gb 100 --out queue.json
+`scripts/deploy-nas.sh` installs one cron line on the NAS:
+
+```
+40 0 * * * /mnt/user/appdata/exchange-backend/scripts/preencode-refresh.sh >> /var/log/exchange-preencode.log 2>&1
 ```
 
-`paths.tsv` holds real paths and is not part of the export; keep it on the NAS.
-`store.json` is the store's entries (`file_id`, `profile`, `bytes`,
-`created_at`). The queue:
+`preencode-refresh.sh` runs `export-watch-history.sh --grant-rows` on the host
+(read-only on the databases) and pipes it to `preencode-plan` inside the
+transcoder container (`docker exec -i exchange-transcoder preencode-plan`).
+`preencode-plan` reads `plays.jsonl` and the stored entries in
+`TRANSCODER_PREENCODE_DIR`, and replaces `queue.json` there with a temp file
+and a rename. It opens no socket and writes nothing else. While
+`TRANSCODER_PREENCODE_DIR` is unset, or the container is down, the script does
+nothing.
 
-```json
-{"schema": 1, "generated_at": 1766361600, "budget_bytes": 100000000000,
- "jobs":  [{"file_id": 7, "source_path": "/media/...", "profile": "web_h264", "priority": 9.4}],
- "keep":  [{"file_id": 5, "profile": "web_h264", "bytes": 700000000, "priority": 3.1}],
- "evict": [{"file_id": 2, "profile": "web_h264", "reason": "cold", "priority": 0.0}]}
-```
+It runs on the host because that is where `media.db` and `sqlite3` are; the
+planner runs in the container because that is where the store is mounted and
+the binary lives. The transcoder gets no database, no new mount and no new
+port.
 
-`jobs` are in encode order and fit both the budget and the window. `priority`
-is the probability of a transcoding play in the next few days times the seconds
-of waiting it saves, per GB; the store evicts lowest first. `evict` reasons:
-`cold` (watched, or interest decayed), `aged_out`, `displaced` (room needed for
-a better job), `gone` (file left the library).
+What ends up in `queue.json` (the format is `preencode/types.rs`):
+
+- Every title the predictor wants in the store, the ones already encoded
+  included. The store ranks an entry the queue does not list below everything
+  else, so a wanted title must stay listed; a watched one drops out and is the
+  first to go when room is needed. The store enforces the budget
+  (`TRANSCODER_PREENCODE_MAX_GB`) and the worker the nightly limits.
+- `profile`: caps a client really sent, copied from `plays.jsonl`. Each member
+  gets the profile their logged plays mostly used; a member with no logged
+  play gets the household's most used one. Until `plays.jsonl` has its first
+  line there is no known profile and **the queue is empty**; the log says so.
+  Step 1 of the rollout in `DEPLOY.md` (directory set, no window) is what
+  fills it.
+- `file`: the `media_files` row as media-core sends it at Play, from the
+  export's `grant_row` lines. The worker fingerprints the encode from this row
+  and the caps, so both must be what a grant carries.
+
+`--grant-rows` output holds paths and track titles. It lives in a private temp
+file for the length of the run,
+and is not the shareable export.
+
+An old queue is harmless: the worker skips a title whose file is gone and the
+store never serves an entry whose source changed. If the export fails, the
+queue is left as it is.
+
+Tuned settings: put the `tuned.json` from `tune` in the store directory as
+`predict.json` and the refresh uses it. To see what a refresh would queue
+without changing anything: `scripts/preencode-refresh.sh --dry-run`.
 
 ## Reading the output
 
@@ -131,3 +159,5 @@ percent whatever the budget, and the right conclusion is not to pre-encode.
 
 The seconds of waiting saved (12 s for a re-encode, 2 s for a remux) and the
 encode speed are assumptions until measured on the NAS; both are settings.
+`/health` on the transcoder reports the real share of plays served
+pre-encoded and the time to first segment for both kinds.
