@@ -381,7 +381,7 @@ async fn claim(
         && body
             .get("allow_admin")
             .and_then(Value::as_bool)
-            .unwrap_or(p.device.is_some() && body.get("allow_admin").is_none());
+            .unwrap_or(false);
     // Guarded on claimed_sub so two racing claims cannot both bind.
     let bound = sqlx::query(
         "UPDATE device_link_codes SET claimed_sub = ?, claimed_username = ?, claimed_role = ?, \
