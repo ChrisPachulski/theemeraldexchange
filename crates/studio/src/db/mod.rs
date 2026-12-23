@@ -242,20 +242,25 @@ mod tests {
     /// none of its loading statements reads through the whole tenant.
     #[tokio::test]
     async fn billing_loads_use_indexes() {
-        use super::billing::{INDEX, JOBS, LINKS, RECORDS};
+        use super::billing::{DROP_JOBS, INDEX, JOBS, LINKS, NAMED, RECORDS};
         use sqlx::Row;
         let dir = tempfile::tempdir().unwrap();
         let db = super::Db::open(&dir.path().join("t.db")).await.unwrap();
-        for sql in [INDEX, JOBS, LINKS, RECORDS] {
+        for sql in [DROP_JOBS, INDEX, JOBS, LINKS, NAMED, RECORDS] {
             let rows = sqlx::query(sqlx::AssertSqlSafe(format!("EXPLAIN QUERY PLAN {sql}")))
                 .fetch_all(&db.pool)
                 .await
                 .unwrap();
             let steps: Vec<String> = rows.iter().map(|r| r.get("detail")).collect();
-            let on_billing: Vec<_> = steps.iter().filter(|s| s.contains("billing_")).collect();
+            let on_billing: Vec<_> = steps
+                .iter()
+                .filter(|s| s.contains("billing_") || s.contains(" i "))
+                .collect();
             assert!(!on_billing.is_empty());
             for s in on_billing {
-                let narrow = ["member=?", "kind=?"].iter().any(|k| s.contains(k));
+                let narrow = ["member=?", "kind=?", "due_at=?"]
+                    .iter()
+                    .any(|k| s.contains(k));
                 assert!(s.starts_with("SEARCH") && narrow, "{s}\n{sql}");
             }
         }

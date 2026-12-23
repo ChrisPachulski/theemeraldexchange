@@ -6,8 +6,10 @@ double-entry ledger that is exact to the cent.
 
 It is a pure library. No network, no database, no clock of its own: every
 command carries the instant it happens, and the whole state is one
-serde-serialisable value (`BillingState`) that the server persists however it
-likes. Money moves through a `PaymentProvider` trait.
+serde-serialisable value (`BillingState`), which a server can also store as
+rows, loading and writing only what a command touches (`src/store.rs`). Money
+moves through a `PaymentProvider` trait. `crates/studio` is the server that
+drives it.
 
 Nothing in this crate has been run against Stripe. See
 [What is assumed, not verified](#what-is-assumed-not-verified).
@@ -20,6 +22,7 @@ Nothing in this crate has been run against Stripe. See
 | `src/model.rs` | State types: tenants, plans, coupons, subscriptions, invoices, charges |
 | `src/ledger.rs` | Double-entry ledger |
 | `src/money.rs`, `src/time.rs` | Integer money and rounding; UTC and anchor arithmetic |
+| `src/store.rs` | The state as rows: tables that may hold only some of their rows, and the difference between two states |
 | `src/provider.rs` | `PaymentProvider` trait and the webhook event shape |
 | `src/sim.rs` | `SimProvider`: deterministic stand-in for Stripe test clocks |
 | `src/stripe.rs` | `StripeProvider` **skeleton**, behind the `stripe` cargo feature |
@@ -42,11 +45,12 @@ engine.set_plan_price(plan, new_amount, effective_at, applies_to_existing)?;
 let film   = engine.create_product(tenant, NewProduct { kind: ProductKind::Rental { duration_secs }, video, amount, .. }, now)?;
 let coupon = engine.create_coupon(tenant, NewCoupon { kind, duration, .. })?;
 
-let member = engine.create_member(&mut provider, tenant, "opaque-ref")?;
+let member = engine.add_member(tenant, "opaque-ref")?;   // the provider hears of them with their first card
 engine.attach_payment_method(&mut provider, member, &PaymentMethodInput { token })?;
 
 let sub = engine.subscribe(&mut provider, member, plan, SubscribeOptions { trial_days, coupon }, at, key)?;
 let sub = engine.import_subscription(&mut provider, member, plan, ImportOptions { next_renewal_at, anchor_day, coupon }, at, key)?;
+engine.update_import(sub, plan, ImportOptions { .. }, at)?;       // correct it before its first charge
 engine.change_plan(&mut provider, sub, other_plan, at, key)?;      // upgrade / downgrade
 engine.cancel(&mut provider, sub, CancelMode::AtPeriodEnd, at, key)?;
 engine.pause(&mut provider, sub, at, key)?;
@@ -70,15 +74,22 @@ How the server should drive it:
 - Call `advance_to(now)` on a timer (a minute is plenty). Every command also
   advances the clock to its own `at` first, so a command issued on the exact
   second of a renewal sees the renewed subscription.
-- Persist `engine.state()` after every command and every `advance_to`, in the
-  same transaction as whatever triggered it. Provider calls inside a command
-  carry deterministic idempotency keys (`inv-<id>-attempt-<n>`,
-  `buy-<key>`, `refund-<key>`), so re-running a command after a crash cannot
-  charge twice at a provider that honours idempotency keys.
+- Persist the state after every command and every `advance_to`: all of it, or
+  `engine.state().changes_since(&before)`.
+- **Record a command durably before running it, and if it was cut short run
+  that same command again, at the same instant, before any other.** Provider
+  calls carry keys that follow from the member's own history and the command
+  (`member-<m>-sub-<i>-inv-<n>-attempt-<k>`, `buy-<key>`, `refund-<key>`), so
+  the repeat finds a charge that already happened. Re-running "some command
+  later" is not enough: the charge would be on nobody's books.
+- After every command check `engine.interrupted()`. If it is set, the provider
+  could not say whether something happened (`ProviderError::unknown`): throw
+  the state away and run the command again as above. Stop after the provider's
+  key lifetime (Stripe: 24 hours) and look by hand.
 - Prefix idempotency keys with something per tenant; they share one namespace.
 - `at` may never be earlier than the engine clock (`TimeWentBackwards`).
-- A hard provider failure during a scheduled charge is treated as a failed
-  attempt, and dunning retries it.
+- A refusal by the provider (`ProviderError::new`) during a scheduled charge
+  is a failed attempt, and dunning retries it under a new key.
 - Member references passed to the provider must be opaque ids. No personal
   data and no card data enters this crate; payment methods are tokens.
 
@@ -155,6 +166,22 @@ Every rule here is implemented twice, once in Rust and once in
   invoice that opens a trial does not use it up), and is used up when that
   invoice is finalised, even if the payment then fails.
 
+### Amounts too small to charge
+
+Stripe does not charge less than a minimum (0.50 USD, EUR, CAD, AUD; 0.30 GBP;
+50 JPY: `Currency::minimum_charge`). When what an invoice leaves to collect,
+after member credit, is above zero and below it:
+
+- the invoice is paid, nothing is charged, and access is given;
+- the amount moves to the member's balance as a debt (`credit_balance` below
+  zero) and is added to the next invoice, which shows it as a negative
+  `credit_applied`. The books show revenue against `CustomerCredit`;
+- if that next invoice is never paid, the debt is owed again; if there is no
+  next invoice it stays on the balance. It is always less than the minimum.
+
+A rental or purchase has no next invoice, so it cannot be priced below the
+minimum. A plan can.
+
 ### Cancelling, pausing
 
 - At period end: access continues to the period end, then the subscription
@@ -170,6 +197,9 @@ Every rule here is implemented twice, once in Rust and once in
 
 ### Failed payments
 
+- A member without a payment method is not sent to the provider. The attempt
+  fails with `no_payment_method` and dunning runs as for a decline
+  (`Engine::needs_payment_method` says so beforehand).
 - `DunningPolicy { retry_days, end }`: `retry_days[i]` days after attempt `i`
   comes attempt `i + 1`. The total must be 27 days or less. While an invoice
   is unpaid the subscription is `PastDue` and gives no access. A recovered
@@ -191,6 +221,9 @@ Every rule here is implemented twice, once in Rust and once in
   day when the known renewal date is a clamped one (anchor 31, next renewal
   28 February: then 31 March, 30 April ...). Changing plan before the first
   charge swaps the plan without proration.
+- `update_import` corrects the date, billing day, plan and price of an imported
+  subscription as if it had been imported that way. From the renewal instant
+  on, processed or not, it is refused. It charges nothing and runs nothing.
 
 ### Rentals and purchases
 
@@ -284,7 +317,9 @@ anchor and bill immediately, leaving the subscription past due on failure;
 `repeating` coupons apply inside a window measured from when the coupon was
 applied; `once` applies to the first invoice; custom retry schedules count days
 from the previous attempt; cancel-at-period-end still collects pending
-prorations; an immediate cancel does not prorate; `pause_collection` with
+prorations; an invoice below the minimum charge is marked paid and carried
+(`invoice_too_small`; read 2026-12-23, with the minimums and the 24-hour life
+of idempotency keys); an immediate cancel does not prorate; `pause_collection` with
 `void` keeps the cycle and voids invoices; negative totals become customer
 credit for the next invoice, restored when an invoice is voided.
 
@@ -304,7 +339,9 @@ money depends on it:
    (inferred from the general anchor rule).
 7. Member credit absorbed by an invoice that ends uncollectible is given back
    (documented for void; assumed for uncollectible).
-8. Refunds do not return the processor's fee; whether a won dispute returns the
+8. The minimum charge is that of the plan's currency. An account that settles
+   in another currency has that one's minimum, converted.
+9. Refunds do not return the processor's fee; whether a won dispute returns the
    dispute fee is a provider setting (`SimConfig::return_dispute_fee_on_win`).
 
 Deliberately different from Stripe:
@@ -313,10 +350,6 @@ Deliberately different from Stripe:
   it. The engine charges at the boundary instant.
 - Stripe leaves an unpaid first invoice `incomplete` for 23 hours. The engine
   ends the sign-up at once.
-- Stripe does not charge amounts under its minimum (0.50 USD); it marks the
-  invoice paid and carries the amount to the next one. The engine charges any
-  positive amount. A real provider would reject those charges, so this must be
-  handled before going live.
 - Stripe lets the merchant decide about access while collection is paused.
   Here a void period gives no access, and resuming in one restarts the cycle.
 - Stripe keeps pending prorations on the customer after an immediate cancel;
@@ -353,11 +386,11 @@ export CARGO_TARGET_DIR=/path/to/a/private/target
 
 | Command | What it checks |
 | --- | --- |
-| `cargo test -p studio-billing` | Unit tests, 22 hand-checked Stripe cases, 12 engine-rule tests, 11 property tests, and `sim_small` (3 x 400 accounts against the oracle). Needs `python3` |
+| `cargo test -p studio-billing` | Unit tests, 22 hand-checked Stripe cases, 12 engine-rule tests, 11 tests of what the server relies on (`tests/server_rules.rs`), 11 property tests, and `sim_small` (3 x 400 accounts against the oracle). Needs `python3` |
 | `cargo test -p studio-billing --release -- --ignored sim_10k` | **The full check**: 10,000 accounts, 50 tenants, 24 months, against the oracle. Prints accounts, invoices, total charged, mismatches, runtime. `SIM_SEED=n` changes the seed |
 | `cargo run -p studio-billing --release --bin sim_10k -- [--seed n] [--accounts n] [--tenants n] [--months n] [--out file]` | The same check as a binary; exits 1 on any mismatch |
 | `python3 crates/studio-billing/oracle/oracle.py dump.json --show 17` | What the oracle expects for account 17, next to what the engine did |
-| `python3 crates/studio-billing/oracle/mutation_check.py` | Plants 21 bugs in the engine one at a time, re-runs a 3,000-account simulation for each, and reports whether the oracle caught it (all 21 were caught when this was written). It edits and restores `src/*.rs`, so run it on a clean tree |
+| `python3 crates/studio-billing/oracle/mutation_check.py` | Plants 24 bugs in the engine one at a time, re-runs a 3,000-account simulation for each, and reports whether the oracle caught it (all 24 were caught when this was written). It edits and restores `src/*.rs`, so run it on a clean tree |
 | `cargo test -p studio-billing --features stripe` | Adds the Stripe skeleton's request-shape tests |
 | `cargo clippy -p studio-billing --all-targets` and `cargo fmt -p studio-billing --check` | Lints |
 
@@ -366,7 +399,9 @@ export CARGO_TARGET_DIR=/path/to/a/private/target
 `scenario::generate` is seeded and deterministic. Accounts sign up at random
 instants biased toward the 29th, 30th, 31st, leap day, midnight and 23:59:59;
 with and without trials and coupons; some are imported with an existing
-renewal date (some with a 31st anchor and a clamped date). They switch plans
+renewal date (some with a 31st anchor and a clamped date), and some of those
+are imported again with other terms, before, on and after the first charge.
+Some plans and coupons leave less than the smallest charge. They switch plans
 mid-cycle (same and different interval), cancel both ways, pause and resume,
 change cards, retry invoices, rent and buy, get refunded in full and in part,
 and get disputed. Cards decline in windows, expire (some on the exact second

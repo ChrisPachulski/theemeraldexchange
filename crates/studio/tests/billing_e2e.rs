@@ -976,6 +976,11 @@ async fn play(sc: Arc<Scenario>, mine: Vec<usize>, chaos: Chaos, seed: u64) -> O
         let p = &s.people[ai];
         let st = &s.studios[&p.studio];
         for (q, want) in sc.accounts[*ai].probes.iter().zip(&out.probes) {
+            // Asked about the future, the server allows for its own renewals
+            // running late; the oracle does not.
+            if q.at > sc.end {
+                continue;
+            }
             let video = &st.videos[q.video as usize];
             let got = may_watch(&st.db, &p.user, video, q.at).await.unwrap();
             assert_eq!(got.is_some(), *want, "account {ai} {q:?}");

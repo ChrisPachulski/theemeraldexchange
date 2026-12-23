@@ -30,8 +30,13 @@ your hosts file, or use the dev header:
 `curl -H 'X-Studio-Tenant: pulse' http://localhost:8787/api/branding`.
 
 In each tenant: `owner@...` can use `/admin` (upload, publish, look, members,
-usage); `member@...` has a subscription and can watch everything; `guest@...`
-has none and can watch only free titles. Stillwater's catalogue is members
+plans and prices, billing, usage); `member@...` has a subscription and can
+watch everything; `guest@...` has none and can watch only free titles;
+`recovers@...` has a card that will fail at the next renewal and recover on the
+second retry; `imported@...` came from another platform, renews in ten days
+and has no card yet. Payments are simulated and labelled "test mode". As the
+owner, open Admin > Billing and move the billing clock forward to watch
+renewals, the failed card and its recovery. Stillwater's catalogue is members
 only; the other two can be browsed by anyone. The operator page is at
 `http://localhost:8787/`.
 
@@ -55,6 +60,9 @@ cargo run --release -p studio -- serve
 | `STUDIO_X264_PRESET` | Encoder speed/quality | `veryfast` |
 | `STUDIO_MAX_UPLOAD_BYTES` | Largest source file | 20 GiB |
 | `STUDIO_AUTH_RATE_MAX`, `STUDIO_AUTH_RATE_WINDOW_SECS` | Sign-in attempts per window | 10 per 300 s |
+| `STUDIO_PAYMENTS` | `none` or `test`. `test` (simulated) is refused unless `STUDIO_DEV` is on | `none`; in dev mode `test` |
+| `STUDIO_BILLING_TICK_SECS` | Seconds between rounds of the billing timer | 30 |
+| `STUDIO_PLATFORM_FEE_BPS`, `STUDIO_PLATFORM_FEE_MONTHLY` | What the platform keeps: basis points of each charge, and a fixed amount a month in cents. Fixed for a tenant when it first bills | 0 |
 | `STUDIO_LOG` | Log filter (logs are JSON lines on stderr) | `info` |
 
 It expects TLS to be terminated in front of it by a proxy that passes the
@@ -118,9 +126,64 @@ needs no database query. Tokens last the film's length plus an hour (at
 least 1 hour, at most 12).
 
 **Entitlements.** `Entitlements::can_watch(tenant, member, video, at)` in
-`src/entitlements.rs`. The in-crate rule: free titles for anyone who may see
-the catalogue; staff see everything; members need an active subscription
-whose next renewal instant is still ahead, or an unexpired rental.
+`src/entitlements.rs`: free titles for anyone who may see the catalogue; staff
+see everything; access given by staff until it runs out; otherwise the billing
+engine decides (a paid period, trial, rental or purchase that stands at that
+second). A renewal the server has not got to yet does not lock out a member in
+good standing for the first 24 hours; one that was declined does at once.
+
+## Billing
+
+Members choose a plan, change it, cancel (now or at the end of the period),
+pay a failed invoice, rent or buy a title, and see their invoices. Staff set
+plans and prices, see every member's billing, refund, cancel, and see the
+books; the owner pays out. The rules (proration, retries, trials, the ledger)
+are those of [`crates/studio-billing`](../studio-billing/README.md).
+
+**Providers.** `billing::payments::Payments` is what the server needs from a
+payment provider. The only one built is the engine's simulator (`test`), which
+writes what it did to its own log per tenant (`test-payments/`), so that it
+behaves like an outside service when this server crashes. With `none` there is
+no checkout: the routes answer `payments_unavailable`, the pages say so, and
+nothing is simulated. Imported members, renewal dates and cancelling still
+work. A Stripe provider would implement that trait around the engine's
+`StripeProvider` skeleton and pass `Billing::with_provider`.
+
+**Card numbers** are never accepted. A payment method is a provider's token; in
+test mode it is one of four named test cards, and anything else is refused
+before it is logged or stored.
+
+**Exactly once.** One command at a time per tenant (`src/billing/mod.rs`):
+
+1. the command and its instant are committed to `billing_pending`, fsynced;
+2. the engine runs it in memory and calls the provider, with keys that follow
+   from the command and the stored state;
+3. what changed is written and the record removed, in one transaction that
+   also checks nobody else wrote in between;
+4. the caller is answered.
+
+If the server dies or the provider's answer is lost between 1 and 3, that
+command is run again, as it was, before anything else happens to that tenant's
+billing: by the next command, or by the timer, whose first round is at start-up.
+A charge that did happen is found by its key; one that did not is made. The
+caller is told `payment_pending`, not that it failed. If the answer was lost
+after 3, the same `request_id` returns it. A caller that disconnects does not
+interrupt the work. A command interrupted for longer than the provider
+remembers keys is not repeated: it stays, staff see since when, and billing of
+that tenant waits for a person.
+
+**Storage.** One engine state per tenant, reached only through `TenantDb`
+(`src/db/billing.rs`). It is stored as rows; a command loads the plans and the
+records of the members it touches and writes the rows it changed, so its cost
+does not grow with the studio. Provider keys carry the tenant id.
+
+**The timer** runs every 30 seconds: interrupted commands, then renewals,
+retries and monthly fees that are due, 50 per transaction. Each is booked at
+the instant it was due. A suspended tenant's renewals wait.
+
+**Failed renewals** are tried again 3, 5 and 7 days apart; then the
+subscription ends and the member is shown as "ended, not paid". Disabling an
+account stops its billing.
 
 ### What is public by design
 
@@ -158,6 +221,12 @@ Area is who the route is for; the handler's extractor enforces it.
 | POST | `/api/videos/{id}/progress` | Member |
 | GET | `/api/account` | Member |
 | POST | `/api/account/password` | Member |
+| GET | `/api/billing`, `/api/billing/invoices` | Member (their own) |
+| PUT | `/api/billing/payment-method` | Member |
+| POST, PATCH | `/api/billing/subscription` | Member (start; change plan) |
+| POST | `/api/billing/subscription/cancel` | Member |
+| POST | `/api/billing/pay` | Member (their open invoice) |
+| POST | `/api/videos/{id}/buy` | Member (rent or buy) |
 | GET | `/media/thumb/{id}` | Public (same as catalogue) |
 | GET | `/media/hls/{token}/{*path}` | Media (signed URL) |
 | GET, POST | `/api/admin/videos` | Staff |
@@ -173,9 +242,17 @@ Area is who the route is for; the handler's extractor enforces it.
 | POST | `/api/admin/members/{id}/claim-link` | Staff |
 | PUT | `/api/admin/members/{id}/subscription` | Staff |
 | PUT | `/api/admin/members/{id}/rentals/{video_id}` | Staff |
-| GET | `/api/admin/plans` | Staff |
-| POST | `/api/admin/plans` | Owner |
-| PATCH | `/api/admin/plans/{id}` | Owner |
+| GET, POST | `/api/admin/plans` | Staff |
+| PATCH | `/api/admin/plans/{id}` | Staff |
+| GET | `/api/admin/offers` | Staff |
+| PUT | `/api/admin/videos/{id}/pricing` | Staff |
+| GET | `/api/admin/billing` | Staff |
+| GET | `/api/admin/billing/payouts` | Staff |
+| POST | `/api/admin/billing/payouts` | Owner |
+| POST | `/api/admin/billing/clock` | Owner (dev and demo; 404 elsewhere) |
+| GET | `/api/admin/members/{id}/billing` | Staff |
+| POST | `/api/admin/members/{id}/billing/refund` | Staff |
+| POST | `/api/admin/members/{id}/billing/cancel` | Staff |
 | GET | `/api/admin/branding` | Staff |
 | PUT | `/api/admin/branding` | Owner |
 | PUT | `/api/admin/branding/logo` | Owner |
@@ -185,7 +262,7 @@ Area is who the route is for; the handler's extractor enforces it.
 | PATCH | `/api/platform/tenants/{id}` | Platform |
 | POST | `/api/platform/tenants/{id}/import` | Platform |
 
-52 method and path pairs. Routes can only be registered through
+69 method and path pairs. Routes can only be registered through
 `RouteSet::add` in `src/routes.rs`, which adds to the router and to the
 inventory in the same call; a unit test fails if a route is registered any
 other way.
@@ -224,7 +301,7 @@ The browser player is hls.js 1.6.19 (light build), vendored in
   "videos": [{"source_id": "v-1", "title": "...", "description": "...", "free": false, "published": true, "publish_at": null, "tags": ["..."]}],
   "plans": [{"source_id": "p-1", "name": "...", "price_cents": 1900, "currency": "USD", "interval": "month"}],
   "members": [{"source_id": "m-1", "email": "...", "name": "..."}],
-  "subscriptions": [{"source_id": "s-1", "member_source_id": "m-1", "plan_source_id": "p-1", "status": "active", "next_renewal_at": 1800000000}]
+  "subscriptions": [{"source_id": "s-1", "member_source_id": "m-1", "plan_source_id": "p-1", "status": "active", "next_renewal_at": 1800000000, "anchor_day": null}]
 }
 ```
 
@@ -233,7 +310,21 @@ document again creates nothing. It runs in one transaction. A member whose
 email already has an account is linked to it, keeping that account's password
 and role. Imported members have no password; staff give them a one-time
 set-password link. Unknown fields, including any `tenant_id`, are ignored.
-The function is `TenantDb::import`. Video files are not part of the document:
+The function is `TenantDb::import`.
+
+An active subscription on a monthly or yearly plan with a price becomes a
+subscription of the billing engine: access now, first charge exactly at
+`next_renewal_at` (`anchor_day` keeps a billing day of 31 when that month was
+short). Importing again corrects date, plan and price until the first charge;
+from that instant on, and once a member has cancelled here, the document is
+ignored for it. An import never charges anyone and never contacts the
+provider. The answer's `attention` lists, by position in the document,
+subscriptions that will not renew here and why (no future date, a plan without
+a price, already billed here). Members without a payment method are listed on
+the billing page beforehand, become "needs a card" at the renewal instant, and
+continue on the same cycle once they pay.
+
+Video files are not part of the document:
 they are uploaded per video afterwards.
 
 ## Checks
@@ -279,7 +370,12 @@ traversal path; and the import endpoint naming B throughout. It asserts:
   and every operator route answers 401 or 404 to a tenant owner, on every
   host.
 
-Last run: 52 routes; all 301 path and method pairs; 165,030 requests; 0
+Both tenants have billing history with canaries in it (payment token, request
+keys, plan name, and prices that occur nowhere else, so that they would show in
+an invoice, a total or a payout), and one pass carries out real billing in A
+from sign-up to payout while watching for B's.
+
+Last run: 69 routes; all 406 path and method pairs; 223,363 requests; 0
 leaks; 0 changes to B.
 
 To check that the sweep can fail, isolation was broken on purpose three
@@ -296,7 +392,28 @@ owner of each tenant) on both hosts, three at a time in parallel. After every
 response: nothing of the other tenant's on this host; staff-only data only to
 this tenant's owner; catalogue data only to this tenant's accounts unless it
 is public; a session from the other tenant is nobody. At the end: no write
-landed in the other tenant. Last run: 150 cases, 9,121 requests, 0 leaks.
+landed in the other tenant. Last run: 150 cases, 8,561 requests, 0 leaks.
+
+**Billing.** `tests/billing.rs`: every item of the Billing section over HTTP.
+`tests/billing_crash.rs`: seven commands stopped at six points each, with a
+client that asks again and one that never does (84 runs); a real process killed
+with `abort()` 24 times; two servers on one database; expired keys. After each,
+the provider's own record of charges must equal the books.
+`tests/billing_e2e.rs`: a generated scenario played through this server (its
+router, database, timer and import) with restarts, crashes and lost answers,
+then every invoice, charge, balance and entitlement compared with the Python
+oracle. A small one runs with the ordinary tests; the full ones:
+
+```
+cargo test -p studio --release --test billing_e2e -- --ignored --nocapture
+```
+
+E2E_NUMBERS
+
+To check that these tests can fail, the crash handling was broken on purpose
+twice, one at a time: not recording the command before calling the provider,
+and treating a lost answer as a failed attempt. Both suites failed both times
+(charges at the provider that were not on the books). Reverted.
 
 **Other tests.** `tests/auth.rs` (cookie flags, tenant-bound sessions,
 enumeration, CSRF, rate limits, one-time links, roles, operator, host
@@ -336,9 +453,21 @@ per-transaction tenant setting would then be a second fence behind
 
 ## Not built yet
 
-- Payments. There is no checkout: subscriptions and rentals are set by staff
-  or by the import. `crates/studio-billing` is not wired in;
-  `SimpleEntitlements` stands in for it.
+- Real payments. Only the simulated provider exists; nothing has been run
+  against Stripe. A Stripe provider also needs its card form, 3-D Secure, a
+  webhook route with signature checks (the service accepts events, no route
+  does), a way to look up an unknown outcome, and one connected account per
+  tenant.
+- Undoing a cancellation before the period ends; coupons and pausing (the
+  engine has them, there are no routes or screens); tax; receipts by mail.
+- One currency per tenant: that of its first priced plan. Plans in another
+  currency are not for sale.
+- While a provider does not answer, all billing of that tenant waits, including
+  cancelling. Charges are made one after another per tenant.
+- A server that was down for weeks catches up at once: several retries, or
+  several renewals, of one member in a row. The same when a suspended tenant
+  is switched on again.
+- Answered request ids and ledger entries are kept for good.
 - The mover is not wired in. The import endpoint exists and is tested with
   hand-written documents only.
 - Email. No verification, password-reset or invitation mail is sent; staff
@@ -353,8 +482,8 @@ per-transaction tenant setting would then be a second fence behind
 - Rate limits are in memory, per process. Host lookups are not cached.
 - Subtitles, multiple audio tracks, DRM, download for offline, resumable
   uploads, and upload from the browser of files too large for one request.
-- Admin page: collections, plans, schedules, thumbnails and rentals have API
-  routes but no screens. Operator page: custom domains and import are API
+- Admin page: collections, schedules, thumbnails and staff-given rentals have
+  API routes but no screens. Operator page: custom domains and import are API
   only. Neither page has been tested in Safari or Firefox; Chrome only.
 - Tenant deletion and data export. Suspension exists; deletion does not.
 - Packaging quality: one fixed ladder, software H.264 only, no per-title

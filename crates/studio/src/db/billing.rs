@@ -380,6 +380,11 @@ pub(super) const LINKS: &str = "SELECT kind, key, engine_id FROM billing_links W
      UNION ALL SELECT kind, key, engine_id FROM billing_links WHERE tenant_id = ?1 AND kind = 'offer' AND key IN (SELECT value FROM json_each(?3)) \
      UNION ALL SELECT kind, key, engine_id FROM billing_links WHERE tenant_id = ?1 AND kind = 'import' AND key IN (SELECT value FROM json_each(?4))";
 const LINKS_ALL: &str = "SELECT kind, key, engine_id FROM billing_links WHERE tenant_id = ?1 AND ?2 = ?2 AND ?3 = ?3 AND ?4 = ?4";
+/// CROSS JOIN: the names first, then one row for each.
+pub(super) const NAMED: &str = "SELECT i.kind, i.key, i.member, i.doc FROM json_each(?2) j CROSS JOIN billing_index i \
+     WHERE i.tenant_id = ?1 AND i.kind = json_extract(j.value, '$[0]') AND i.key = json_extract(j.value, '$[1]')";
+pub(super) const DROP_JOBS: &str = "DELETE FROM billing_jobs WHERE tenant_id = ?1 AND (due_at, job) IN \
+     (SELECT json_extract(value, '$[0]'), json_extract(value, '$[1]') FROM json_each(?2))";
 pub(super) const JOBS: &str = "SELECT due_at, job, member FROM billing_jobs INDEXED BY billing_jobs_member WHERE tenant_id = ?1 AND member IS NOT NULL AND member IN (SELECT value FROM json_each(?2))";
 const JOBS_ALL: &str =
     "SELECT due_at, job, member FROM billing_jobs WHERE tenant_id = ?1 AND ?2 = ?2";
@@ -544,14 +549,7 @@ impl TenantDb {
             }
         };
         if !names.is_empty() {
-            let rows = self
-                .q("SELECT i.kind, i.key, i.member, i.doc FROM json_each(?2) j \
-                    JOIN billing_index i ON i.tenant_id = ?1 \
-                      AND i.kind = json_extract(j.value, '$[0]') AND i.key = json_extract(j.value, '$[1]') \
-                    WHERE i.tenant_id = ?1")
-                .bind(json(&names)?)
-                .fetch_all(&mut *c)
-                .await?;
+            let rows = self.q(NAMED).bind(json(&names)?).fetch_all(&mut *c).await?;
             for r in &rows {
                 members.extend(r.get::<Option<i64>, _>("member"));
                 entry(r);
@@ -781,8 +779,7 @@ impl TenantDb {
         }
         if !jobs_removed.is_empty() {
             let rows: Vec<_> = jobs_removed.iter().map(|j| (j.due_at, &j.job)).collect();
-            self.q("DELETE FROM billing_jobs WHERE tenant_id = ?1 AND (due_at, job) IN \
-                    (SELECT json_extract(value, '$[0]'), json_extract(value, '$[1]') FROM json_each(?2))")
+            self.q(DROP_JOBS)
                 .bind(json(&rows)?)
                 .execute(&mut *c)
                 .await?;
