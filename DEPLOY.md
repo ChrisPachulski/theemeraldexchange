@@ -628,6 +628,42 @@ The image does NOT bake an operator holdout in — it's household history,
 not source code. Grow it as `rec_log` + `rec_outcomes` accumulate; the
 optimizer's evaluation only gets sharper as the set grows.
 
+### Impression ids and the funnel
+
+Every `/score` response mints an impression id. The gateway logs it on the
+`rec_log` rows of the picks it serves, each strip card carries it, and the
+SPA sends it back with a card's click, add, like or dislike and with the
+visibility report (`rec_log.seen_at`, set once a card is at least half on
+screen). `/metrics/funnel` (admin: `/api/recommender/metrics`) then splits
+its rates by `model_version`, over seen picks wherever visibility data
+exists. Rows logged before migration `0009`, and outcomes from a client that
+sent no id, keep the old last-touch attribution; the funnel counts them
+(`attribution`, `legacy_rows`, `legacy_attributed_outcomes`) and lists a
+caveat only while such rows are inside the window.
+
+### Interleaving a challenger (owner opt-in)
+
+Off by default, and nothing in the service turns it on: the optimizer never
+sets the flag, and flagging a challenger does not change which config is
+active. To let a second, inactive `model_config` share the strip with the
+active one (team-draft: the arms alternate picks, each credited to the arm
+that drafted it), the owner flags exactly one row by hand, with any SQLite
+client that can reach the file (the `sqlite3` CLI shown here):
+
+```bash
+# Pick a non-active version, then (one challenger at a time):
+sqlite3 /mnt/user/appdata/exchange-backend/recommender-db/exchange.db \
+  "UPDATE model_config SET challenger = 1 WHERE version = '<version>' AND active = 0"
+# Stop:
+sqlite3 /mnt/user/appdata/exchange-backend/recommender-db/exchange.db \
+  "UPDATE model_config SET challenger = 0"
+```
+
+While a challenger is flagged `/score` runs both rankers (roughly twice the
+scoring time) and the funnel adds `by_arm` and `arm_comparison`: arm `b`
+minus arm `a` in add, click and veto rate with a 95% interval, and how many
+interleaved strips each arm won. Cold-start households are never interleaved.
+
 ### Rolling back
 
 ```bash

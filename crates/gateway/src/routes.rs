@@ -182,9 +182,22 @@ async fn feedback_post(
         .and_then(Value::as_str)
         .unwrap_or_default()
         .to_string();
+    // The suggestion card's impression, when the dot was on one.
+    let Ok(impression_id) = recommender::impression_id_field(body.get("impressionId")) else {
+        return err(StatusCode::BAD_REQUEST, "invalid_impressionId");
+    };
     let caller = Caller::new(&p, &headers);
     locked(&st, kind, id, move |st| async move {
-        set_signal(&st, &caller, kind, id, signal, &title).await
+        set_signal(
+            &st,
+            &caller,
+            kind,
+            id,
+            signal,
+            &title,
+            impression_id.as_deref(),
+        )
+        .await
     })
     .await
 }
@@ -218,6 +231,7 @@ async fn set_signal(
     id: u64,
     signal: Signal,
     title: &str,
+    impression_id: Option<&str>,
 ) -> Result<(), StoreError> {
     let (feedback, rejections) = (&st.stores.feedback, &st.stores.rejections);
     let sub = caller.principal.session.sub.as_str();
@@ -282,7 +296,7 @@ async fn set_signal(
         if let Some(op) = opposite {
             recommender::post_clear_feedback(st, sub, kind, id, Some(op.as_str()), c);
         }
-        recommender::post_feedback(st, sub, kind, id, signal.as_str(), c);
+        recommender::post_feedback(st, sub, kind, id, signal.as_str(), impression_id, c);
         match signal {
             Signal::Dislike => recommender::post_rejection(st, kind, id, c),
             Signal::Like if veto_cleared => recommender::post_clear_rejection(st, kind, id, c),

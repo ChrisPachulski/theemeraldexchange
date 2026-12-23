@@ -446,6 +446,68 @@ async fn toggles_clear_the_mirrored_opposite_signal() {
 }
 
 #[tokio::test]
+async fn a_dot_on_a_suggestion_card_names_its_impression() {
+    const IMP: &str = "0123456789abcdef0123456789abcdef";
+    let rec = FakeRecommender::start().await;
+    let t = setup(&[
+        ("USE_LOCAL_RECOMMENDER", "1"),
+        ("RECOMMENDER_EVENT_SECRET", "rec-secret"),
+        ("RECOMMENDER_URL", &rec.url),
+    ])
+    .await;
+    let guest = member(&t.st, ALICE, "guest", "user").await;
+    let dot = |signal: &str, id: Value| {
+        let body = json!({ "type": "movie", "tmdbId": 77, "title": "X", "signal": signal, "impressionId": id });
+        t.call("POST", "/api/feedback", Some(&guest), Some(body))
+    };
+    assert_eq!(dot("like", json!(IMP)).await.status, 200);
+    let calls = rec.settle().await;
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0].body,
+        json!({ "sub": ALICE, "kind": "movie", "tmdb_id": 77, "signal": "like", "impression_id": IMP })
+    );
+
+    // A malformed id is refused before anything is stored or mirrored.
+    let r = dot("dislike", json!("not-an-id")).await;
+    assert_eq!(
+        (r.status.as_u16(), r.body.as_str()),
+        (400, r#"{"error":"invalid_impressionId"}"#)
+    );
+    assert!(rec.settle().await.is_empty());
+    assert!(t.fb(ALICE).await.movie.disliked.is_empty());
+    assert!(!t.rejected(Kind::Movie, 77).await);
+
+    // The dislike keeps the id on the feedback event only: the clear and the
+    // household veto are not outcomes of an impression.
+    assert_eq!(dot("dislike", json!(IMP)).await.status, 200);
+    let mut bodies: Vec<(String, Value)> = rec
+        .settle()
+        .await
+        .into_iter()
+        .map(|c| (c.path, c.body))
+        .collect();
+    bodies.sort_by_key(|(p, _)| p.clone());
+    assert_eq!(
+        bodies,
+        vec![
+            (
+                "/events/feedback".into(),
+                json!({ "sub": ALICE, "kind": "movie", "tmdb_id": 77, "signal": "dislike", "impression_id": IMP })
+            ),
+            (
+                "/events/feedback/clear".into(),
+                json!({ "sub": ALICE, "kind": "movie", "tmdb_id": 77, "signal": "like" })
+            ),
+            (
+                "/events/rejection".into(),
+                json!({ "kind": "movie", "tmdb_id": 77 })
+            ),
+        ]
+    );
+}
+
+#[tokio::test]
 async fn no_mirror_without_the_local_recommender() {
     let rec = FakeRecommender::start().await;
     let t = setup(&[("RECOMMENDER_URL", &rec.url)]).await;

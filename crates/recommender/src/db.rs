@@ -20,8 +20,8 @@ macro_rules! migration {
     };
 }
 
-/// The Python service's migration files, byte for byte, so the checksums equal
-/// the ledger prod already holds.
+/// 0001 to 0008 are the Python service's migration files, byte for byte, so
+/// the checksums equal the ledger prod already holds.
 pub const MIGRATIONS: &[(i64, &str, &str)] = &[
     migration!(1, "0001_initial"),
     migration!(2, "0002_rec_log_ts_index"),
@@ -31,6 +31,7 @@ pub const MIGRATIONS: &[(i64, &str, &str)] = &[
     migration!(6, "0006_namespace_sub"),
     migration!(7, "0007_drop_iptv_kinds"),
     migration!(8, "0008_user_feedback_watched"),
+    migration!(9, "0009_impression_id"),
 ];
 
 /// MiniLM-L6 output width.

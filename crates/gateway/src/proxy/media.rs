@@ -252,6 +252,7 @@ async fn proxy(State(st): State<AppState>, req: Request) -> Response {
             kind,
             tmdb_id,
             "watched",
+            None,
             Some(&caller),
         );
     }

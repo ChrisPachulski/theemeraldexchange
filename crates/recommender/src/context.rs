@@ -411,33 +411,52 @@ pub async fn get_active_model_config(pool: &SqlitePool, config: &Config) -> Resu
     )
     .fetch_optional(pool)
     .await?;
-    let Some((version, recipe, params_json)) = row else {
-        return Ok(implicit_default(config));
-    };
+    Ok(row
+        .and_then(|row| usable_model_config("active", "using default recipe", row))
+        .unwrap_or_else(|| implicit_default(config)))
+}
+
+/// The challenger: the one model_config row flagged `challenger = 1` that is
+/// not also the active one, interleaved against it as arm "b". None when no
+/// row is flagged (the default: nothing in the service sets the flag, an
+/// operator opts in by hand) or the flagged row is unusable.
+pub async fn get_challenger_model_config(pool: &SqlitePool) -> Result<Option<ModelConfig>> {
+    let row: Option<(String, String, String)> = sqlx::query_as(
+        "SELECT version, recipe, params_json FROM model_config
+           WHERE challenger = 1 AND active = 0 LIMIT 1",
+    )
+    .fetch_optional(pool)
+    .await?;
+    Ok(row.and_then(|row| usable_model_config("challenger", "not interleaving", row)))
+}
+
+/// A model_config row as a ModelConfig; None (logged) for an unknown recipe
+/// or a params_json that is not a JSON object.
+fn usable_model_config(
+    role: &str,
+    fallback: &str,
+    (version, recipe, params_json): (String, String, String),
+) -> Option<ModelConfig> {
     let Some(r) = recipes::get(&recipe) else {
-        tracing::error!(
-            "active model_config {version} has unknown recipe {recipe:?}; using default recipe"
-        );
-        return Ok(implicit_default(config));
+        tracing::error!("{role} model_config {version} has unknown recipe {recipe:?}; {fallback}");
+        return None;
     };
     let params = match serde_json::from_str::<Value>(&params_json) {
         Ok(Value::Object(m)) => m,
         Ok(other) => {
             tracing::error!(
-                "active model_config {version} params_json is {}; using default recipe",
+                "{role} model_config {version} params_json is {}; {fallback}",
                 py_type_name(&other)
             );
-            return Ok(implicit_default(config));
+            return None;
         }
         Err(_) => {
-            tracing::error!(
-                "active model_config {version} has invalid params_json; using default recipe"
-            );
-            return Ok(implicit_default(config));
+            tracing::error!("{role} model_config {version} has invalid params_json; {fallback}");
+            return None;
         }
     };
     let clean = sanitize_model_params(r.defaults, &params, &version);
-    Ok((version, recipe, clean))
+    Some((version, recipe, clean))
 }
 
 fn py_type_name(v: &Value) -> &'static str {
@@ -494,6 +513,11 @@ pub fn sanitize_model_params(
     out
 }
 
+/// A thin household: library under the threshold and no likes.
+pub fn is_cold_start(config: &Config, ctx: &UserContext) -> bool {
+    (ctx.library_ids.len() as i64) < config.cold_start_threshold && ctx.liked_ids.is_empty()
+}
+
 /// A thin household (library under the threshold, no likes) gets the
 /// popularity recipe; everyone else the given or active model_config.
 pub async fn select_model_config_for_context(
@@ -502,7 +526,7 @@ pub async fn select_model_config_for_context(
     ctx: &UserContext,
     model_config: Option<ModelConfig>,
 ) -> Result<ModelConfig> {
-    if (ctx.library_ids.len() as i64) < config.cold_start_threshold && ctx.liked_ids.is_empty() {
+    if is_cold_start(config, ctx) {
         return Ok((
             "cold-start".into(),
             "cold_start_trending".into(),

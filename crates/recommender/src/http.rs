@@ -47,6 +47,7 @@ pub fn router(state: AppState) -> Router {
         .route("/events/feedback/clear", post(events::clear_feedback))
         .route("/events/shown", post(events::shown))
         .route("/events/impressions", post(events::impressions))
+        .route("/events/impressions/seen", post(events::seen))
         .route("/events/rejection", post(events::rejection))
         .route("/events/rejection/clear", post(events::clear_rejection))
         .fallback(|| async { ApiError::Detail(StatusCode::NOT_FOUND, "Not Found".into()) })

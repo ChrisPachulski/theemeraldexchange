@@ -538,7 +538,9 @@ async fn add_movie(
     body: Body,
 ) -> Res {
     gate(&st, &p, &method, ARR, false, Some(&st.arr.radarr_limit)).await?;
-    let raw = auth::json_body(body, BODY_LIMIT).await?;
+    let mut raw = auth::json_body(body, BODY_LIMIT).await?;
+    // The suggestion card this add came from, if any; never sent to Radarr.
+    let impression_id = recommender::take_impression_id(&mut raw);
     let body = resolve_add_body(&st, &p.session, raw).await?;
     // Fail closed whenever free space cannot actually be measured.
     let folder = space_gate(&st, body.get("rootFolderPath")).await?;
@@ -577,7 +579,7 @@ async fn add_movie(
             LAN_TIMEOUT,
         )
         .await?;
-        Ok(settle_add(st, caller, r, body, folder, wanted_search).await)
+        Ok(settle_add(st, caller, r, body, folder, wanted_search, impression_id).await)
     };
     tokio::spawn(task)
         .await
@@ -593,6 +595,7 @@ async fn settle_add(
     body: Map<String, Value>,
     folder: Folder,
     wanted_search: bool,
+    impression_id: Option<String>,
 ) -> Response {
     let sub = caller.principal.session.sub.as_str();
     // The conversion signal, only where the movie is kept.
@@ -601,7 +604,12 @@ async fn settle_add(
             return;
         }
         if let Some(tmdb) = body.get("tmdbId").filter(|v| v.is_number()) {
-            let ev = json!({ "sub": sub, "kind": "movie", "tmdb_id": tmdb, "signal": "added" });
+            let ev = recommender::added_event(
+                sub,
+                crate::stores::Kind::Movie,
+                tmdb,
+                impression_id.as_deref(),
+            );
             recommender::spawn_mirror(
                 &st,
                 "/events/feedback",

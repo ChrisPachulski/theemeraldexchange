@@ -1,6 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { apiUrl } from '../api/base'
 import { throwApiError } from '../api/errors'
+import { withImpression } from '../api/recommenderEvents'
 
 // Per-user red/green feedback for the dots under each suggestion card.
 // Red (dislike) writes to BOTH the user's private dislike list AND the
@@ -71,12 +72,15 @@ export function useSetFeedback(kind: FeedbackKind) {
         method: 'POST',
         credentials: 'include',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          type: kind,
-          tmdbId: vars.tmdbId,
-          title: vars.title,
-          signal: vars.signal,
-        }),
+        // A dot on a recommender card names the card's impression.
+        body: JSON.stringify(
+          withImpression(kind, {
+            type: kind,
+            tmdbId: vars.tmdbId,
+            title: vars.title,
+            signal: vars.signal,
+          }),
+        ),
       })
       if (!r.ok) await throwApiError(r, 'Set feedback')
     },
