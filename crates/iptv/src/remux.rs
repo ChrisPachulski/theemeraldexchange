@@ -36,6 +36,7 @@ mod cadence;
 mod history;
 pub(crate) mod memory;
 mod picture;
+pub(crate) mod tuner;
 
 /// A channel seen serving non-H.264 video is re-encoded this long.
 const REENCODE_MEMORY: Duration = Duration::from_secs(6 * 3600);
@@ -314,6 +315,9 @@ impl Probe {
 enum Sig {
     /// SIGTERM now, SIGKILL after the grace.
     Term,
+    /// SIGSTOP / SIGCONT (tuner sessions only).
+    Freeze,
+    Thaw,
 }
 
 struct Session {
@@ -323,6 +327,10 @@ struct Session {
     last_seen: Instant,
     child: u64,
     ctl: UnboundedSender<Sig>,
+    /// Frozen since: its viewer left and may flip back (tuner sessions only).
+    paused: Option<Instant>,
+    /// What a tuner session reads.
+    hub: Option<Arc<crate::tuner::Hub>>,
 }
 
 #[derive(Default)]
@@ -407,6 +415,12 @@ struct Shared {
     inner: Mutex<Inner>,
     reencode: Mutex<HashMap<String, Instant>>,
     film: Mutex<HashMap<String, Instant>>,
+    /// How long a left tuner session stays frozen instead of ending.
+    linger: Duration,
+    /// Tuner pictures at most this high; 0: the CPU budget decides.
+    tuner_height: u64,
+    /// The dearest tuner encode still tried, after one could not keep up.
+    too_dear: Mutex<Option<(tuner::Rung, Instant)>>,
     /// Feeds that declare a track after the short probe has ended.
     patient: Mutex<HashMap<String, Instant>>,
     activity: Mutex<Instant>,
@@ -495,6 +509,9 @@ impl Remux {
             reencode: Mutex::default(),
             film: Mutex::default(),
             patient: Mutex::default(),
+            linger: Duration::from_secs(config.iptv_tuner_linger_secs),
+            tuner_height: config.iptv_tuner_max_height,
+            too_dear: Mutex::default(),
             // A restart can land mid-evening: boot counts as viewer activity.
             activity: Mutex::new(Instant::now()),
             ids: AtomicU64::new(0),
@@ -891,6 +908,8 @@ impl Remux {
                         last_seen: now,
                         child: id,
                         ctl: tx,
+                        paused: None,
+                        hub: None,
                     },
                 );
                 drop(inner);
@@ -1309,6 +1328,7 @@ async fn supervise(
                             let _ = child.start_kill();
                             term_kill.get_or_insert(Instant::now() + t.kill_grace);
                         }
+                        Some(Sig::Freeze | Sig::Thaw) => {}
                         None => rx_open = false,
                     },
                 }

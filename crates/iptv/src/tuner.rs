@@ -10,6 +10,11 @@
 //! - [`store`]: `tuner_devices` / `tuner_lineup` (migration 0016) and the
 //!   projection of the enabled lineup into `channels` (`source = 'tuner'`).
 //! - [`pool`]: [`TunerPool`], the per-device connection budget (see below).
+//! - [`hub`]: the one upstream connection per tuner channel, its in-memory ring
+//!   and the readers on it. Everything that plays or records a tuner channel
+//!   reads from here.
+//! - [`warm`]: idle tuners hold the channels likely to be opened next.
+//! - [`ts`]: the TS indexer behind the hub (random access points, formats).
 //! - [`api`]: the admin routes under `/api/iptv/tuners`.
 //! - this file: channel ids, the [`Tuners`] registry that ties those together.
 //!
@@ -31,27 +36,15 @@
 //! unprotected ATSC 3.0 entry (HEVC + AC-4) is imported with its codecs on the
 //! row so the player layer can decide what to do with it.
 //!
-//! # For the DVR (and anything else that opens a tuner connection)
+//! # For the DVR (and anything else that reads a tuner channel)
 //!
-//! Resolve the URL with [`crate::streams::Streams::upstream_for`]; it returns
-//! the lineup's stream URL only after checking it points at the device's own
-//! stream authority. Then hold a tuner for as long as the connection is open:
-//!
-//! ```ignore
-//! let tuners = &state.streams.tuners;
-//! let ch = tuners.candidates(&db, stream_id).await?;   // tuned device first
-//! let lease = match tuners.leases.try_lease(&ch[0].device_id, ch[0].stream_id,
-//!                                           Purpose::Record, &format!("record:{id}")) {
-//!     Ok(l) => l,
-//!     Err(busy) => {
-//!         // Ask a preview / idle viewer to give its tuner up, then retry once
-//!         // its socket has closed (a second or so; the device answers 805 until then).
-//!         tuners.leases.preempt_for_record(&busy.device_id);
-//!         return Err(busy);
-//!     }
-//! };
-//! // ... run ffmpeg; dropping `lease` frees the tuner.
-//! ```
+//! Read from the hub: [`Tuners::record`] leases a tuner and returns a reader,
+//! and costs no second tuner when the channel is already being watched. See
+//! [`hub`] for the loop. When it answers `TunerBusy`,
+//! `leases.preempt_for_record(&busy.device_id)` ends a preview or an idle
+//! viewer, and the next `record` call succeeds at once: the hub itself waits
+//! for the old socket to close. (`leases.try_lease` is for a caller that opens
+//! its own connection.)
 //!
 //! A tuner connection is NOT an Xtream connection: it must not be counted
 //! against `IPTV_MAX_UPSTREAM_CONNECTIONS`. The tracker's live kind cap, the
@@ -60,13 +53,18 @@
 
 pub mod api;
 pub mod device;
+pub mod hub;
 pub mod pool;
 pub mod store;
+pub mod ts;
+pub mod warm;
 
 #[cfg(test)]
 pub(crate) mod mock;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod live_tests;
 
 use std::collections::HashSet;
 use std::sync::{Arc, Mutex};
@@ -82,6 +80,7 @@ use crate::config::Config;
 use crate::egress::{DeviceTrust, authority_of};
 
 pub use device::{DeviceClient, Discovered, LineupEntry, ScanStatus, TunerStatus};
+pub use hub::{Hub, Hubs};
 pub use pool::{Lease, LeaseInfo, Purpose, TunerBusy, TunerPool};
 pub use store::{DeviceRow, ImportStats, LineupRow};
 
@@ -275,6 +274,9 @@ pub struct Tuners {
     /// Per-device connection budget.
     pub leases: TunerPool,
     pub client: DeviceClient,
+    /// The one connection per tuned channel.
+    pub hubs: Hubs,
+    pub warmer: warm::Warmer,
     trust: DeviceTrust,
     hosts: Vec<String>,
     discover: bool,
@@ -288,9 +290,23 @@ pub struct Tuners {
 
 impl Tuners {
     pub fn new(config: &Config, trust: DeviceTrust, tracker: Arc<Tracker>) -> Self {
+        let leases = TunerPool::new(Some(tracker));
+        let client = DeviceClient::new();
+        let mib = |n: u64| (n as usize) << 20;
+        let limits = hub::Limits {
+            keep: Duration::from_secs(config.iptv_tuner_ring_secs),
+            max_bytes: mib(config.iptv_tuner_ring_mb),
+            max_bytes_recording: mib(config.iptv_tuner_ring_recording_mb)
+                .max(mib(config.iptv_tuner_ring_mb)),
+        };
         Tuners {
-            leases: TunerPool::new(Some(tracker)),
-            client: DeviceClient::new(),
+            hubs: Hubs::new(leases.clone(), client.clone(), limits),
+            warmer: warm::Warmer::new(warm::Policy {
+                max: config.iptv_tuner_warm as usize,
+                spare: config.iptv_tuner_warm_spare as usize,
+            }),
+            leases,
+            client,
             trust,
             hosts: config.hdhomerun_hosts.clone(),
             discover: config.hdhomerun_discover,
@@ -448,6 +464,7 @@ impl Tuners {
         let dev = store::device(db, device_id)
             .await?
             .ok_or(TunerError::UnknownDevice)?;
+        self.leases.release_warm(device_id);
         if !self.leases.leases(Some(device_id)).is_empty() {
             return Err(TunerError::InUse);
         }
@@ -552,6 +569,22 @@ impl Tuners {
         Ok(out)
     }
 
+    /// Record `ch`: a tuner (shared with whoever watches the channel already)
+    /// and a reader that never skips anything silently. Dropping the reader
+    /// ends both. `ch` comes from [`Tuners::candidates`].
+    pub fn record(
+        &self,
+        ch: &TunerChannel,
+        holder: &str,
+        join: hub::Join,
+    ) -> Result<hub::Reader, TunerBusy> {
+        let lease = self
+            .leases
+            .join(&ch.device_id, ch.stream_id, Purpose::Record, holder)?;
+        lease.set_title(Some(format!("{} {}", ch.guide_number, ch.name)));
+        Ok(self.hubs.open(ch).reader(join, true).holding(lease))
+    }
+
     /// Enable or disable one lineup channel (a disabled one leaves the guide).
     pub async fn set_enabled(
         &self,
@@ -580,8 +613,17 @@ pub fn spawn(tuners: Arc<Tuners>, db: SqlitePool) -> Option<tokio::task::JoinHan
     }
     Some(tokio::spawn(async move {
         let mut tick = tokio::time::interval(REFRESH_EVERY);
+        let mut warm = tokio::time::interval(warm::EVERY);
         loop {
-            tick.tick().await;
+            tokio::select! {
+                _ = tick.tick() => {}
+                _ = warm.tick() => {
+                    if let Err(e) = tuners.warm(&db).await {
+                        tracing::warn!("warming tuners failed: {e}");
+                    }
+                    continue;
+                }
+            }
             let r = tuners.refresh(&db).await;
             if !r.devices.is_empty() || !r.failed.is_empty() {
                 tracing::info!(

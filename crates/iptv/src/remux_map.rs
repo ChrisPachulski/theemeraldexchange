@@ -15,6 +15,7 @@ use tokio::time::Instant;
 use crate::config::Config;
 use crate::playlist;
 use crate::remux::Remux;
+use crate::remux::tuner::Audio;
 use crate::streams::encode_uri_component;
 
 /// A redirected viewer keeps the redirect this long (by then the guide lists
@@ -24,6 +25,9 @@ const RECONNECT_BASE: Duration = Duration::from_secs(5);
 const RECONNECT_MAX: Duration = Duration::from_secs(30);
 /// A session that dies younger than this widens the reconnect backoff.
 const FAST_FAIL: Duration = Duration::from_secs(20);
+/// A tuner channel's encoder that died young twice is started again this much
+/// later.
+const TUNER_RETRY: Duration = Duration::from_secs(3);
 
 /// A live entry. `stream_id` is the channel the viewer tuned (constant across
 /// a failover); `dialed_stream_id` is the feed actually dialed.
@@ -36,6 +40,8 @@ pub struct Entry {
     pub dialed_stream_id: String,
     pub sub: String,
     pub started_at: Instant,
+    /// What a tuner session does with the sound; None for a provider's.
+    pub audio: Option<Audio>,
 }
 
 struct Indexed {
@@ -61,6 +67,9 @@ pub(crate) struct Continuity {
     discontinuity_seq: i64,
     /// Highest client-facing sequence served (-1 = none).
     last_served_max: i64,
+    /// Client-facing sequences of the listed segments that follow a
+    /// discontinuity (tuner sessions, whose encoder restarts in place).
+    seams: Vec<i64>,
 }
 
 #[derive(Default)]
@@ -188,6 +197,7 @@ impl LiveMap {
             dialed_stream_id: dial,
             sub: o.sub.into(),
             started_at: now,
+            audio: None,
         };
         st.index.insert(
             k,
@@ -197,6 +207,76 @@ impl LiveMap {
             },
         );
         Ok(Some(entry))
+    }
+
+    /// [`LiveMap::ensure`] for a tuner channel: the encoder reads `hub`. A
+    /// frozen session of the same viewer and channel is thawed. No reconnect
+    /// backoff, because nothing is dialed here; only an encoder that keeps
+    /// dying is held back.
+    pub fn ensure_tuner(
+        &self,
+        stream_id: &str,
+        sub: &str,
+        hub: &std::sync::Arc<crate::tuner::Hub>,
+        audio: Audio,
+        now: Instant,
+    ) -> Result<Option<Entry>, String> {
+        let k = key(stream_id, sub);
+        let mut st = self.st.lock().unwrap();
+        if let Some(entry) = self.active_or_reap(&mut st, &k, now) {
+            if self.remux.resume(&entry.session_id) {
+                return Ok(Some(entry));
+            }
+            st.index.remove(&k);
+            self.remux.stop(&entry.session_id, "stale");
+        }
+        let held_back = st.streak.get(&k).copied().unwrap_or(0) > 1
+            && st
+                .last_connect
+                .get(&k)
+                .is_some_and(|t| now.saturating_duration_since(*t) < TUNER_RETRY);
+        if held_back {
+            return Ok(None);
+        }
+        let started = self.remux.start_tuner(stream_id, sub, hub, audio)?;
+        st.last_connect.insert(k.clone(), now);
+        let entry = Entry {
+            session_id: started.session_id,
+            dir: started.dir,
+            manifest_path: started.manifest_path,
+            stream_id: stream_id.into(),
+            dialed_stream_id: hub.channel.stream_id.to_string(),
+            sub: sub.into(),
+            started_at: now,
+            audio: Some(audio),
+        };
+        st.index.insert(
+            k,
+            Indexed {
+                entry: entry.clone(),
+                seg_urls: HashMap::new(),
+            },
+        );
+        Ok(Some(entry))
+    }
+
+    /// The sequence number the client would see on the newest segment of
+    /// `text`; -1 when it lists none.
+    pub fn newest_sequence(&self, text: &str, stream_id: &str, sub: &str, session: &str) -> i64 {
+        let n = text.lines().filter(|l| is_seg_file(l.trim())).count() as i64;
+        if n == 0 {
+            return -1;
+        }
+        let offset = self
+            .st
+            .lock()
+            .unwrap()
+            .cont
+            .get(&key(stream_id, sub))
+            .filter(|c| c.session_id == session)
+            .map(|c| c.offset);
+        // A session never served yet: whatever is asked for, this is news.
+        offset.map_or(i64::MAX, |o| local_sequence(text) + o + n - 1)
     }
 
     /// The first candidate not remembered dead: a live redirect (a check proved
@@ -251,14 +331,26 @@ impl LiveMap {
         let mut st = self.st.lock().unwrap();
         st.redirects
             .retain(|_, r| !(r.sub == sub && r.stream_id != keep));
-        let gone: Vec<String> = st
+        let mut gone: Vec<(bool, String)> = st
             .index
             .iter()
             .filter(|(_, ix)| ix.entry.sub == sub && ix.entry.stream_id != keep)
-            .map(|(k, _)| k.clone())
+            .map(|(k, ix)| (!self.remux.is_paused(&ix.entry.session_id), k.clone()))
             .collect();
+        // Only the channel left last is worth freezing: end older ones first.
+        gone.sort();
         let mut stopped = Vec::new();
-        for k in gone {
+        for (running, k) in gone {
+            // A tuner channel's encoder is frozen for a while instead: the
+            // entry stays, so flipping back finds it.
+            if running
+                && st
+                    .index
+                    .get(&k)
+                    .is_some_and(|ix| self.remux.pause(&ix.entry.session_id))
+            {
+                continue;
+            }
             if let Some(ix) = st.index.remove(&k) {
                 self.remux.stop(&ix.entry.session_id, "drop-other");
                 stopped.push(ix.entry.stream_id);
@@ -324,6 +416,34 @@ impl LiveMap {
     }
 }
 
+/// Positions in the playlist (0: its first segment) of the segments that
+/// carry an EXT-X-DISCONTINUITY, the file's opening one left out.
+fn seams(text: &str) -> Vec<i64> {
+    let (mut n, mut tagged, mut out) = (0, false, Vec::new());
+    for l in text.lines().map(str::trim) {
+        if l == "#EXT-X-DISCONTINUITY" {
+            tagged = true;
+        } else if is_seg_file(l) {
+            if std::mem::take(&mut tagged) && l != "seg_00000.ts" {
+                out.push(n);
+            }
+            n += 1;
+        }
+    }
+    out
+}
+
+/// The file's own EXT-X-MEDIA-SEQUENCE.
+fn local_sequence(text: &str) -> i64 {
+    text.lines()
+        .find_map(|l| {
+            let d = l.strip_prefix("#EXT-X-MEDIA-SEQUENCE:")?;
+            let end = d.find(|c: char| !c.is_ascii_digit()).unwrap_or(d.len());
+            d[..end].parse().ok()
+        })
+        .unwrap_or(0)
+}
+
 /// Rewrite ffmpeg's playlist: segment lines become tokenised `/remux/seg`
 /// URLs, the meaningless pre-first-segment discontinuity (AVPlayer freezes on
 /// it) is dropped, and MEDIA-SEQUENCE stays monotonic across session swaps
@@ -337,14 +457,7 @@ pub(crate) fn rewrite_remux_manifest(
     mut cache: Option<&mut HashMap<String, String>>,
     sign: &mut dyn FnMut(&str) -> String,
 ) -> String {
-    let local_seq: i64 = text
-        .lines()
-        .find_map(|l| {
-            let d = l.strip_prefix("#EXT-X-MEDIA-SEQUENCE:")?;
-            let end = d.find(|c: char| !c.is_ascii_digit()).unwrap_or(d.len());
-            d[..end].parse().ok()
-        })
-        .unwrap_or(0);
+    let local_seq = local_sequence(text);
     let cont = conts
         .entry(key(stream_id, sub))
         .or_insert_with(|| Continuity {
@@ -352,6 +465,7 @@ pub(crate) fn rewrite_remux_manifest(
             offset: 0,
             discontinuity_seq: 0,
             last_served_max: -1,
+            seams: Vec::new(),
         });
     if cont.session_id != session_id {
         // A swap: continue just past the highest sequence already served.
@@ -360,6 +474,20 @@ pub(crate) fn rewrite_remux_manifest(
         cont.session_id = session_id.into();
     }
     let first = local_seq + cont.offset;
+    if crate::tuner::is_tuner_stream(stream_id) {
+        for n in seams(text) {
+            let seq = first + n;
+            if seq > cont.last_served_max && !cont.seams.contains(&seq) {
+                cont.seams.push(seq);
+            }
+        }
+        // RFC 8216 6.2.2: a tag that leaves the window is counted instead. The
+        // loop below also leaves one out in front of the first segment.
+        let before = cont.seams.len();
+        cont.seams.retain(|s| *s > first);
+        // The very first segment of a session starts no new sequence.
+        cont.discontinuity_seq += (before - cont.seams.len()) as i64;
+    }
     let disc = cont.discontinuity_seq;
 
     let mut seen_segment = false;

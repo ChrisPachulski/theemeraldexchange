@@ -6,13 +6,20 @@
 //!
 //! # Model
 //!
-//! One lease = one HTTP connection to the device = one physical tuner. The
-//! device spends a tuner per connection even when two connections carry the
-//! same channel, and this service still opens one upstream connection per
-//! viewer (the remux index is keyed by channel AND viewer), so two viewers on
-//! one channel hold two leases. [`TunerPool::channels_in_use`] groups leases by
-//! (device, channel) for whoever wants to show or later share them; when an
-//! upstream is shared between viewers, the sharer takes ONE lease for it.
+//! A device spends one physical tuner per HTTP connection, even when two
+//! connections carry the same channel. There are two kinds of lease:
+//!
+//! - *shared* ([`TunerPool::join`]): for whoever reads the channel through the
+//!   hub ([`super::hub`]). All shared leases on one (device, channel) stand for
+//!   the hub's single connection and count as one tuner, whose purpose is the
+//!   strongest among them (Record > Live > Preview > Warm).
+//! - *exclusive* ([`TunerPool::try_lease`]): for a caller that opens its own
+//!   connection. One lease, one tuner.
+//!
+//! A tuner held only by [`Purpose::Warm`] leases is idle capacity: any other
+//! lease that finds the device full takes it, inside the same call. The hub
+//! that was warm is told to close at once ([`TunerPool::must_close`]) and the
+//! new hub waits for that socket before it dials ([`TunerPool::wait_slot`]).
 //!
 //! # API for callers (live grants today, the DVR next)
 //!
@@ -32,9 +39,9 @@
 //! - [`TunerPool::touch`]: a viewer is still pulling bytes (keeps the lease
 //!   from reading as idle).
 //! - [`TunerPool::preempt_for_record`]`(device)`: a recording needs a tuner
-//!   and none is free. Ends the oldest *preview* lease, else the oldest live
-//!   lease that has been idle for [`IDLE_AFTER`]; never an active watch and
-//!   never another recording. The victim's session is torn down through the
+//!   and none is free. Ends the oldest tuner used only by *previews*, else the
+//!   oldest whose viewers have all been idle for [`IDLE_AFTER`]; never an
+//!   active watch and never another recording. The victim's session is torn down through the
 //!   evictor ([`TunerPool::set_evictor`], wired by `Streams`), and its lease
 //!   is gone when this returns, but the device only frees the tuner once the
 //!   victim's socket closes (about a second): retry `try_lease`, and treat a
@@ -43,12 +50,13 @@
 //! Holder strings are the tracker session id for live (`live:<id>:<sub>:...`)
 //! and whatever the recorder uses for itself (`record:<recording id>`).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 
 use serde::Serialize;
+use tokio::sync::Notify;
 use tokio::time::Instant;
 
 use crate::concurrency::Tracker;
@@ -57,13 +65,16 @@ use crate::concurrency::Tracker;
 /// playlist is polled every couple of seconds, the raw proxy beats every 5).
 pub const IDLE_AFTER: Duration = Duration::from_secs(30);
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+/// Weakest first, so `max` is the strongest.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Purpose {
-    /// A viewer watching.
-    Live,
+    /// Nobody is watching: kept tuned because somebody may be about to.
+    Warm,
     /// A guide preview: a viewer, but the first to give way to a recording.
     Preview,
+    /// A viewer watching.
+    Live,
     /// A DVR recording.
     Record,
 }
@@ -103,13 +114,26 @@ struct Held {
     info: LeaseInfo,
     /// Lifetime follows the holder's tracker session, not a `Lease` value.
     detached: bool,
+    /// Reads through the hub: one tuner with every other shared lease on the
+    /// same device and channel.
+    shared: bool,
     last_active: Instant,
 }
+
+/// The leases that stand for one physical tuner.
+type Group<'a> = Vec<&'a Held>;
+type Channel = (String, i64);
 
 #[derive(Default)]
 struct State {
     capacity: HashMap<String, usize>,
     leases: Vec<Held>,
+    /// Hubs whose socket to the device is open (or being opened).
+    open: HashSet<Channel>,
+    /// Open hubs whose tuner now belongs to someone else.
+    closing: HashSet<Channel>,
+    /// When this service last gave a tuner of the device back.
+    freed: HashMap<String, Instant>,
 }
 
 type Evictor = Box<dyn Fn(&LeaseInfo) + Send + Sync>;
@@ -119,6 +143,8 @@ struct Inner {
     tracker: Option<Arc<Tracker>>,
     evictor: RwLock<Option<Evictor>>,
     ids: AtomicU64,
+    /// A lease went away or a hub opened or closed.
+    changed: Notify,
 }
 
 /// Cheap to clone; every clone is the same pool.
@@ -161,6 +187,9 @@ impl Drop for Lease {
         if self.armed {
             let mut st = self.pool.0.st.lock().unwrap();
             st.leases.retain(|h| h.info.id != self.info.id);
+            st.freed.insert(self.info.device_id.clone(), Instant::now());
+            drop(st);
+            self.pool.0.changed.notify_waiters();
         }
     }
 }
@@ -177,6 +206,7 @@ impl TunerPool {
             tracker,
             evictor: RwLock::new(None),
             ids: AtomicU64::new(1),
+            changed: Notify::new(),
         }))
     }
 
@@ -222,6 +252,73 @@ impl TunerPool {
         st.leases.iter().filter(move |h| h.info.device_id == device)
     }
 
+    /// The device's leases by physical tuner, in order of their oldest lease.
+    fn tuners<'a>(st: &'a State, device: &str) -> Vec<Group<'a>> {
+        let mut out: Vec<Group> = Vec::new();
+        for h in st.leases.iter().filter(|h| h.info.device_id == device) {
+            let same = |g: &&mut Group| {
+                h.shared && g[0].shared && g[0].info.channel == h.info.channel
+            };
+            match out.iter_mut().find(same) {
+                Some(g) => g.push(h),
+                None => out.push(vec![h]),
+            }
+        }
+        out
+    }
+
+    fn is_warm(g: &Group) -> bool {
+        g.iter().all(|h| h.info.purpose == Purpose::Warm)
+    }
+
+    /// Give the device's oldest warm tuner back. False when none is warm.
+    fn drop_warm(st: &mut State, device: &str) -> bool {
+        let Some(channel) = Self::tuners(st, device)
+            .iter()
+            .find(|g| Self::is_warm(g))
+            .map(|g| g[0].info.channel)
+        else {
+            return false;
+        };
+        st.leases.retain(|h| {
+            !(h.shared
+                && h.info.device_id == device
+                && h.info.channel == channel
+                && h.info.purpose == Purpose::Warm)
+        });
+        Self::close_unheld(st, device);
+        true
+    }
+
+    /// Hubs that nobody leases any more, on a device whose tuners are needed.
+    /// True when that is news to one of them.
+    fn close_unheld(st: &mut State, device: &str) -> bool {
+        let gone: Vec<Channel> = st
+            .open
+            .iter()
+            .filter(|(d, c)| d == device && !Self::held(st, d, *c))
+            .cloned()
+            .collect();
+        let before = st.closing.len();
+        st.closing.extend(gone);
+        st.closing.len() != before
+    }
+
+    fn held(st: &State, device: &str, channel: i64) -> bool {
+        st.leases
+            .iter()
+            .any(|h| h.shared && h.info.device_id == device && h.info.channel == channel)
+    }
+
+    /// Physical tuners taken on `device` by anything but `channel`'s hub.
+    fn taken(st: &State, device: &str, channel: i64) -> usize {
+        st.open
+            .iter()
+            .filter(|(d, c)| d == device && *c != channel)
+            .count()
+            + Self::on_device(st, device).filter(|h| !h.shared).count()
+    }
+
     /// The device's tuner count; 0 for an unknown device.
     pub fn capacity(&self, device: &str) -> usize {
         self.0
@@ -234,11 +331,11 @@ impl TunerPool {
             .unwrap_or(0)
     }
 
-    /// Tuners held on `device` right now.
+    /// Tuners held on `device` right now (warm ones included).
     pub fn in_use(&self, device: &str) -> usize {
         let mut st = self.0.st.lock().unwrap();
         self.reap(&mut st);
-        Self::on_device(&st, device).count()
+        Self::tuners(&st, device).len()
     }
 
     pub fn free(&self, device: &str) -> usize {
@@ -269,6 +366,19 @@ impl TunerPool {
         out
     }
 
+    /// Each taken tuner's channel and strongest purpose.
+    pub fn tuners_in_use(&self, device: &str) -> Vec<(i64, Purpose)> {
+        let mut st = self.0.st.lock().unwrap();
+        self.reap(&mut st);
+        Self::tuners(&st, device)
+            .iter()
+            .filter_map(|g| {
+                let top = g.iter().map(|h| h.info.purpose).max()?;
+                Some((g[0].info.channel, top))
+            })
+            .collect()
+    }
+
     /// The lease `holder` has, if any.
     pub fn lease_of(&self, holder: &str) -> Option<LeaseInfo> {
         let mut st = self.0.st.lock().unwrap();
@@ -285,15 +395,44 @@ impl TunerPool {
         let mut st = self.0.st.lock().unwrap();
         self.reap(&mut st);
         let cap = st.capacity.get(device).copied().unwrap_or(0);
-        Self::on_device(&st, device)
-            .filter(|h| !leaving.contains(&h.info.holder))
-            .count()
-            < cap
+        Self::staying(&st, device, leaving) < cap
     }
 
-    /// Take a tuner on `device` for `channel`. A holder has at most one lease:
-    /// asking again for the same device and channel returns the one it has;
-    /// asking for another replaces it. `Err` names who holds the tuners.
+    /// Tuners that stay taken when `leaving` are gone and warm ones give way.
+    fn staying(st: &State, device: &str, leaving: &[String]) -> usize {
+        Self::tuners(st, device)
+            .iter()
+            .filter(|g| {
+                g.iter().any(|h| {
+                    h.info.purpose != Purpose::Warm && !leaving.contains(&h.info.holder)
+                })
+            })
+            .count()
+    }
+
+    /// Would [`TunerPool::join`] succeed once the holders in `leaving` are
+    /// gone? A channel that stays tuned for somebody else always fits.
+    pub fn would_join(&self, device: &str, channel: i64, leaving: &[String]) -> bool {
+        {
+            let mut st = self.0.st.lock().unwrap();
+            self.reap(&mut st);
+            if st.leases.iter().any(|h| {
+                h.shared
+                    && h.info.device_id == device
+                    && h.info.channel == channel
+                    && h.info.purpose != Purpose::Warm
+                    && !leaving.contains(&h.info.holder)
+            }) {
+                return true;
+            }
+        }
+        self.would_fit(device, leaving)
+    }
+
+    /// Take a tuner of its own on `device` for `channel`, for a caller that
+    /// opens its own connection. A holder has at most one lease: asking again
+    /// for the same device and channel returns the one it has; asking for
+    /// another replaces it. `Err` names who holds the tuners.
     pub fn try_lease(
         &self,
         device: &str,
@@ -301,10 +440,35 @@ impl TunerPool {
         purpose: Purpose,
         holder: &str,
     ) -> Result<Lease, TunerBusy> {
+        self.take(device, channel, purpose, holder, false)
+    }
+
+    /// Lease `channel` on `device` for a hub reader. When the channel is
+    /// already tuned there this never needs another tuner. Otherwise it needs
+    /// a free one, or a warm one, which is taken. A [`Purpose::Warm`] lease
+    /// takes nothing from anybody.
+    pub fn join(
+        &self,
+        device: &str,
+        channel: i64,
+        purpose: Purpose,
+        holder: &str,
+    ) -> Result<Lease, TunerBusy> {
+        self.take(device, channel, purpose, holder, true)
+    }
+
+    fn take(
+        &self,
+        device: &str,
+        channel: i64,
+        purpose: Purpose,
+        holder: &str,
+        shared: bool,
+    ) -> Result<Lease, TunerBusy> {
         let mut st = self.0.st.lock().unwrap();
         self.reap(&mut st);
         if let Some(h) = st.leases.iter_mut().find(|h| h.info.holder == holder) {
-            if h.info.device_id == device && h.info.channel == channel {
+            if h.info.device_id == device && h.info.channel == channel && h.shared == shared {
                 h.info.purpose = purpose;
                 h.last_active = Instant::now();
                 return Ok(Lease {
@@ -317,12 +481,15 @@ impl TunerPool {
             st.leases.retain(|h| h.info.holder != holder);
         }
         let capacity = st.capacity.get(device).copied().unwrap_or(0);
-        if Self::on_device(&st, device).count() >= capacity {
-            return Err(TunerBusy {
-                device_id: device.to_string(),
-                capacity,
-                holders: Self::on_device(&st, device).map(Self::snapshot).collect(),
-            });
+        let joins = shared && Self::held(&st, device, channel);
+        while !joins && Self::tuners(&st, device).len() >= capacity {
+            if purpose == Purpose::Warm || !Self::drop_warm(&mut st, device) {
+                return Err(TunerBusy {
+                    device_id: device.to_string(),
+                    capacity,
+                    holders: Self::on_device(&st, device).map(Self::snapshot).collect(),
+                });
+            }
         }
         let info = LeaseInfo {
             id: self.0.ids.fetch_add(1, Ordering::SeqCst),
@@ -337,8 +504,18 @@ impl TunerPool {
         st.leases.push(Held {
             info: info.clone(),
             detached: false,
+            shared,
             last_active: Instant::now(),
         });
+        if shared {
+            st.closing.remove(&(device.to_string(), channel));
+        }
+        // The socket of a channel somebody just left may still be open.
+        if Self::taken(&st, device, if shared { channel } else { -1 }) >= capacity {
+            Self::close_unheld(&mut st, device);
+        }
+        drop(st);
+        self.0.changed.notify_waiters();
         Ok(Lease {
             pool: self.clone(),
             info,
@@ -346,12 +523,99 @@ impl TunerPool {
         })
     }
 
+    // ---- for the hub -----------------------------------------------------------
+
+    /// Is any shared lease on this channel left?
+    pub fn is_held(&self, device: &str, channel: i64) -> bool {
+        let mut st = self.0.st.lock().unwrap();
+        self.reap(&mut st);
+        Self::held(&st, device, channel)
+    }
+
+    /// The strongest purpose among the channel's shared leases.
+    pub fn purpose_of(&self, device: &str, channel: i64) -> Option<Purpose> {
+        let mut st = self.0.st.lock().unwrap();
+        self.reap(&mut st);
+        st.leases
+            .iter()
+            .filter(|h| h.shared && h.info.device_id == device && h.info.channel == channel)
+            .map(|h| h.info.purpose)
+            .max()
+    }
+
+    /// The hub's tuner was given to someone else: close the socket now.
+    pub fn must_close(&self, device: &str, channel: i64) -> bool {
+        let st = self.0.st.lock().unwrap();
+        st.closing.contains(&(device.to_string(), channel))
+    }
+
+    /// Resolves at the next lease or hub change.
+    pub fn changed(&self) -> tokio::sync::futures::Notified<'_> {
+        self.0.changed.notified()
+    }
+
+    /// This service closed a connection to the device a moment ago, so "all
+    /// tuners in use" can be about that one.
+    pub fn settling(&self, device: &str) -> bool {
+        let st = self.0.st.lock().unwrap();
+        st.freed
+            .get(device)
+            .is_some_and(|t| t.elapsed() < Duration::from_secs(3))
+    }
+
+    /// Before a hub dials: mark its socket open, and wait (at most `limit`)
+    /// until the sockets it is replacing are closed.
+    pub async fn wait_slot(&self, device: &str, channel: i64, limit: Duration) {
+        let until = Instant::now() + limit;
+        loop {
+            let changed = self.0.changed.notified();
+            let told = {
+                let mut st = self.0.st.lock().unwrap();
+                st.open.insert((device.to_string(), channel));
+                let cap = st.capacity.get(device).copied().unwrap_or(0);
+                if Self::taken(&st, device, channel) < cap {
+                    return;
+                }
+                Self::close_unheld(&mut st, device)
+            };
+            if told {
+                self.0.changed.notify_waiters();
+                continue;
+            }
+            if tokio::time::timeout_at(until, changed).await.is_err() {
+                return;
+            }
+        }
+    }
+
+    /// The hub's socket is closed.
+    pub fn socket_closed(&self, device: &str, channel: i64) {
+        let mut st = self.0.st.lock().unwrap();
+        let k = (device.to_string(), channel);
+        st.open.remove(&k);
+        st.closing.remove(&k);
+        st.freed.insert(k.0, Instant::now());
+        drop(st);
+        self.0.changed.notify_waiters();
+    }
+
+    /// Give every warm tuner on `device` back (a channel scan needs them).
+    pub fn release_warm(&self, device: &str) {
+        let mut st = self.0.st.lock().unwrap();
+        while Self::drop_warm(&mut st, device) {}
+        drop(st);
+        self.0.changed.notify_waiters();
+    }
+
     /// Free whatever `holder` holds; true when it held something.
     pub fn release_holder(&self, holder: &str) -> bool {
         let mut st = self.0.st.lock().unwrap();
         let before = st.leases.len();
         st.leases.retain(|h| h.info.holder != holder);
-        st.leases.len() != before
+        let released = st.leases.len() != before;
+        drop(st);
+        self.0.changed.notify_waiters();
+        released
     }
 
     /// The holder is still pulling bytes.
@@ -367,33 +631,47 @@ impl TunerPool {
     /// the lease that was ended, or None when every tuner is held by an active
     /// watch or a recording (the recording then has to wait or fail).
     pub fn preempt_for_record(&self, device: &str) -> Option<LeaseInfo> {
-        let victim = {
+        let victims: Vec<LeaseInfo> = {
             let mut st = self.0.st.lock().unwrap();
             self.reap(&mut st);
-            let pick = |want_preview: bool| {
-                Self::on_device(&st, device)
-                    .filter(|h| match h.info.purpose {
-                        Purpose::Preview => want_preview,
-                        Purpose::Live => !want_preview && h.last_active.elapsed() >= IDLE_AFTER,
-                        Purpose::Record => false,
-                    })
-                    .min_by_key(|h| (h.info.since_ms, h.info.id))
-                    .map(Self::snapshot)
+            let groups = Self::tuners(&st, device);
+            let rank = |g: &Group| {
+                let top = g.iter().map(|h| h.info.purpose).max()?;
+                match top {
+                    Purpose::Warm => Some(0),
+                    Purpose::Preview => Some(1),
+                    Purpose::Live => g
+                        .iter()
+                        .all(|h| h.last_active.elapsed() >= IDLE_AFTER)
+                        .then_some(2),
+                    Purpose::Record => None,
+                }
             };
-            let victim = pick(true).or_else(|| pick(false))?;
-            st.leases.retain(|h| h.info.id != victim.id);
-            victim
+            let victims: Vec<LeaseInfo> = groups
+                .iter()
+                .filter_map(|g| Some((rank(g)?, g[0].info.since_ms, g[0].info.id, g)))
+                .min_by_key(|(rank, since, id, _)| (*rank, *since, *id))
+                .map(|(_, _, _, g)| g.iter().map(|h| Self::snapshot(h)).collect())?;
+            st.leases
+                .retain(|h| !victims.iter().any(|v| v.id == h.info.id));
+            Self::close_unheld(&mut st, device);
+            victims
         };
-        tracing::info!(
-            device,
-            holder = victim.holder,
-            channel = victim.channel,
-            "tuner pre-empted for a recording"
-        );
-        if let Some(evict) = self.0.evictor.read().unwrap().as_ref() {
-            evict(&victim);
+        self.0.changed.notify_waiters();
+        for victim in &victims {
+            tracing::info!(
+                device,
+                holder = victim.holder,
+                channel = victim.channel,
+                "tuner pre-empted for a recording"
+            );
+            if let Some(evict) = self.0.evictor.read().unwrap().as_ref() {
+                evict(victim);
+            }
         }
-        Some(victim)
+        victims
+            .into_iter()
+            .max_by_key(|v| (v.purpose, std::cmp::Reverse(v.id)))
     }
 
     #[cfg(test)]

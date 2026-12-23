@@ -1,0 +1,294 @@
+//! Channels kept tuned because somebody may switch to them next.
+//!
+//! A warm channel costs a tuner nobody is using, about 20 Mbit/s of LAN
+//! traffic and its ring in memory; nothing is decoded. What is wanted, best
+//! first: channels a client says it may open (the pointer rests on one: a
+//! grant with `intent=warm`), the channel each viewer came from, then the next
+//! channel up and the next one down from what is being watched.
+//!
+//! Warm holds never compete. They are [`Purpose::Warm`] leases, which the pool
+//! gives to any viewer or recording that needs a tuner, within the same call.
+//! Here they only ever take tuners nobody holds, leave one free while a
+//! recording is about to start ([`RECORDING_SOON`]), and stay away from a
+//! device for [`BACK_OFF`] after it says another app has its tuners.
+
+use std::collections::HashMap;
+use std::sync::Mutex;
+use std::time::Duration;
+
+use sqlx::SqlitePool;
+use tokio::time::Instant;
+
+use super::device::StreamRefusal;
+use super::pool::{Lease, Purpose};
+use super::{TunerError, Tuners, store};
+
+/// An intent not renewed for this long is over.
+const INTENT_TTL: Duration = Duration::from_secs(20);
+/// The channel a viewer left stays wanted this long.
+const PREVIOUS_TTL: Duration = Duration::from_secs(10 * 60);
+const RECORDING_SOON: &str = "+5 minutes";
+const BACK_OFF: Duration = Duration::from_secs(60);
+const MAX_INTENTS: usize = 4;
+/// How often holds are checked against what is wanted.
+pub const EVERY: Duration = Duration::from_secs(3);
+
+/// IPTV_TUNER_WARM and friends.
+#[derive(Clone, Copy, Debug)]
+pub struct Policy {
+    /// Warm tuners per device at most. 0: off.
+    pub max: usize,
+    /// Tuners always left free on each device, for apps this service does not
+    /// know about.
+    pub spare: usize,
+}
+
+struct Seen {
+    channel: i64,
+    at: Instant,
+}
+
+#[derive(Default)]
+struct State {
+    intents: Vec<Seen>,
+    /// Viewer -> what they watch now.
+    watching: HashMap<String, i64>,
+    /// Viewer -> what they watched before that.
+    previous: HashMap<String, Seen>,
+    held: HashMap<(String, i64), Lease>,
+    avoid: HashMap<String, Instant>,
+}
+
+pub struct Warmer {
+    pub policy: Policy,
+    st: Mutex<State>,
+    one: tokio::sync::Mutex<()>,
+}
+
+impl Warmer {
+    pub fn new(policy: Policy) -> Self {
+        Warmer {
+            policy,
+            st: Mutex::default(),
+            one: tokio::sync::Mutex::new(()),
+        }
+    }
+
+    /// `viewer` now watches `channel`.
+    pub fn watching(&self, viewer: &str, channel: i64) {
+        let mut st = self.st.lock().unwrap();
+        let old = st.watching.insert(viewer.to_string(), channel);
+        if let Some(old) = old
+            && old != channel
+        {
+            st.previous.insert(
+                viewer.to_string(),
+                Seen {
+                    channel: old,
+                    at: Instant::now(),
+                },
+            );
+        }
+        // It is not "maybe next" any more.
+        st.intents.retain(|i| i.channel != channel);
+    }
+
+    /// Somebody may open `channel` next.
+    pub fn intent(&self, channel: i64) {
+        let mut st = self.st.lock().unwrap();
+        st.intents.retain(|i| i.channel != channel);
+        st.intents.insert(
+            0,
+            Seen {
+                channel,
+                at: Instant::now(),
+            },
+        );
+        st.intents.truncate(MAX_INTENTS);
+    }
+
+    /// What is held warm on `device`.
+    pub fn held(&self, device: &str) -> Vec<i64> {
+        let st = self.st.lock().unwrap();
+        let mut v: Vec<i64> = st
+            .held
+            .keys()
+            .filter(|(d, _)| d == device)
+            .map(|(_, c)| *c)
+            .collect();
+        v.sort();
+        v
+    }
+
+    /// What may be opened next, best first. `watched`: channels being viewed.
+    /// `lineup`: enabled channels of each device in channel order.
+    fn wanted(&self, watched: &[i64], lineup: &HashMap<String, Vec<i64>>) -> Vec<i64> {
+        let mut st = self.st.lock().unwrap();
+        let now = Instant::now();
+        st.intents.retain(|i| now - i.at < INTENT_TTL);
+        st.previous.retain(|_, p| now - p.at < PREVIOUS_TTL);
+        let mut out: Vec<i64> = st.intents.iter().map(|i| i.channel).collect();
+        let mut add = |c: i64| {
+            if !out.contains(&c) && !watched.contains(&c) {
+                out.push(c);
+            }
+        };
+        // Newest first; only for someone who still watches.
+        let mut prev: Vec<(&String, &Seen)> = st
+            .previous
+            .iter()
+            .filter(|(v, _)| st.watching.get(*v).is_some_and(|c| watched.contains(c)))
+            .collect();
+        prev.sort_by_key(|(_, p)| std::cmp::Reverse(p.at));
+        for (_, p) in prev {
+            add(p.channel);
+        }
+        for step in [1, -1] {
+            for c in watched {
+                let Some(list) = lineup.values().find(|l| l.contains(c)) else {
+                    continue;
+                };
+                let n = list.len() as i64;
+                let at = list.iter().position(|x| x == c).unwrap_or(0) as i64;
+                add(list[(at + step).rem_euclid(n) as usize]);
+            }
+        }
+        out
+    }
+}
+
+/// Recordings starting within [`RECORDING_SOON`] on a tuner channel.
+async fn recordings_soon(db: &SqlitePool) -> Result<i64, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT COUNT(*) FROM dvr_recordings WHERE status = 'scheduled' AND channel_stream_id >= ?1 \
+         AND julianday(start_utc) <= julianday('now', ?2) AND julianday(stop_utc) > julianday('now')",
+    )
+    .bind(super::TUNER_ID_BASE)
+    .bind(RECORDING_SOON)
+    .fetch_one(db)
+    .await
+}
+
+impl Tuners {
+    /// Hold what is wanted, give back what is not.
+    pub async fn warm(&self, db: &SqlitePool) -> Result<(), TunerError> {
+        let w = &self.warmer;
+        if w.policy.max == 0 {
+            return Ok(());
+        }
+        let _one = w.one.lock().await;
+        let mut lineup: HashMap<String, Vec<i64>> = HashMap::new();
+        for d in store::devices(db).await? {
+            let rows = store::lineup(db, &d.device_id).await?;
+            lineup.insert(
+                d.device_id,
+                rows.iter()
+                    // ATSC 3.0's sound cannot be decoded here.
+                    .filter(|r| r.enabled && !r.atsc3)
+                    .map(|r| r.stream_id)
+                    .collect(),
+            );
+        }
+        let reserve = usize::from(recordings_soon(db).await? > 0);
+        let leases = self.leases.leases(None);
+        let watched: Vec<i64> = leases
+            .iter()
+            .filter(|l| l.purpose == Purpose::Live)
+            .map(|l| l.channel)
+            .collect();
+        let wanted = w.wanted(&watched, &lineup);
+        for (device, channels) in &lineup {
+            // Another app needs this device's tuners more.
+            let refused = w.held(device).into_iter().any(|c| {
+                self.hubs
+                    .get(device, c)
+                    .is_some_and(|h| h.refusal() == Some(StreamRefusal::AllTunersInUse))
+            });
+            let avoid = {
+                let mut st = w.st.lock().unwrap();
+                if refused {
+                    st.avoid.insert(device.clone(), Instant::now() + BACK_OFF);
+                }
+                st.avoid.get(device).is_some_and(|t| *t > Instant::now())
+            };
+            let mut busy: Vec<i64> = Vec::new();
+            let mut used = 0;
+            for (channel, purpose) in self.leases.tuners_in_use(device) {
+                if purpose != Purpose::Warm {
+                    used += 1;
+                    busy.push(channel);
+                }
+            }
+            let free = (self.leases.capacity(device))
+                .saturating_sub(used + reserve + w.policy.spare)
+                .min(w.policy.max);
+            let take: Vec<i64> = wanted
+                .iter()
+                .copied()
+                .filter(|c| channels.contains(c) && !busy.contains(c))
+                .take(if avoid || self.scan_watched(device) {
+                    0
+                } else {
+                    free
+                })
+                .collect();
+            let dropped: Vec<Lease> = {
+                let mut st = w.st.lock().unwrap();
+                let gone: Vec<_> = st
+                    .held
+                    .keys()
+                    .filter(|(d, c)| {
+                        d == device && (!take.contains(c) || self.leases.purpose_of(d, *c).is_none())
+                    })
+                    .cloned()
+                    .collect();
+                gone.iter().filter_map(|k| st.held.remove(k)).collect()
+            };
+            drop(dropped);
+            for c in take {
+                let key = (device.clone(), c);
+                if w.st.lock().unwrap().held.contains_key(&key) {
+                    continue;
+                }
+                let Some(ch) = self.channel(db, c).await? else {
+                    continue;
+                };
+                let holder = format!("warm:{device}:{c}");
+                // Busy: a viewer was faster. That is the point.
+                if let Ok(lease) = self.leases.join(device, c, Purpose::Warm, &holder) {
+                    lease.set_title(Some(format!("{} {}", ch.guide_number, ch.name)));
+                    self.hubs.open(&ch);
+                    w.st.lock().unwrap().held.insert(key, lease);
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn intents_come_first_then_where_viewers_came_from_then_the_neighbours() {
+        let w = Warmer::new(Policy { max: 3, spare: 0 });
+        let lineup = HashMap::from([("A".to_string(), vec![1, 2, 3, 4, 5, 6])]);
+        assert!(w.wanted(&[], &lineup).is_empty(), "nobody is there");
+        w.watching("plex:1", 5);
+        assert_eq!(w.wanted(&[5], &lineup), [6, 4]);
+        w.watching("plex:1", 1);
+        // 1's neighbours wrap around.
+        assert_eq!(w.wanted(&[1], &lineup), [5, 2, 6]);
+        w.intent(3);
+        w.intent(4);
+        assert_eq!(w.wanted(&[1], &lineup), [4, 3, 5, 2, 6]);
+        tokio::time::advance(INTENT_TTL).await;
+        assert_eq!(w.wanted(&[1], &lineup), [5, 2, 6]);
+        tokio::time::advance(PREVIOUS_TTL).await;
+        assert_eq!(w.wanted(&[1], &lineup), [2, 6]);
+        w.intent(1);
+        w.watching("plex:1", 1);
+        assert_eq!(w.wanted(&[1], &lineup), [2, 6], "it is being watched");
+    }
+}
