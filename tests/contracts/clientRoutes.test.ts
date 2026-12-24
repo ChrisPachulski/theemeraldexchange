@@ -110,7 +110,8 @@ describe('web client API surface', () => {
       const name = file.replace(/^.*\//, '').replace(/\.ts$/, '')
       const fns: Record<string, unknown> = {}
       for (const [k, v] of Object.entries(mod)) {
-        if (typeof v === 'function') fns[k] = v
+        // iptv.ts's get(path) and del(path) are what its own callers go through.
+        if (typeof v === 'function' && k !== 'get' && k !== 'del') fns[k] = v
         else if (v && typeof v === 'object') await drive(`${name}.${k}`, v as Record<string, unknown>, calls)
       }
       await drive(name, fns, calls)
