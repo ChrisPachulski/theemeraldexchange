@@ -1021,6 +1021,17 @@ a.detail__btn {
   scrollbar-width: thin;
 }
 
+/* As with the seasons: a mouse cannot pull the row, so a computer shows the
+   whole cast. A phone swipes it and a TV remote walks it. */
+@media (min-width: 721px) {
+  html:not(.tv) .detail__cast--people {
+    grid-template-columns: repeat(auto-fill, minmax(128px, 1fr));
+    grid-auto-flow: row;
+    gap: var(--s-5) var(--s-4);
+    overflow-x: visible;
+  }
+}
+
 .detail__cast--people .detail__cast-link {
   justify-items: center;
   text-align: center;

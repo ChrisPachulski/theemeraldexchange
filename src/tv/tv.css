@@ -725,6 +725,12 @@ html.tv .tv-failed {
   line-height: 1.3;
 }
 
+/* Home's first row starts at the notice's own height, with "Who's watching?"
+   at its right end: the notice gets a line to itself above it. */
+html.tv-failing .home .home__shelves {
+  padding-top: calc(var(--pod-inset) + var(--pod-h) + 6.2rem);
+}
+
 html.tv .tv-failed__retry {
   flex: none;
   padding: 0.4rem 1rem;

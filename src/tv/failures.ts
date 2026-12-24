@@ -12,6 +12,9 @@ import type { Query, QueryClient } from '@tanstack/react-query'
 import { errorStatus } from '../lib/api/errors'
 
 const OVERLAY_SEL = 'dialog[open],[role=dialog]'
+/** On <html> while the notice lies over the page (not in a sheet): Home
+ *  makes room for it (tv.css). */
+const ON_PAGE = 'tv-failing'
 const SKIP_SEL = '.iptv-player-modal,[data-tv-layer]'
 
 /** A request the screen in front of the viewer is using, that failed for a
@@ -51,6 +54,7 @@ export function installFailureNotice(client: QueryClient) {
     const list = failed()
     if (list.length === 0) {
       node.remove()
+      document.documentElement.classList.remove(ON_PAGE)
       return
     }
     const busy = list.some((q) => q.state.fetchStatus === 'fetching')
@@ -60,6 +64,7 @@ export function installFailureNotice(client: QueryClient) {
     if (retry.textContent !== label) retry.textContent = label
     const where = host()
     if (node.parentElement !== where) where.appendChild(node)
+    document.documentElement.classList.toggle(ON_PAGE, where === document.body)
   }
   const schedule = () => {
     window.clearTimeout(timer)
