@@ -233,6 +233,20 @@ test('a cast card opens the person page, and a movie credit from a show opens in
   expect(terms.movie).toEqual(['tmdb:124905'])
 })
 
+test('the whole cast is on screen on a computer, and still a sideways row on a phone', async ({ page }) => {
+  await setup(page)
+  await page.route('**/api/tmdb/**/credits**', (r) =>
+    r.fulfill(json({ cast: Array.from({ length: 20 }, (_, i) => ({ id: 100 + i, name: `Actor Number ${i + 1}`, character: `Role ${i + 1}`, profile_path: null })) })))
+  await page.goto('/#/tv/11')
+  const cast = page.locator('.detail__cast--people:not([aria-busy])')
+  await expect(cast.getByRole('button')).toHaveCount(20)
+  const overflow = () => cast.evaluate((el) => el.scrollWidth - el.clientWidth)
+  expect(await overflow()).toBeLessThanOrEqual(1)
+  if (process.env.SHOT_DIR) { await cast.scrollIntoViewIfNeeded(); await page.screenshot({ path: `${process.env.SHOT_DIR}/web-cast.png` }) }
+  await page.setViewportSize({ width: 390, height: 844 })
+  expect(await overflow()).toBeGreaterThan(100)
+})
+
 test('Like and Dislike rate the title; pressing the active one clears it', async ({ page }) => {
   await setup(page)
   const fb = { movie: { liked: [] as unknown[], disliked: [] as unknown[] }, tv: { liked: [], disliked: [] } }
