@@ -52,18 +52,21 @@ test('confirming a destructive question works by remote: delete a scheduled reco
   await press(page, 'Enter')
   const panel = page.getByRole('dialog', { name: 'Recordings' })
   await expect(panel).toBeVisible()
-  // The panel opens on its first recording; Enter opens it, then Delete.
-  await expect.poll(() => focused(page)).toMatch(/Evening Movie/)
+  // The panel opens on its tabs; the first recording is below them. Enter
+  // opens it, then Cancel recording.
+  await expect.poll(() => focused(page)).toMatch(/Upcoming/)
+  await new Remote(page).goTo(panel.getByRole('button', { name: /Evening Movie/ }).first())
   await press(page, 'Enter')
-  await new Remote(page).goTo(panel.getByRole('button', { name: 'Delete' }))
+  await new Remote(page).goTo(panel.getByRole('button', { name: 'Cancel recording' }))
   await press(page, 'Enter')
 
   const confirm = page.locator('dialog.confirm')
   await expect(confirm).toBeVisible()
   // It opens on Cancel: an impatient second Enter is harmless.
-  await expect(confirm.getByRole('button', { name: 'Cancel' })).toBeFocused()
+  const [cancel, act] = [confirm.getByRole('button').first(), confirm.getByRole('button').last()]
+  await expect(cancel).toBeFocused()
   await press(page, 'ArrowRight')
-  await expect(confirm.getByRole('button', { name: 'Delete' })).toBeFocused()
+  await expect(act).toBeFocused()
   await press(page, 'Enter')
   await expect(confirm).toBeHidden()
   expect(calls).toContain('DELETE /api/dvr/recordings/r1')
