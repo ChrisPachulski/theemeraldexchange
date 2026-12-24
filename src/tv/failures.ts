@@ -15,7 +15,9 @@ const OVERLAY_SEL = 'dialog[open],[role=dialog]'
 /** On <html> while the notice lies over the page (not in a sheet): Home
  *  makes room for it (tv.css). */
 const ON_PAGE = 'tv-failing'
-const SKIP_SEL = '.iptv-player-modal,[data-tv-layer]'
+/** Nor a yes/no question: it offers its two answers and nothing else, so the
+ *  notice waits on the sheet (or page) the question is about. */
+const SKIP_SEL = '.iptv-player-modal,[data-tv-layer],dialog.confirm'
 
 /** A request the screen in front of the viewer is using, that failed for a
  *  reason asking again could fix (not "signed out", not "not allowed"). */
