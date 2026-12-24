@@ -715,6 +715,16 @@ a.detail__btn {
   scrollbar-width: none;
 }
 
+/* A mouse cannot pull a row sideways and the bar is hidden, so past phone
+   width every season is on show. A TV keeps the row its remote walks. */
+@media (min-width: 721px) {
+  html:not(.tv) .detail__season-tabs {
+    flex-wrap: wrap;
+    gap: var(--s-3) var(--s-2);
+    overflow-x: visible;
+  }
+}
+
 .detail__season-tab {
   position: relative;
   flex: none;
