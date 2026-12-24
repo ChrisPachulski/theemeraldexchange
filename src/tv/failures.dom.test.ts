@@ -71,6 +71,11 @@ describe('the "couldn’t be loaded" notice', () => {
     await wait()
     expect(notice()!.parentElement!.id).toBe('sheet')
     expect(makesRoom()).toBe(false)
+    // A yes/no question on top of the sheet keeps its two answers to itself.
+    document.body.insertAdjacentHTML('beforeend', '<dialog id="ask" class="confirm" open></dialog>')
+    await wait()
+    expect(notice()!.parentElement!.id).toBe('sheet')
+    document.getElementById('ask')!.remove()
     document.getElementById('sheet')!.remove()
     await wait()
     expect(notice()!.parentElement).toBe(document.body)

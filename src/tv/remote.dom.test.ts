@@ -116,6 +116,16 @@ describe('the opening highlight', () => {
     expect(active()).toBe('a')
   })
 
+  it('waits for a row that says it is loading, though nothing is in flight', async () => {
+    await open(`<main><p id="wait" class="home-shelf__notice" role="status">Loading Continue watching…</p>
+      <button id="guide" data-box="900,500,200,40">Channel guide</button></main>`)
+    await tick(900)
+    expect(active()).toBe('BODY')
+    el('wait').outerHTML = '<button id="card" data-box="40,200,200,120">Severance</button>'
+    await tick(400)
+    expect(active()).toBe('card')
+  })
+
   it('settles on what is there after the bounded wait, then stays', async () => {
     await open(`<main><button id="search" style="position:fixed" data-box="400,20,120,40">Search</button></main>`)
     

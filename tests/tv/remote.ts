@@ -77,6 +77,9 @@ export class Remote {
         return { x: r.left, y: r.top, w: r.width, h: r.height }
       })
       const here = await this.focusKey()
+      // A pinned control stays put while the page scrolls under it, so the same
+      // arrow can lead somewhere new once the page is back at its top.
+      const at = `${here}|${await this.view.evaluate(() => Math.round(window.scrollY))}`
       let order: Array<'ArrowUp' | 'ArrowDown' | 'ArrowLeft' | 'ArrowRight'>
       if (!from) {
         order = ['ArrowDown', 'ArrowRight', 'ArrowUp', 'ArrowLeft']
@@ -96,8 +99,8 @@ export class Remote {
       }
       let moved = false
       for (const key of order) {
-        if (tried.has(`${here}>${key}`)) continue
-        tried.add(`${here}>${key}`)
+        if (tried.has(`${at}>${key}`)) continue
+        tried.add(`${at}>${key}`)
         await this.press(key)
         if ((await this.focusKey()) !== here) {
           moved = true

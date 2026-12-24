@@ -725,6 +725,7 @@ const promptsSeen = new WeakSet<Element>()
 // control it is on goes away, the nearest sensible control takes over.
 const SETTLE_MS = 1500
 const HOLD_MS = 200
+const ROW_LOADING_SEL = 'main .home-shelf__notice[role="status"]'
 type Pending = { key: string; since: number; choice: HTMLElement | null; seen: boolean }
 let pending: Pending | null = null
 let scopeKey = ''
@@ -788,7 +789,10 @@ function resolvePending(scope: HTMLElement | null): boolean {
     pending.since = now
   }
   const waited = now - pending.since
-  const ready = waited >= SETTLE_MS || (waited >= HOLD_MS && apiQuiet(now, 250, pending.since))
+  // A page that says one of its rows is still loading is not quiet, however
+  // long the gap between two requests: the row on its way may be the first.
+  const loading = !scope && !!document.querySelector(ROW_LOADING_SEL)
+  const ready = waited >= SETTLE_MS || (waited >= HOLD_MS && !loading && apiQuiet(now, 250, pending.since))
   let target: HTMLElement | null
   if (scope) {
     if (!ready) return false
