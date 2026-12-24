@@ -90,6 +90,12 @@
 
 .home__shelves .trending__row {
   gap: var(--s-4);
+  /* Room for a focus ring above and left of the first card, given back as
+     margin so nothing moves (TV mode sets its own, larger, in tv.css). */
+  padding-top: var(--s-2);
+  padding-left: var(--s-2);
+  margin-top: calc(-1 * var(--s-2));
+  margin-left: calc(-1 * var(--s-2));
   padding-right: var(--home-gutter);
   scrollbar-width: none;
 }
@@ -101,6 +107,14 @@
 .home__shelves .trending__card-wrap {
   width: var(--shelf-card);
   contain-intrinsic-size: var(--shelf-card) calc(var(--shelf-card) * 1.5 + 56px);
+}
+
+/* The card's paint containment (TrendingRow.css) cut its focus ring off on
+   every side: on a TV the first press showed no cursor at all. The focused
+   card is on screen, so it has nothing to gain from being skippable. */
+.home__shelves .trending__card-wrap:focus-within {
+  content-visibility: visible;
+  contain: none;
 }
 
 .home__shelves .trending__poster {
