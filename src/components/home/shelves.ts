@@ -26,6 +26,18 @@ export function continueWatching(rows: Iterable<WatchEntry>, cap = 20): WatchEnt
     .slice(0, cap)
 }
 
+/** Every name a resume row's title goes by, to match a Tonight pick against
+ *  (isResuming in tonight.ts): TMDB id when the server sends it, and what it plays. */
+export function resumeKeys(rows: Iterable<WatchEntry>): Set<string> {
+  const keys = new Set<string>()
+  for (const r of rows) {
+    keys.add(`play:${r.mediaKind}:${r.mediaId}`)
+    const tmdb = r.mediaKind === 'movie' ? r.movieTmdbId : r.showTmdbId
+    if (tmdb) keys.add(`${r.mediaKind === 'movie' ? 'movie' : 'tv'}:${tmdb}`)
+  }
+  return keys
+}
+
 /** Card title: the show for an episode, else the movie. */
 export function resumeTitle(r: WatchEntry): string {
   return r.mediaKind === 'episode' ? (r.showTitle ?? r.title ?? 'Episode') : (r.title ?? 'Movie')

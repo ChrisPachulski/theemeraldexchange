@@ -7,7 +7,7 @@ import { postTonightPlay, type TonightItem } from '../../lib/api/tonight'
 import { useAuth } from '../../lib/auth'
 import { pickPoster } from '../../lib/hooks/useRecentlyAdded'
 import { useTonight } from '../../lib/hooks/useTonight'
-import { TONIGHT_LEAD, loadRoom, saveRoom, toggleMember, tonightPlayerTitle, tonightProgress } from './tonight'
+import { TONIGHT_LEAD, isResuming, loadRoom, saveRoom, toggleMember, tonightPlayerTitle, tonightProgress } from './tonight'
 import './TonightShelf.css'
 
 // The player only loads once something is played.
@@ -35,7 +35,15 @@ function posters(items: Library[] | undefined): Map<number, string> {
 // Owned titles nobody in the room has finished, best pick first. A click
 // plays straight away (the movie, or the room's next episode) and tells the
 // gateway the evening started here, with the room the picker showed.
-export function TonightShelf({ movies, shows }: { movies?: Library[]; shows?: Library[] }) {
+// A title already under Continue watching is left to that row, right below.
+export function TonightShelf({ movies, shows, resuming, resumingPending }: {
+  movies?: Library[]
+  shows?: Library[]
+  /** The Continue watching titles (resumeKeys). */
+  resuming?: ReadonlySet<string>
+  /** Still unknown: wait, so no card is drawn and then pulled away. */
+  resumingPending?: boolean
+}) {
   const sub = useAuth().user?.sub ?? ''
   const qc = useQueryClient()
   const [picked, setPicked] = useState<string[] | null>(null)
@@ -46,7 +54,7 @@ export function TonightShelf({ movies, shows }: { movies?: Library[]; shows?: Li
   const showPosters = useMemo(() => posters(shows), [shows])
 
   if (!sub) return null
-  if (row.isPending) return <p role="status">Loading Tonight…</p>
+  if (row.isPending || (resumingPending && !row.isError)) return <p role="status">Loading Tonight…</p>
   if (row.isError) {
     // The web app ships before the server does: one without the route yet has
     // no row, which is not a failure to report.
@@ -58,12 +66,16 @@ export function TonightShelf({ movies, shows }: { movies?: Library[]; shows?: Li
       </div>
     )
   }
-  const { items, source, household } = row.data
+  const { source, household } = row.data
+  // `rank` stays the server's own position: that is what a play reports.
+  const items = row.data.items
+    .map((item, rank) => ({ item, rank }))
+    .filter(({ item }) => !resuming || !isResuming(item, resuming))
   // The server's room wins: it drops anyone who has left the household. The
   // signed-in member is its first.
   const { room } = row.data
   const me = room[0]
-  if (source === 'none' && items.length === 0) return null
+  if (source === 'none' && row.data.items.length === 0) return null
 
   const toggle = (id: string) => {
     const next = toggleMember(room, me, id)
@@ -102,11 +114,13 @@ export function TonightShelf({ movies, shows }: { movies?: Library[]; shows?: Li
         </div>
         {items.length === 0 ? (
           <p className="trending__empty-hint">
-            {room.length > 1 ? 'Nothing left that this room hasn’t seen' : 'Nothing unwatched in the library yet'}
+            {row.data.items.length > 0
+              ? 'Tonight’s picks are all under Continue watching'
+              : room.length > 1 ? 'Nothing left that this room hasn’t seen' : 'Nothing unwatched in the library yet'}
           </p>
         ) : (
           <div className="trending__row">
-            {items.map((item, i) => {
+            {items.map(({ item, rank }, i) => {
               const lead = i < TONIGHT_LEAD
               const arr = (item.kind === 'movie' ? moviePosters : showPosters).get(item.tmdbId)
               const progress = tonightProgress(item)
@@ -116,7 +130,7 @@ export function TonightShelf({ movies, shows }: { movies?: Library[]; shows?: Li
                   key={`${item.kind}:${item.tmdbId}`}
                   className={lead ? 'trending__card-wrap tonight__lead' : 'trending__card-wrap'}
                 >
-                  <button type="button" className="trending__card" onClick={() => open(item, i)}>
+                  <button type="button" className="trending__card" onClick={() => open(item, rank)}>
                     <PosterArtwork image={art && lead ? { ...art, sizes: art.srcSet && LEAD_SIZES } : art} title={item.title}
                       className="trending__poster" fallbackClass="trending__poster trending__poster--fallback" />
                     {progress != null && (

@@ -60,12 +60,12 @@ function answer(room: string[], items: TonightItem[], source: TonightRow['source
   return { items, source, room, household }
 }
 
-function mount() {
+function mount(resuming?: ReadonlySet<string>) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   return render(
     <QueryClientProvider client={client}>
       <div className="home__shelves">
-        <TonightShelf />
+        <TonightShelf resuming={resuming} />
       </div>
     </QueryClientProvider>,
   )
@@ -154,6 +154,21 @@ describe('TonightShelf', () => {
     rowMock.mockClear()
     fireEvent.click(screen.getByRole('button', { name: 'close Harbour · S2 · E4' }))
     await waitFor(() => expect(rowMock).toHaveBeenCalled())
+  })
+
+  it('leaves a title already under Continue watching to that row', async () => {
+    rowMock.mockResolvedValue(answer([ME], [item(1), item(2), item(3)]))
+    const first = mount(new Set(['movie:501', 'play:movie:2']))
+    fireEvent.click(await screen.findByRole('button', { name: /Film 3/ }))
+    expect(screen.queryByText('Film 1')).not.toBeInTheDocument()
+    expect(screen.queryByText('Film 2')).not.toBeInTheDocument()
+    expect(screen.getByText('01')).toBeInTheDocument()
+    // The play still reports the server's own rank.
+    expect(playMock).toHaveBeenCalledWith(expect.objectContaining({ rank: 2 }))
+    first.unmount()
+
+    mount(new Set(['movie:501', 'movie:502', 'movie:503']))
+    expect(await screen.findByText(/all under Continue watching/)).toBeInTheDocument()
   })
 
   it('shows nothing on a server that does not have the row yet', async () => {

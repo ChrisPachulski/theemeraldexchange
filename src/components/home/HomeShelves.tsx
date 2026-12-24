@@ -21,6 +21,7 @@ import {
   certsByTitle,
   continueWatching,
   episodeLabel,
+  resumeKeys,
   resumeTitle,
   timeLeft,
   titleAllowed,
@@ -106,13 +107,10 @@ function posterIndex(items: Library[] | undefined): Map<string, string | undefin
   return map
 }
 
-// In-progress movies and episodes; a click resumes playback straight away.
-function ContinueWatchingShelf({ movies, shows }: { movies?: Library[]; shows?: Library[] }) {
-  const watch = useMediaWatch(true)
+// The rows Continue watching shows; Tonight leaves these titles out.
+function useResumeRows(enabled: boolean, movies?: Library[], shows?: Library[]) {
+  const watch = useMediaWatch(enabled)
   const ratingGate = useRatingGate()
-  const [playing, setPlaying] = useState<WatchEntry | null>(null)
-  const moviePosters = useMemo(() => posterIndex(movies), [movies])
-  const showPosters = useMemo(() => posterIndex(shows), [shows])
   const movieCerts = useMemo(() => certsByTitle(movies ?? []), [movies])
   const showCerts = useMemo(() => certsByTitle(shows ?? []), [shows])
   const rows = useMemo(
@@ -124,6 +122,17 @@ function ContinueWatchingShelf({ movies, shows }: { movies?: Library[]; shows?: 
       )),
     [watch.data, ratingGate, movieCerts, showCerts],
   )
+  return { watch, rows }
+}
+
+// In-progress movies and episodes; a click resumes playback straight away.
+function ContinueWatchingShelf({ watch, rows, movies, shows }: ReturnType<typeof useResumeRows> & {
+  movies?: Library[]
+  shows?: Library[]
+}) {
+  const [playing, setPlaying] = useState<WatchEntry | null>(null)
+  const moviePosters = useMemo(() => posterIndex(movies), [movies])
+  const showPosters = useMemo(() => posterIndex(shows), [shows])
   if (watch.isPending) return <p role="status">Loading Continue watching…</p>
   const retry = watch.isError && (
     <div role="alert">
@@ -267,6 +276,8 @@ export function HomeShelves() {
   const ratingGate = useRatingGate()
   const movies = useRadarrLibrary()
   const shows = useSonarrLibrary()
+  const resume = useResumeRows(mediaEnabled, movies.data, shows.data)
+  const resuming = useMemo(() => resumeKeys(resume.rows), [resume.rows])
   const recent = useRecentlyAdded(Infinity)
   const certById = useMemo(
     () => ({
@@ -317,8 +328,16 @@ export function HomeShelves() {
 
   return (
     <div className="home__shelves">
-      {mediaEnabled && <TonightShelf movies={movies.data} shows={shows.data} />}
-      {mediaEnabled && <ContinueWatchingShelf movies={movies.data} shows={shows.data} />}
+      {mediaEnabled && (
+        <TonightShelf
+          movies={movies.data}
+          shows={shows.data}
+          resuming={resuming}
+          // Wait for the first answer only: a failing one must not hold the row.
+          resumingPending={resume.watch.isPending && resume.watch.failureCount === 0}
+        />
+      )}
+      {mediaEnabled && <ContinueWatchingShelf {...resume} movies={movies.data} shows={shows.data} />}
       <PosterShelf label="Watchlist" cards={watchlistCards} />
       {radarrEnabled && <PosterShelf label="Recently added movies" cards={recentCards('movie')} />}
       {sonarrEnabled && <PosterShelf label="Recently added shows" cards={recentCards('tv')} />}

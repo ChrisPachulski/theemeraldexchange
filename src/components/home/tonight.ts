@@ -37,6 +37,12 @@ export function toggleMember(room: readonly string[], me: string, id: string): s
   return [me, ...others]
 }
 
+/** Whether a pick already has a card under Continue watching (`resuming` comes
+ *  from resumeKeys). */
+export function isResuming(item: TonightItem, resuming: ReadonlySet<string>): boolean {
+  return resuming.has(`${item.kind}:${item.tmdbId}`) || resuming.has(`play:${item.play.mediaKind}:${item.play.mediaId}`)
+}
+
 /** "Harbour · S2 · E4" for an episode, else the title. */
 export function tonightPlayerTitle(item: TonightItem): string {
   const { season, episode } = item.play
