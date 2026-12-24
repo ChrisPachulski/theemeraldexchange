@@ -26,6 +26,7 @@ const CONTROL_SEL =
 const OVERLAY_SEL = '[data-tv-layer],dialog[open],[role=dialog],[role=menu],[popover]'
 const PLAYER_SEL = '.iptv-player-modal'
 const NOTICE_SEL = '.tv-failed'
+const SHELF_ROW_SEL = '.trending__row'
 const TEXT_TYPES = /^(text|search|email|url|tel|password|number|)$/
 
 let nativeIme = false
@@ -247,12 +248,17 @@ function fixedLayer(el: HTMLElement): Element | null {
 const OTHER_LAYER = 1_000_000
 
 function tryMove(from: Box, origin: HTMLElement | null, scope: ParentNode, dir: Direction, layer: Element | null, sameLayerOnly = false): boolean {
+  // A shelf ends at its last card: sideways never drops into another row,
+  // only along this one or to its own shelf's button ("Channel guide").
+  const shelf = dir === 'left' || dir === 'right' ? origin?.closest(SHELF_ROW_SEL) : null
+  const own = shelf && (shelf.closest('section,[role=region]') ?? shelf)
   let best: HTMLElement | null = null
   let bestScore = Infinity
   for (const el of controlsIn(scope)) {
     if (el === origin) continue
     let s = score(from, box(el), dir)
     if (s === Infinity) continue
+    if (own && s >= OFF_AXIS && !own.contains(el)) continue
     const elLayer = fixedLayer(el)
     if (elLayer !== layer) {
       if (sameLayerOnly) continue
@@ -325,6 +331,16 @@ let closingFromHistory = false
 let sheetOnlyIdx = -1
 let leaveWithSheet = false
 let replacing = false
+// When we stepped the history back ourselves and it has not landed yet (it is
+// asynchronous): until then its state still counts the overlay that closed,
+// and stepping again would close the sheet underneath as well.
+let steppedAt = 0
+const STEP_MS = 3000
+
+function stepBack(entries: number) {
+  steppedAt = Date.now()
+  window.history.go(-entries)
+}
 
 function state(): TvHistoryState {
   const s = window.history.state as TvHistoryState | null
@@ -418,8 +434,14 @@ function back(): boolean {
  *  button, a browser) closes the top overlay first, like the key does. */
 function onHistoryMove() {
   const s = state()
+  const ours = steppedAt > 0
+  steppedAt = 0
   if (typeof s.tvIdx === 'number') {
     idx = s.tvIdx
+    if (ours) {
+      scheduleEnsure() // whatever opened or closed meanwhile is counted now
+      return
+    }
     const want = s.tvOverlay ?? 0
     const open = overlays()
     if (open.length > want) {
@@ -439,6 +461,8 @@ function onHistoryMove() {
 }
 
 function syncOverlayHistory() {
+  if (steppedAt && Date.now() - steppedAt < STEP_MS) return
+  steppedAt = 0
   const s = state()
   if (typeof s.tvIdx !== 'number') return
   const have = s.tvOverlay ?? 0
@@ -454,7 +478,7 @@ function syncOverlayHistory() {
       return
     }
     // (One step further when Back closed the sheet a screen was opened for.)
-    window.history.go(open - have - (leaveWithSheet && open === 0 ? 1 : 0))
+    stepBack(have - open + (leaveWithSheet && open === 0 ? 1 : 0))
     leaveWithSheet = false
     if (open === 0) sheetOnlyIdx = -1
     return
@@ -462,7 +486,7 @@ function syncOverlayHistory() {
   if (open === 0 && leaveWithSheet) {
     leaveWithSheet = false
     sheetOnlyIdx = -1
-    window.history.back()
+    stepBack(1)
   }
   closingFromHistory = false
 }

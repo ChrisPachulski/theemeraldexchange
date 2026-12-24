@@ -203,6 +203,26 @@ describe('arrows', () => {
     expect(active()).toBe('search')
   })
 
+  it('stop at the end of a short shelf, except for its own button', async () => {
+    await open(`<main>
+      <section aria-label="Continue watching"><div class="trending__row">
+        <button id="a" data-box="40,200,200,120">Severance</button><button id="b" data-box="260,200,200,120">Dune</button></div></section>
+      <section aria-label="On now"><button id="guide" data-box="900,350,200,40">Channel guide</button><div class="trending__row">
+        <button id="c" data-box="40,400,200,120">News</button><button id="d" data-box="260,400,200,120">Sport</button><button id="e" data-box="480,400,200,120">Film</button></div></section>
+    </main>`)
+    await tick(600)
+    key('ArrowRight')
+    expect(active()).toBe('b')
+    key('ArrowRight')
+    await tick(200)
+    expect(active()).toBe('b')
+    key('ArrowDown')
+    key('ArrowRight')
+    expect(active()).toBe('e')
+    key('ArrowRight')
+    expect(active()).toBe('guide')
+  })
+
   it('ignore keys with modifiers and keys a remote does not have', () => {
     key('ArrowRight', { ctrlKey: true })
     expect(active()).toBe('a')
@@ -332,6 +352,29 @@ describe('sheets', () => {
     const e = key('GoBack', { keyCode: 10009 } as KeyboardEventInit)
     expect(e.defaultPrevented).toBe(true)
     expect(escaped).toHaveBeenCalledTimes(1)
+  })
+
+  it('closing one of two steps the history back once, however often the page changes before it lands', async () => {
+    await open('<main><button id="x" data-box="40,200,200,120">Film</button></main>')
+    await tick(600)
+    const sheet = (id: string) => `<div role="dialog" id="${id}" aria-label="${id}" data-box="0,0,900,700"><button data-box="40,40,100,40">${id}</button></div>`
+    document.body.insertAdjacentHTML('beforeend', sheet('film'))
+    await tick(600)
+    document.body.insertAdjacentHTML('beforeend', sheet('loading'))
+    await tick(600)
+    const under = { ...(window.history.state as object), tvOverlay: 1 }
+    const go = vi.spyOn(window.history, 'go').mockImplementation(() => undefined)
+    el('loading').remove()
+    await tick(200)
+    document.body.insertAdjacentHTML('beforeend', '<p>something else renders</p>')
+    await tick(200)
+    expect(go.mock.calls).toEqual([[-1]])
+    window.history.replaceState(under, '')
+    window.dispatchEvent(new PopStateEvent('popstate', { state: under }))
+    await tick(200)
+    expect(go).toHaveBeenCalledTimes(1)
+    expect(el('film')).not.toBeNull()
+    go.mockRestore()
   })
 
   it('Back first offers anything in flight the chance to cancel, then a drill-down its parent', async () => {
