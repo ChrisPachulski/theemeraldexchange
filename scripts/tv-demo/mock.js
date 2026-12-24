@@ -258,6 +258,7 @@
       var rate = { n: 4, d: 20, rate: 0.2, ci95: [0.08, 0.42] }
       return json({ window_days: 30, impressions: 20, metrics: { added_rate: rate, click_rate: rate, like_rate: rate, dislike_rate: rate } })
     }
+    if (p.indexOf('/api/tonight') === 0) return json({ items: [], source: 'none', room: [], household: [] })
     if (p.indexOf('/api/suggestions/movie') === 0) {
       return json({ source: 'recommender', diag: null, items: MOVIES.slice(4, 12).map(function (m) { return { id: m.tmdbId, title: m.title, year: m.year, posterPath: '/' + slug(m.title) + '.jpg' } }) })
     }

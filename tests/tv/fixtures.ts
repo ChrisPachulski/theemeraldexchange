@@ -176,6 +176,7 @@ export async function installTvMocks(page: Page, opts: TvMockOptions = {}): Prom
       })),
     })),
   )
+  await page.route('**/api/tonight**', (route) => route.fulfill(json({ items: [], source: 'none', room: [], household: [] })))
   await page.route('**/api/suggestions/movie**', (route) =>
     route.fulfill(json({
       source: 'recommender', diag: null,
