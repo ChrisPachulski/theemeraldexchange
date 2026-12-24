@@ -27,6 +27,14 @@ const show = () => render(
     inLibrary canRemove={false} seasons={seasons} defaultSeason={8} />,
 )
 
+it('writes the open season’s unwatched count once', () => {
+  show()
+  expect(screen.getByText(/8 unwatched/)).toBeTruthy()
+  expect(screen.queryByLabelText('8 unwatched')).toBeNull()
+  fireEvent.click(screen.getByRole('tab', { name: /Season 9/ }))
+  expect(screen.getByLabelText('8 unwatched')).toBeTruthy()
+})
+
 it('scrolls the row to the season it opens on, and leaves it alone after a pick', () => {
   show()
   const rail = screen.getByRole('tablist', { name: 'Seasons' })

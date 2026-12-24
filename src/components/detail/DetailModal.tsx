@@ -677,7 +677,8 @@ function SeasonBrowser({
               <span className="detail__season-air">
                 {s.episodeCount > 0 ? `${total(s)} episodes` : 'Upcoming'}
               </span>
-              {n != null && n > 0 && n < total(s) && (
+              {/* The open season says it in words just below. */}
+              {s !== current && n != null && n > 0 && n < total(s) && (
                 <span className="detail__season-left" aria-label={`${n} unwatched`}>{n}</span>
               )}
             </button>
