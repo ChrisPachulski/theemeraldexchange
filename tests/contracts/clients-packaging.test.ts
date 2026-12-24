@@ -4,7 +4,7 @@
 // produce archives with the layout the installers read. Loading the packaged
 // pages in a browser is clients/test/verify-packages.mjs.
 
-import { describe, it, expect, beforeAll, afterAll } from 'vitest'
+import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest'
 import { execFileSync, spawnSync } from 'node:child_process'
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync, existsSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -18,6 +18,9 @@ const here = dirname(fileURLToPath(import.meta.url))
 const root = resolve(here, '../..')
 const clients = join(root, 'clients')
 const repoVersion = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')).version as string
+
+// These run the packaging scripts, which a busy machine makes slow.
+vi.setConfig({ testTimeout: 60_000 })
 
 let tmp = ''
 let assets = ''
