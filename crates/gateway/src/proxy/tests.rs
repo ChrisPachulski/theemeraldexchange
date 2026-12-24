@@ -872,3 +872,86 @@ mod token_props {
         }
     }
 }
+
+/// A packaged TV app reads media by its stream token alone, and nothing else.
+#[tokio::test]
+async fn packaged_apps_read_streams_the_server_served_on_their_token() {
+    let fake = Fake::start(SECRET).await;
+    let asset = |name: &str, status: u16, body: &str| Route {
+        body: body.into(),
+        ..Route::json(
+            "GET",
+            &format!("/tc/api/transcode/session/s1/{name}"),
+            status,
+            Value::Null,
+        )
+    };
+    fake.set_routes(vec![
+        asset("index.m3u8", 200, "#EXTM3U\n#EXTINF:3,\nseg_00000.ts\n"),
+        asset("seg_00000.ts", 200, "bytes"),
+        asset("sub_0.vtt", 200, "WEBVTT\n"),
+        asset("gone.ts", 404, "{}"),
+    ]);
+    let dir = tempfile::tempdir().unwrap();
+    let st = state(&fake, &dir, &[("ALLOWED_ORIGINS", "https://app.example")]).await;
+    let cookie = member(&st, ADMIN, "admin", "admin").await;
+    let secret = st.config.auth.stream_token_secret.clone();
+    let sign = |sid: &str| {
+        crate::media_token::sign(
+            &secret,
+            ADMIN,
+            &crate::media_token::session_resource_id(sid),
+            crate::media_token::HLS,
+            600,
+        )
+    };
+    let (own, other) = (sign("s1"), sign("s2"));
+    let app = crate::router(st.clone());
+    let call = async |method: &str, path: String, origin: &str, extra: &[(&str, &str)]| {
+        let mut req = Request::builder()
+            .method(method)
+            .uri(path)
+            .header("origin", origin);
+        for (k, v) in extra {
+            req = req.header(*k, *v);
+        }
+        let r = send(&app, req.body(Body::empty()).unwrap()).await;
+        let acao = r.headers.get("access-control-allow-origin");
+        let readable = acao.map(|v| v.to_str().unwrap().to_string());
+        (r.status.as_u16(), readable, r.headers)
+    };
+    let url = |file: &str, t: &str| format!("/api/transcode/session/s1/{file}?t={t}");
+    for origin in auth::csrf::PACKAGED_APP_ORIGINS {
+        for file in ["index.m3u8", "seg_00000.ts", "sub_0.vtt"] {
+            let (status, readable, headers) = call("GET", url(file, &own), origin, &[]).await;
+            assert_eq!(
+                (status, readable.as_deref()),
+                (200, Some(*origin)),
+                "{file}"
+            );
+            assert!(headers.get("access-control-allow-credentials").is_none());
+            for t in ["", "junk", other.as_str()] {
+                let (status, readable, _) = call("GET", url(file, t), origin, &[]).await;
+                assert_eq!((status, readable), (401, None), "{file} {t:?}");
+            }
+            let with_cookie = [("cookie", cookie.as_str())];
+            let got = call("GET", url(file, &own), origin, &with_cookie).await;
+            assert_eq!(got.1, None, "{file} with a cookie");
+        }
+        assert_eq!(call("GET", url("gone.ts", &own), origin, &[]).await.1, None);
+        // The token opens its media, not the rest of the API, and never a write.
+        for path in [
+            "/api/me",
+            "/api/limits",
+            "/api/version",
+            "/api/iptv/playlist.m3u",
+        ] {
+            let got = call("GET", format!("{path}?t={own}"), origin, &[]).await;
+            assert_eq!(got.1, None, "{path}");
+        }
+        let got = call("POST", url("stop", &own), origin, &[]).await;
+        assert_eq!((got.0, got.1), (403, None));
+    }
+    let got = call("GET", url("index.m3u8", &own), "https://evil.example", &[]).await;
+    assert_eq!(got.1, None);
+}

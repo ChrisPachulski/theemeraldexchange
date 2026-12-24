@@ -127,6 +127,10 @@ pub(crate) fn edge(routes: Router, state: &AppState) -> Router {
         .layer(tower::util::option_layer(cors(
             &state.config.auth.allowed_origins,
         )))
+        .layer(middleware::from_fn_with_state(
+            state.auth.clone(),
+            auth::csrf::packaged_app_access,
+        ))
         .layer(middleware::from_fn(preflight_no_content))
         .layer(middleware::from_fn(frame_headers))
         .layer(middleware::from_fn(request_log))

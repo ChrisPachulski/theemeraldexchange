@@ -2,6 +2,8 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, typ
 import IptvPlayer, { type SidecarSubtitle } from '../player/IptvPlayer'
 import { MediaControls, type EpisodeNav, type FamilyFilterControls } from './MediaControls'
 import { useSubtitles, type SubtitleMenu } from './useSubtitles'
+import { CastButton } from '../cast/CastButton'
+import { cast } from '../../lib/cast/cast'
 import { episodeCode } from './EpisodePicker'
 import type { StreamGrant } from '../../lib/api/iptv'
 import {
@@ -88,6 +90,8 @@ export type MediaPlayerViewProps = {
   /** The grant's trick-play playlist: seek-preview thumbnails on the scrubber. */
   trickplayUrl?: string | null
   containerRef?: Ref<HTMLDivElement>
+  /** A Cast device was picked: move this title there. Omit for no button. */
+  onCast?: () => void
   onClose: () => void
   onRetry: () => void
   onResume?: () => void
@@ -163,6 +167,7 @@ export function MediaPlayerView({
   titleDurationSecs,
   trickplayUrl,
   containerRef,
+  onCast,
   onClose,
   onRetry,
   onResume,
@@ -210,6 +215,7 @@ export function MediaPlayerView({
     >
       <div className="iptv-player-modal__header">
         <h2>{title}</h2>
+        {onCast && <CastButton onConnected={onCast} />}
         <button
           className="iptv-player-modal__close"
           type="button"
@@ -469,6 +475,27 @@ export function MediaPlayer({
     if (modal && !modal.contains(document.activeElement)) modal.focus()
   }, [id, modalRef])
 
+  // Casting: the player closes and the title goes on at the same point on the
+  // device, from the "now casting" panel (CastLayer). Music stays here: the
+  // receiver page is a video player. So does a title whose scenes this person
+  // has skipped, and one under review: the device plays it whole.
+  const ownFilters = useFamilyFilters()
+  const castable = kind !== 'track' && ownFilters == null && !reviewing
+  const sendToCast = (startSecs: number, subtitles?: boolean) => {
+    const after = sessionRef.current?.stop()
+    onClose()
+    void cast.play({ source: 'media', kind, id, title, episodes }, startSecs, { after, subtitles, openPanel: true })
+  }
+  // Latest-ref twin, so the session effect can use it without restarting the
+  // session on every owner re-render.
+  const sendToCastRef = useRef(sendToCast)
+  const castableRef = useRef(castable)
+  useEffect(() => {
+    sendToCastRef.current = sendToCast
+    castableRef.current = castable
+  })
+  const playedHereRef = useRef(false)
+
   // One playback session per (title, chosen start, retry attempt). A new id
   // (episode swap) starts a fresh session; the resume prompt gates the first
   // session (null = still asking); "Play again" bumps sessionKey to re-grant
@@ -476,6 +503,12 @@ export function MediaPlayer({
   useEffect(() => {
     void sessionKey
     if (effectiveStartSecs == null) return undefined
+    // Already casting: a title picked while browsing plays on the device.
+    if (castableRef.current && !playedHereRef.current && cast.connected()) {
+      sendToCastRef.current(effectiveStartSecs)
+      return undefined
+    }
+    playedHereRef.current = true
     const session = startPlaybackSession({
       kind,
       id,
@@ -539,7 +572,6 @@ export function MediaPlayer({
   // content marks. Nothing is fetched while every filter is off. Playback
   // never waits on either read: the filters are a help, not a gate. A failed
   // read (or a media-core without the route) is reported as such.
-  const ownFilters = useFamilyFilters()
   const filters = reviewing ? null : ownFilters
   const filterable = filters != null && (kind === 'movie' || kind === 'episode')
   const [marksState, setMarksState] = useState<{ kind: PlayableKind; id: number; marks: ContentMarks | null } | null>(
@@ -601,7 +633,7 @@ export function MediaPlayer({
         now: Date.now(),
       })
       if (!stalled) return
-      sessionRef.current?.stop()
+      void sessionRef.current?.stop()
       setGrant(null)
       setSessionLost(true)
       setError('Playback stalled; the stream stopped delivering video.')
@@ -694,7 +726,7 @@ export function MediaPlayer({
     }
     const onPageHide = () => {
       flushProgress()
-      sessionRef.current?.stop()
+      void sessionRef.current?.stop()
     }
     const onVisibilityChange = () => {
       if (document.visibilityState === 'hidden') flushProgress()
@@ -772,7 +804,7 @@ export function MediaPlayer({
     const dur = latest.current.dur ?? grant?.durationSecs ?? null
     report(latest.current.pos, dur, true, true)
     // Free the transcoder slot immediately (also stops the heartbeat).
-    sessionRef.current?.stop()
+    void sessionRef.current?.stop()
     setEnded(true)
   }, [id, report, grant?.durationSecs])
 
@@ -915,6 +947,11 @@ export function MediaPlayer({
       titleDurationSecs={grant?.durationSecs ?? null}
       trickplayUrl={grant?.trickplayUrl ?? null}
       containerRef={modalRef}
+      onCast={castable ? () => sendToCast(
+        latest.current.pos,
+        // The device matches what shows here; it decides when there is nothing to match.
+        subtitles.options.length > 0 ? subtitles.selectedKey != null : undefined,
+      ) : undefined}
       onClose={onClose}
       onRetry={retry}
       onResume={onResume}

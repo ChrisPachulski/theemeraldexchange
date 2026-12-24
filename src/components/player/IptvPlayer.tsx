@@ -1,7 +1,10 @@
 /* eslint-disable react-refresh/only-export-components -- this file exports pure
    track-switcher helpers alongside the default IptvPlayer component so they can be
    unit-tested directly; fast-refresh is irrelevant for these pure functions. */
+import { mediaAuthorization } from '../../tv/packaged'
 import { useEffect, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
+import { isTvMode } from '../../tv/mode'
 import type HlsInstance from 'hls.js'
 import type { HlsConfig } from 'hls.js'
 import type { StreamGrant } from '../../lib/api/iptv'
@@ -193,6 +196,12 @@ export function selectedSubtitleFromVideo(video: HTMLVideoElement): number {
 
 function safePlay(video: HTMLVideoElement): void {
   void video.play().catch(() => undefined)
+}
+
+/** mpegts.js hands back the element's play() promise, which rejects when a
+ *  channel change or a reload interrupts it: the next play() has it covered. */
+function playEngine(player: MpegtsPlayer): void {
+  void Promise.resolve(player.play()).catch(() => undefined)
 }
 
 /** A VOD remux can have audio at zero and video one AAC frame later. Chrome
@@ -1202,7 +1211,14 @@ export default function IptvPlayer({
               (secs) => hold?.onListed(secs),
             ),
           }),
-          xhrSetup: (xhr: XMLHttpRequest) => {
+          xhrSetup: (xhr: XMLHttpRequest, url: string) => {
+            // A packaged TV authenticates every playlist, segment and key
+            // request with its device token (never sent to another origin).
+            const authorization = mediaAuthorization(url)
+            if (authorization) {
+              if (xhr.readyState === 0) xhr.open('GET', url, true)
+              xhr.setRequestHeader('Authorization', authorization)
+            }
             xhr.addEventListener('readystatechange', () => {
               // A segment request is an arraybuffer, and reading its
               // responseText throws: every refused segment was a page error.
@@ -1442,6 +1458,8 @@ export default function IptvPlayer({
           autoCleanupMinBackwardDuration: 10,
           fixAudioTimestampGap: true,
           reuseRedirectedURL: true,
+          // Sent by the loader on the main thread and in the worker alike.
+          ...(mediaAuthorization(grant.url) ? { headers: { Authorization: mediaAuthorization(grant.url) as string } } : {}),
         },
       )
 
@@ -1485,7 +1503,7 @@ export default function IptvPlayer({
           try {
             player.unload()
             player.load()
-            void player.play()
+            playEngine(player)
           } catch {
             /* a later waiting/error will retry */
           }
@@ -1550,7 +1568,7 @@ export default function IptvPlayer({
         player.destroy()
       }
       updateNativeTracks()
-      if (autoPlay) void player.play()
+      if (autoPlay) playEngine(player)
     }
 
     void setup()
@@ -1597,6 +1615,47 @@ export default function IptvPlayer({
   // keeps it for genuine in-manifest subtitle tracks.
   const showSubtitleSelect = nativeControls && subtitleTracks.length > 0
 
+  const [trackSlot, setTrackSlot] = useState<Element | null>(null)
+  // Runs after every render on purpose: the bar (and its slot) mounts after
+  // the <video> does, and goes away with it.
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- the setter is a no-op unless the slot changed
+  useEffect(() => {
+    if (!isTvMode()) return
+    const slot = videoRef.current?.closest('.iptv-player-modal')?.querySelector('[data-tv-track-slot]') ?? null
+    setTrackSlot((current) => (current === slot ? current : slot))
+  })
+
+  // The audio / subtitle pickers. In TV mode they sit inside the control bar,
+  // beside the subtitles control (MediaControls leaves a slot for them), so
+  // the two things a viewer looks for together are together, and arrow keys
+  // move the way the screen reads. Without a bar (live TV) they stay here.
+  const trackRow = (audioTracks.length > 0 || showSubtitleSelect) && (
+    <div className="iptv-player__controls">
+      {audioTracks.length > 0 && (
+        <label className="iptv-player__selector">
+          Audio
+          <select value={selectedAudio} onChange={(e) => chooseAudioTrack(Number(e.target.value))}>
+            {audioTracks.map((track) => (
+              <option key={track.id} value={track.id}>{track.label}</option>
+            ))}
+          </select>
+        </label>
+      )}
+
+      {showSubtitleSelect && (
+        <label className="iptv-player__selector">
+          Subtitles
+          <select value={selectedSubtitle} onChange={(e) => chooseSubtitleTrack(Number(e.target.value))}>
+            <option value={-1}>Off</option>
+            {subtitleTracks.map((track) => (
+              <option key={track.id} value={track.id}>{track.label}</option>
+            ))}
+          </select>
+        </label>
+      )}
+    </div>
+  )
+
   return (
     <div className="iptv-player">
       <video
@@ -1617,32 +1676,7 @@ export default function IptvPlayer({
         {subtitle && <SidecarSubtitleTrack key={`${subtitle.url}@${subtitle.offsetSecs}`} subtitle={subtitle} />}
       </video>
 
-      {(audioTracks.length > 0 || showSubtitleSelect) && (
-        <div className="iptv-player__controls">
-          {audioTracks.length > 0 && (
-            <label className="iptv-player__selector">
-              Audio
-              <select value={selectedAudio} onChange={(e) => chooseAudioTrack(Number(e.target.value))}>
-                {audioTracks.map((track) => (
-                  <option key={track.id} value={track.id}>{track.label}</option>
-                ))}
-              </select>
-            </label>
-          )}
-
-          {showSubtitleSelect && (
-            <label className="iptv-player__selector">
-              Subtitles
-              <select value={selectedSubtitle} onChange={(e) => chooseSubtitleTrack(Number(e.target.value))}>
-                <option value={-1}>Off</option>
-                {subtitleTracks.map((track) => (
-                  <option key={track.id} value={track.id}>{track.label}</option>
-                ))}
-              </select>
-            </label>
-          )}
-        </div>
-      )}
+      {trackSlot ? createPortal(trackRow, trackSlot) : trackRow}
 
       {error && (
         <div className="iptv-player__error" role="alert">

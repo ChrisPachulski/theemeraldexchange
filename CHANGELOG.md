@@ -54,6 +54,11 @@ per-feature release; the current package version is 0.9.0.
 - `ORIGINAL_DECODERS=dts,truehd,dolbyVision7` lets the Apple apps decode those
   formats on the device (`originalDecoders` on `/api/limits`). Unset, the server
   converts them as before.
+- Casting to a Chromecast from the web client, off until `VITE_CAST_APP_ID` is
+  set (`clients/chromecast/README.md`): a Cast button in the film, episode and
+  live players, a "now casting" panel and bar with seeking, tracks, volume and
+  episodes, and playback handed back where it stopped. The build then publishes
+  the receiver page at `/cast/`.
 - "Find a moment": type a remembered line of dialogue in Search and playback
   starts at that second (`POST /api/search/moments`). media-core indexes the
   library's text subtitles, embedded and beside the files, into `moments.db`.

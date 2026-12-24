@@ -6,7 +6,7 @@ import { useEffect, useRef } from 'react'
 //   1. Plain-div modals (`role="dialog"` + `aria-modal`) MUST take this hook
 //      for the focus trap, Escape-to-close, and focus restoration the role
 //      promises. Current roster: MediaPlayer, EpisodePicker, the IPTV player
-//      modals (LiveTab), ConcurrencyLimitModal, and ConnectionsWidget. These
+//      modals (LiveTab), ConcurrencyLimitModal, ConnectionsWidget, and CastPanel. These
 //      render inline (no top-layer) because they host <video> engines or
 //      anchor to surrounding layout.
 //

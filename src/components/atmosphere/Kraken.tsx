@@ -1,3 +1,5 @@
+import { publicUrl } from '../../lib/publicUrl'
+import { isTvMode } from '../../tv/mode'
 import './Kraken.css'
 
 // Atmospheric background layer.
@@ -15,6 +17,15 @@ import './Kraken.css'
 type Props = { variant?: 'kraken' | 'resting' }
 
 export function Kraken({ variant = 'kraken' }: Props) {
+  // TV mode shows the still frame: a television decodes one video at a time,
+  // and that one belongs to the player.
+  if (isTvMode()) {
+    return (
+      <div className={`kraken kraken--${variant}`} aria-hidden="true">
+        <img className="kraken__video kraken__video--kraken" src={publicUrl('kraken-poster.jpg')} alt="" />
+      </div>
+    )
+  }
   return (
     <div className={`kraken kraken--${variant}`} aria-hidden="true">
       <video
@@ -24,10 +35,10 @@ export function Kraken({ variant = 'kraken' }: Props) {
         playsInline
         autoPlay
         preload="auto"
-        poster="/kraken-poster.jpg"
+        poster={publicUrl('kraken-poster.jpg')}
       >
-        <source src="/kraken.webm" type="video/webm" />
-        <source src="/kraken.mp4" type="video/mp4" />
+        <source src={publicUrl('kraken.webm')} type="video/webm" />
+        <source src={publicUrl('kraken.mp4')} type="video/mp4" />
       </video>
       <video
         className="kraken__video kraken__video--resting"
@@ -37,8 +48,8 @@ export function Kraken({ variant = 'kraken' }: Props) {
         autoPlay
         preload="auto"
       >
-        <source src="/resting.webm" type="video/webm" />
-        <source src="/resting.mp4" type="video/mp4" />
+        <source src={publicUrl('resting.webm')} type="video/webm" />
+        <source src={publicUrl('resting.mp4')} type="video/mp4" />
       </video>
     </div>
   )

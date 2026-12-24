@@ -36,7 +36,10 @@ import { defineConfig, devices } from '@playwright/test'
 
 const INTEGRATION = process.env.PW_INTEGRATION === '1'
 const BACKEND_PORT = 3105
-const VITE_PORT = INTEGRATION ? 5175 : 5173
+// E2E_PORT moves the mocked tier's Vite off 5173 (and never reuses a server
+// already there): for machines where several checkouts run suites at once.
+const OWN_PORT = Number(process.env.E2E_PORT) || 0
+const VITE_PORT = INTEGRATION ? 5175 : OWN_PORT || 5173
 
 // Real-Chrome discovery for the playback tier. `channel: 'chrome'` resolves
 // the branded install at these well-known locations; probing them here lets
@@ -135,9 +138,9 @@ export default defineConfig({
         // via page.route() in each spec.
         // PW_CSP=1 serves the built ./dist with the full content security
         // policy enforced instead (tests/e2e/helpers/cspServer.ts).
-        command: process.env.PW_CSP === '1' ? 'npx tsx tests/e2e/helpers/cspServer.ts' : 'npm run dev:vite',
+        command: process.env.PW_CSP === '1' ? 'npx tsx tests/e2e/helpers/cspServer.ts' : OWN_PORT ? `npx vite --port ${VITE_PORT} --strictPort` : 'npm run dev:vite',
         url: `http://localhost:${VITE_PORT}`,
-        reuseExistingServer: !process.env.CI,
+        reuseExistingServer: !process.env.CI && !OWN_PORT,
         timeout: 120_000,
         stdout: 'ignore',
         stderr: 'pipe',

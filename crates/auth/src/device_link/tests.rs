@@ -592,6 +592,49 @@ async fn a_code_from_another_network_must_be_typed() {
     }
 }
 
+/// Any page can send the origin `null`, so one the member happens to open at
+/// home could ask for a code from the home network and send them to approve
+/// it. Only a device (no origin) and the site's own page are believed.
+#[tokio::test]
+async fn a_code_asked_for_by_another_sites_page_must_be_typed() {
+    let db = pool().await;
+    let st = AuthState::new(
+        (*db).clone(),
+        config(&[
+            ("TRUST_CLIENT_IP_HEADERS", "1"),
+            ("ALLOWED_ORIGINS", "https://app.example"),
+        ]),
+    );
+    add_member(&st.pool, APPLE, "user", "apple").await;
+    let app = crate::router(st.clone());
+    let cookie = cookie(&st, APPLE, "p", Role::User);
+    let home = ("cf-connecting-ip", "198.51.100.7");
+    let host = ("host", "api.example");
+    let member = [("cookie", cookie.as_str()), home, host];
+    for (origins, near, want) in [
+        (&[][..], "yes", 200),
+        (&["https://app.example"], "yes", 200),
+        (&["https://api.example"], "yes", 200),
+        (&["null"], "unknown", 403),
+        (&["https://appassets.androidplatform.net"], "unknown", 403),
+        (&["https://evil.example"], "unknown", 403),
+        (&["https://app.example", "null"], "unknown", 403),
+    ] {
+        let mut start = vec![home, host];
+        start.extend(origins.iter().map(|o| ("origin", *o)));
+        let code = post(&app, "/start", DEVICE, &start).await.json()["code"].clone();
+        let body = json!({ "code": code }).to_string();
+        let seen = post(&app, "/inspect", &body, &member).await;
+        assert_eq!(seen.json()["same_network"], near, "{origins:?}");
+        let r = post(&app, "/claim", &body, &member).await;
+        assert_eq!(r.status, want, "{origins:?}: {}", r.text);
+        if want == 403 {
+            let typed = json!({ "code": code, "typed": true }).to_string();
+            assert_eq!(post(&app, "/claim", &typed, &member).await.status, 200);
+        }
+    }
+}
+
 /// The approving session's role, whether the box was ticked, and what the
 /// linked device can then do.
 #[tokio::test]

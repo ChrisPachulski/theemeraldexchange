@@ -44,8 +44,9 @@ export type PlaybackSessionHandlers = {
 export type PlaybackSession = {
   /** Stop heartbeating and free the transcoder slot. Idempotent (the stop URL
    *  is dropped before firing; the transcoder /stop is itself idempotent), so
-   *  onEnded AND unmount AND pagehide can all call it safely. */
-  stop: () => void
+   *  onEnded AND unmount AND pagehide can all call it safely. Settles once
+   *  the server has the slot back (for whoever needs it next). */
+  stop: () => Promise<unknown>
   /** stop() + suppress every still-pending callback. Call on unmount. */
   dispose: () => void
 }
@@ -79,7 +80,7 @@ export function startPlaybackSession(args: {
     clearHeartbeat()
     const url = stopUrl
     stopUrl = null
-    if (url) void api.stop(url)
+    return Promise.resolve(url ? api.stop(url) : undefined)
   }
 
   void api
@@ -118,7 +119,7 @@ export function startPlaybackSession(args: {
     stop,
     dispose: () => {
       disposed = true
-      stop()
+      void stop()
     },
   }
 }

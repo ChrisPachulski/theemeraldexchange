@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>The Emerald Exchange</title>
+  <style>
+    html, body { margin: 0; height: 100%; background: #0e1612; }
+    cast-media-player {
+      --theme-hue: 153;
+      --progress-color: #5fe3a8;
+      --splash-image: url("logo.png");
+      --splash-size: 30%;
+      --logo-image: url("logo.png");
+      --background-color: #0e1612;
+      --font-family: "Space Grotesk", system-ui, sans-serif;
+    }
+  </style>
+  <!-- Google's Web Receiver SDK must be loaded from this exact URL. -->
+  <script src="https://www.gstatic.com/cast/sdk/libs/caf_receiver/v3/cast_receiver_framework.js"></script>
+</head>
+<body>
+  <cast-media-player></cast-media-player>
+  <script type="module" src="receiver.js"></script>
+</body>
+</html>

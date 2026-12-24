@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<component name="HomeScreen" extends="EEScreen">
+  <script type="text/brightscript" uri="pkg:/source/lib/Urls.brs" />
+  <script type="text/brightscript" uri="pkg:/source/lib/Requests.brs" />
+  <script type="text/brightscript" uri="pkg:/source/lib/Caps.brs" />
+  <script type="text/brightscript" uri="pkg:/source/lib/Resume.brs" />
+  <script type="text/brightscript" uri="pkg:/source/lib/Epg.brs" />
+  <script type="text/brightscript" uri="pkg:/source/lib/LinkFlow.brs" />
+  <script type="text/brightscript" uri="pkg:/source/lib/Mappers.brs" />
+  <script type="text/brightscript" uri="pkg:/source/lib/Subtitles.brs" />
+  <script type="text/brightscript" uri="pkg:/source/lib/DeepLink.brs" />
+  <script type="text/brightscript" uri="pkg:/source/lib/Registry.brs" />
+  <script type="text/brightscript" uri="pkg:/components/lib/SG.brs" />
+  <script type="text/brightscript" uri="pkg:/components/screens/HomeScreen.brs" />
+  <children>
+    <Label id="brand" translation="[72, 60]" text="EMERALD" color="0x00A55AFF">
+      <Font role="font" uri="font:BoldSystemFontFile" size="34" />
+    </Label>
+    <LabelList id="nav" translation="[60, 160]" itemSize="[280, 64]" itemSpacing="[0, 8]"
+      color="0x99A19CFF" focusedColor="0xE7EDE9FF" vertFocusAnimationStyle="floatingFocus" />
+    <RowList id="rows" translation="[400, 70]" itemComponentName="PosterCard" numRows="2"
+      itemSize="[1520, 500]" rowItemSize="[[240, 430]]" rowItemSpacing="[[28, 0]]" itemSpacing="[0, 24]"
+      showRowLabel="[true]" rowLabelOffset="[[0, 14]]" rowLabelColor="0xE7EDE9FF"
+      rowFocusAnimationStyle="floatingFocus" vertFocusAnimationStyle="fixedFocus" drawFocusFeedback="true" />
+    <Label id="status" translation="[400, 480]" width="1400" horizAlign="center" wrap="true" color="0x99A19CFF" />
+  </children>
+</component>

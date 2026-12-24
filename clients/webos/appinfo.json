@@ -1,0 +1,16 @@
+{
+  "id": "com.example.emerald.tv",
+  "version": "0.0.0",
+  "vendor": "The Emerald Exchange",
+  "type": "web",
+  "main": "index.html",
+  "title": "The Emerald Exchange",
+  "icon": "icon.png",
+  "largeIcon": "largeIcon.png",
+  "bgColor": "#0e1612",
+  "iconColor": "#0e1612",
+  "splashBackground": "splash.png",
+  "resolution": "1920x1080",
+  "disableBackHistoryAPI": true,
+  "requiredACG": []
+}

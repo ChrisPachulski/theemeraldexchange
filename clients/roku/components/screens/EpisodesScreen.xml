@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<component name="EpisodesScreen" extends="EEScreen">
+  <script type="text/brightscript" uri="pkg:/source/lib/Urls.brs" />
+  <script type="text/brightscript" uri="pkg:/source/lib/Requests.brs" />
+  <script type="text/brightscript" uri="pkg:/source/lib/Caps.brs" />
+  <script type="text/brightscript" uri="pkg:/source/lib/Resume.brs" />
+  <script type="text/brightscript" uri="pkg:/source/lib/Epg.brs" />
+  <script type="text/brightscript" uri="pkg:/source/lib/LinkFlow.brs" />
+  <script type="text/brightscript" uri="pkg:/source/lib/Mappers.brs" />
+  <script type="text/brightscript" uri="pkg:/source/lib/Subtitles.brs" />
+  <script type="text/brightscript" uri="pkg:/source/lib/DeepLink.brs" />
+  <script type="text/brightscript" uri="pkg:/source/lib/Registry.brs" />
+  <script type="text/brightscript" uri="pkg:/components/lib/SG.brs" />
+  <script type="text/brightscript" uri="pkg:/components/screens/EpisodesScreen.brs" />
+  <children>
+    <Label id="title" translation="[96, 56]" width="1700" color="0xE7EDE9FF">
+      <Font role="font" uri="font:BoldSystemFontFile" size="48" />
+    </Label>
+    <LabelList id="seasons" translation="[96, 180]" itemSize="[360, 64]" itemSpacing="[0, 8]" numRows="10"
+      color="0x99A19CFF" focusedColor="0xE7EDE9FF" />
+    <LabelList id="episodes" translation="[540, 180]" itemSize="[1280, 64]" itemSpacing="[0, 8]" numRows="10"
+      color="0x99A19CFF" focusedColor="0xE7EDE9FF" />
+    <Label id="status" translation="[540, 480]" width="1280" wrap="true" color="0x99A19CFF" />
+  </children>
+</component>

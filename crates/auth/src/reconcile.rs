@@ -315,6 +315,19 @@ pub(crate) fn bearer(headers: &HeaderMap) -> Option<Option<&str>> {
     )
 }
 
+/// Whether the request's Bearer is a live device token of a current member.
+/// Read-only, for a check made before the route's own [`authenticate`].
+pub(crate) async fn live_device_bearer(state: &AuthState, headers: &HeaderMap) -> Result<bool> {
+    let (Some(Some(token)), Some(keys)) = (bearer(headers), state.device_keys.as_deref()) else {
+        return Ok(false);
+    };
+    let Some(claims) = device_tokens::verify(&state.pool, keys, token, state.now()).await? else {
+        return Ok(false);
+    };
+    let status = member_status(&state.pool, &state.config.admin_subs, &claims.sub).await?;
+    Ok(status == MemberStatus::Allowed)
+}
+
 /// Bearer first; a request that sent a Bearer is decided by it alone, so a
 /// revoked device token cannot be bypassed with a cookie.
 pub async fn authenticate(

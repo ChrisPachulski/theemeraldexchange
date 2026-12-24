@@ -1,3 +1,5 @@
+import { revokeThisDevice } from '../../tv/deviceAuth'
+import { isTvMode } from '../../tv/mode'
 import { Suspense, lazy, useEffect, useRef, useState } from 'react'
 import { authModeFromUser, useAuth, type AuthMode } from '../../lib/auth'
 import { apiUrl } from '../../lib/api/base'
@@ -116,10 +118,13 @@ export function UserMenu() {
         className="user-menu__trigger"
         aria-haspopup="menu"
         aria-expanded={open}
+        // On a TV the name alone can be a device label ("TV browser"), which
+        // says nothing about what the control is.
+        aria-label={isTvMode() ? `Account: ${user.username}` : undefined}
         onClick={() => setOpen((v) => !v)}
       >
         <span className="user-menu__avatar" aria-hidden="true">{initial}</span>
-        <span className="user-menu__name">{user.username}</span>
+        <span className="user-menu__name">{isTvMode() ? 'Account' : user.username}</span>
       </button>
 
       {open && (
@@ -249,7 +254,10 @@ export function UserMenu() {
               type="button"
               className="user-menu__signout"
               onClick={() => {
-                void signOut()
+                // A paired TV signs out by giving up its device token: revoked
+                // on the server, forgotten here, back to the pairing screen.
+                void (isTvMode() ? revokeThisDevice() : Promise.resolve(false))
+                  .then(() => signOut())
                   .then(() => setOpen(false))
                   .catch(() => {})
               }}

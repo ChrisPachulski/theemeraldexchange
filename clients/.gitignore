@@ -1,0 +1,10 @@
+# Packaged artifacts and staging trees (scripts/build-clients.sh output).
+build/
+# Android/Gradle
+androidtv/.gradle/
+androidtv/build/
+androidtv/app/build/
+androidtv/local.properties
+androidtv/app/src/main/assets/web/
+# Optional local install of LG's CLI (clients/webos/package.sh picks it up).
+webos/node_modules/

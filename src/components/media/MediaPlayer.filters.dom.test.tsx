@@ -12,6 +12,7 @@ import { act, cleanup, fireEvent, render, screen, within } from '@testing-librar
 import { useEffect, useRef } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { MediaPlayer } from './MediaPlayer'
+import { cast } from '../../lib/cast/cast'
 import type { MediaEpisode, PlaybackGrant } from '../../lib/api/media'
 import type { ContentMark, ContentMarks, FamilyFilters } from '../../lib/familyFilters'
 
@@ -520,5 +521,24 @@ describe('MediaPlayer family filters: autoplay', () => {
 
     playheadTo(5300)
     expect(screen.getByRole('group', { name: 'Up next' })).toBeInTheDocument()
+  })
+})
+
+describe('MediaPlayer family filters: casting', () => {
+  it('a filtered title plays here even while a device is connected: the device would play it whole', async () => {
+    vi.spyOn(cast, 'connected').mockReturnValue(true)
+    const toDevice = vi.spyOn(cast, 'play').mockResolvedValue(undefined as never)
+    playbackMock.mockResolvedValue(progressiveGrant())
+    render(<MediaPlayer kind="movie" id={9} title="300" onClose={() => {}} />)
+    await flush()
+    expect(toDevice).not.toHaveBeenCalled()
+    expect(playbackMock).toHaveBeenCalledOnce()
+    cleanup()
+
+    filtersRef.current = null
+    render(<MediaPlayer kind="movie" id={9} title="300" onClose={() => {}} />)
+    await flush()
+    expect(toDevice).toHaveBeenCalledOnce()
+    vi.restoreAllMocks()
   })
 })

@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import { apiUrl } from '../api/base'
+import { isPackagedClient } from '../../tv/packaged'
 
 // First-run state from GET /api/setup/status. An unclaimed server has no
 // owner yet and answers nothing but this, health and the claim itself, so the
@@ -12,6 +13,9 @@ export type SetupStatus = { claimed: boolean; local: boolean }
 const CLAIMED: SetupStatus = { claimed: true, local: false }
 
 export async function fetchSetupStatus(signal?: AbortSignal): Promise<SetupStatus> {
+  // A packaged TV cannot read the answer, and only pairs: a server is claimed
+  // from a phone or a computer.
+  if (isPackagedClient()) return CLAIMED
   try {
     const res = await fetch(apiUrl('/api/setup/status'), { signal })
     if (!res.ok) return CLAIMED
