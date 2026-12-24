@@ -3164,6 +3164,7 @@ dependencies = [
  "emerald-contracts",
  "emerald-fetch",
  "form_urlencoded",
+ "libc",
  "libsqlite3-sys",
  "media-core",
  "rand 0.10.5",

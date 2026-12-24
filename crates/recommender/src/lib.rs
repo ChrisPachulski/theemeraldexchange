@@ -21,6 +21,7 @@ pub mod retrieval;
 pub mod rng;
 pub mod rolling_eval;
 pub mod schedule;
+pub mod search;
 pub mod serve;
 pub mod tmdb;
 pub mod tuner;

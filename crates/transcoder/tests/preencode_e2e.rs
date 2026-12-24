@@ -229,6 +229,7 @@ async fn run(hevc: bool) {
         principal_mode: PrincipalMode::Off,
         internal_principal_secret: None,
         langid: LangId::default(),
+        subtext: transcoder::subtext::Subtext::new("ffmpeg", f64::INFINITY),
         subtitle_tools: Default::default(),
     });
 
@@ -488,6 +489,7 @@ async fn a_preencoded_profile_8_title_keeps_its_dolby_vision_record() {
         principal_mode: PrincipalMode::Off,
         internal_principal_secret: None,
         langid: LangId::default(),
+        subtext: transcoder::subtext::Subtext::new("ffmpeg", f64::INFINITY),
         subtitle_tools: Default::default(),
     });
     let file = GrantFile {

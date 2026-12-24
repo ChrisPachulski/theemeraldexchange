@@ -342,38 +342,21 @@ pub async fn score_once<T: DeserializeOwned>(
     req: &impl Serialize,
     caller: Option<&Caller>,
 ) -> Result<T, RecommenderError> {
-    let fail = |message: String, status| RecommenderError { message, status };
-    let send = async {
-        let res = st
-            .upstream
-            .service(&st.config.recommender_url)
-            .post(url(st, "/score"))
-            .headers(headers(st, caller).await)
-            .json(req)
-            .send()
-            .await
-            .map_err(|e| fail(e.without_url().to_string(), None))?;
-        let status = res.status();
-        let body = res
-            .bytes()
-            .await
-            .map_err(|e| fail(e.without_url().to_string(), None))?;
-        if !status.is_success() {
-            let code = status.as_u16();
-            return Err(fail(
-                format!("recommender /score {code}: {}", head(&body)),
-                Some(code),
-            ));
-        }
-        serde_json::from_slice(&body).map_err(|e| fail(e.to_string(), None))
-    };
-    tokio::time::timeout(SCORE_TIMEOUT, send)
-        .await
-        .unwrap_or_else(|_| Err(fail("This operation was aborted".into(), None)))
+    post_json(st, "/score", req, caller, SCORE_TIMEOUT).await
 }
 
-/// POST a JSON body to the sidecar and parse its JSON reply (`/tonight` and
-/// its watch-history backfill).
+/// POST `/search` (plain-language title search). It answers 503 while the
+/// index is loading or search is off there.
+pub async fn search_once<T: DeserializeOwned>(
+    st: &AppState,
+    req: &impl Serialize,
+    caller: Option<&Caller>,
+    timeout: Duration,
+) -> Result<T, RecommenderError> {
+    post_json(st, "/search", req, caller, timeout).await
+}
+
+/// POST a JSON body to the sidecar and parse its JSON reply.
 pub async fn post_json<T: DeserializeOwned>(
     st: &AppState,
     path: &str,
@@ -408,7 +391,7 @@ pub async fn post_json<T: DeserializeOwned>(
     };
     tokio::time::timeout(timeout, send)
         .await
-        .unwrap_or_else(|_| Err(fail("timed out".into(), None)))
+        .unwrap_or_else(|_| Err(fail("This operation was aborted".into(), None)))
 }
 
 /// The admin funnel (impressions to added/clicked plus dot feedback). The

@@ -272,6 +272,7 @@ impl Fx {
             principal_mode: PrincipalMode::Off,
             internal_principal_secret: None,
             langid: LangId::default(),
+            subtext: crate::subtext::Subtext::new("ffmpeg", f64::INFINITY),
             subtitle_tools: Default::default(),
         }
     }
@@ -1282,6 +1283,7 @@ async fn with_the_feature_off_nothing_changes() {
         principal_mode: PrincipalMode::Off,
         internal_principal_secret: None,
         langid: LangId::default(),
+        subtext: crate::subtext::Subtext::new("ffmpeg", f64::INFINITY),
         subtitle_tools: Default::default(),
     });
     let (status, v) = post(
@@ -1478,6 +1480,7 @@ async fn an_entry_without_sidecars_still_gets_them_at_play() {
         principal_mode: PrincipalMode::Off,
         internal_principal_secret: None,
         langid: LangId::default(),
+        subtext: crate::subtext::Subtext::new("ffmpeg", f64::INFINITY),
         subtitle_tools: Default::default(),
     });
     let main_before = fx.main_spawns();

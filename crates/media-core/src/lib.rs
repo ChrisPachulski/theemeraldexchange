@@ -28,6 +28,7 @@ pub mod local_input;
 pub mod marker_detect;
 pub mod marker_pass;
 pub mod models;
+pub mod moments;
 pub mod night;
 pub mod playback_budget;
 pub mod plex_import;
@@ -94,6 +95,8 @@ pub struct AppState {
     pub stream_semaphore: Arc<Semaphore>,
     /// Artwork store: disk-capped variant cache plus the 2-permit CPU pool.
     pub artwork: Arc<artwork::Store>,
+    /// The spoken-line index; `None` with the feature off.
+    pub moments: Option<moments::store::Store>,
 }
 
 /// Build the full axum router (public `/health` + `/version`, authed
@@ -536,6 +539,20 @@ pub fn spawn_language_gate(state: AppState) -> Option<tokio::task::JoinHandle<()
     }))
 }
 
+/// Spawn the spoken-line indexer ([`moments::run_pass`]): after a boot delay,
+/// one pass over the library, then another after every idle period. Returns
+/// `None` when `MOMENTS_ENABLED` is off.
+pub fn spawn_moments(state: AppState) -> Option<tokio::task::JoinHandle<()>> {
+    let store = state.moments.clone()?;
+    Some(tokio::spawn(async move {
+        tokio::time::sleep(moments::BOOT_DELAY).await;
+        loop {
+            moments::run_pass(&state, &store, moments::Pacing::default()).await;
+            tokio::time::sleep(moments::IDLE).await;
+        }
+    }))
+}
+
 /// Spawn the nightly subtitle preparation ([`subtitle_prep`]): one pass each
 /// time the `MEDIA_SUBTITLE_WINDOW` opens, ended when it closes. The work
 /// happens in the transcoder; media-core picks the files and keeps the record.
@@ -653,6 +670,7 @@ mod tests {
             tmdb: tmdb::TmdbClient::new(None),
             scanning: Arc::new(AtomicBool::new(false)),
             stream_semaphore: Arc::new(Semaphore::new(DEFAULT_STREAM_CONCURRENCY)),
+            moments: None,
         }
     }
 

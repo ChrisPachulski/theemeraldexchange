@@ -59,6 +59,10 @@ per-feature release; the current package version is 0.9.0.
   live players, a "now casting" panel and bar with seeking, tracks, volume and
   episodes, and playback handed back where it stopped. The build then publishes
   the receiver page at `/cast/`.
+- "Find a moment": type a remembered line of dialogue in Search and playback
+  starts at that second (`POST /api/search/moments`). media-core indexes the
+  library's text subtitles, embedded and beside the files, into `moments.db`.
+  Off unless `MOMENTS_ENABLED=1`.
 - One command from nothing to a running server: `install.sh /path/to/media`
   pulls, starts, waits until healthy and prints the address and the owner's
   one-time claim code. It runs the whole server in one container

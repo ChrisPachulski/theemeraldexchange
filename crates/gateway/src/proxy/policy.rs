@@ -157,6 +157,9 @@ impl Guarded for MediaRoute {
 
             // Playing a title, and its dialogue and scene names.
             PlayGrant | ListSubtitles | SubtitleFile | GetChapters => TITLE,
+            // Answers with lines of any title. The route that applies the cap to
+            // each of them is `/api/search/moments` ([`crate::moments`]).
+            SearchMoments => SERVER_ONLY,
             // Where a film's strong moments sit says what is in it.
             GetContentMarks => TITLE,
             // "Missed one" and "Should not have cut", from whoever watched.
@@ -178,7 +181,8 @@ impl Guarded for MediaRoute {
             // reports that name files on the server.
             TriggerScan | ScanStatus | RefreshTitle => ADMIN,
             MatchCandidates | FixMatch => ADMIN,
-            ListDuplicates | ListLanguageChecks | ListSecondReading | SubtitleCoverage => ADMIN,
+            ListDuplicates | ListLanguageChecks | ListSecondReading | MomentsStatus
+            | SubtitleCoverage => ADMIN,
             DownloadSubtitle | TranscribeSubtitle => ADMIN,
             PutMarker | DeleteMarker | MarkerCoverage => ADMIN,
             // What is skipped or muted for everyone, and who reported what.
@@ -198,7 +202,7 @@ impl Guarded for TranscodeRoute {
         match self {
             Health | Version => SERVER_ONLY,
             // media-core's calls. Each takes a file path and trusts it.
-            Grant | Warm | LangId => SERVER_ONLY,
+            Grant | Warm | LangId | Subtext => SERVER_ONLY,
             SubtitlesPrepare | SubtitlesTracks | SubtitlesTrack => SERVER_ONLY,
             // One session's HLS. The title's cap was applied when the session
             // was granted, and the transcoder binds a session to its owner.

@@ -35,9 +35,9 @@ pub struct Libraries {
 }
 
 pub async fn lookup(st: &AppState, svc: Arr, uri: &Uri) -> Res {
-    let (path, list, key) = match svc {
-        Arr::Sonarr => ("/api/v3/series/lookup", "/api/v3/series", "tvdbId"),
-        Arr::Radarr => ("/api/v3/movie/lookup", "/api/v3/movie", "tmdbId"),
+    let (path, key) = match svc {
+        Arr::Sonarr => ("/api/v3/series/lookup", "tvdbId"),
+        Arr::Radarr => ("/api/v3/movie/lookup", "tmdbId"),
     };
     let pairs = query_pairs(uri);
     // The last `term` is the one the *arr reads.
@@ -53,7 +53,7 @@ pub async fn lookup(st: &AppState, svc: Arr, uri: &Uri) -> Res {
     if is_id_term(term) {
         return Ok(relay_reply(found.await?));
     }
-    let (found, library) = tokio::join!(found, library(st, svc, list));
+    let (found, library) = tokio::join!(found, library(st, svc));
     let found = found?;
     let rows = match serde_json::from_slice::<Vec<Value>>(&found.body) {
         Ok(rows) if found.is_success() => rows,
@@ -69,10 +69,10 @@ pub(crate) fn is_id_term(term: &str) -> bool {
 
 /// The cached list, else a fresh one; a failed fetch serves the stale copy,
 /// or none, and the search still answers with the lookup alone.
-async fn library(st: &AppState, svc: Arr, path: &str) -> Rows {
-    let slot = match svc {
-        Arr::Sonarr => &st.arr.libraries.sonarr,
-        Arr::Radarr => &st.arr.libraries.radarr,
+pub(crate) async fn library(st: &AppState, svc: Arr) -> Rows {
+    let (slot, path) = match svc {
+        Arr::Sonarr => (&st.arr.libraries.sonarr, "/api/v3/series"),
+        Arr::Radarr => (&st.arr.libraries.radarr, "/api/v3/movie"),
     };
     let mut cached = slot.lock().await;
     if let Some((at, rows)) = cached.as_ref()

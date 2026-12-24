@@ -1425,7 +1425,7 @@ async fn claude_path(mut ctx: Ctx<'_>) -> Result<Response, Response> {
 }
 
 #[cfg(test)]
-mod fake;
+pub(crate) mod fake;
 #[cfg(test)]
 mod goldens;
 #[cfg(test)]
