@@ -69,6 +69,7 @@ export class Remote {
   async goTo(target: Locator, maxPresses = 80) {
     await expect(target).toBeVisible()
     const tried = new Set<string>()
+    let climbed = false
     for (let i = 0; i < maxPresses; i++) {
       if (await target.evaluate((el) => el === document.activeElement)) return
       const from = await this.activeBox()
@@ -77,9 +78,6 @@ export class Remote {
         return { x: r.left, y: r.top, w: r.width, h: r.height }
       })
       const here = await this.focusKey()
-      // A pinned control stays put while the page scrolls under it, so the same
-      // arrow can lead somewhere new once the page is back at its top.
-      const at = `${here}|${await this.view.evaluate(() => Math.round(window.scrollY))}`
       let order: Array<'ArrowUp' | 'ArrowDown' | 'ArrowLeft' | 'ArrowRight'>
       if (!from) {
         order = ['ArrowDown', 'ArrowRight', 'ArrowUp', 'ArrowLeft']
@@ -99,15 +97,25 @@ export class Remote {
       }
       let moved = false
       for (const key of order) {
-        if (tried.has(`${at}>${key}`)) continue
-        tried.add(`${at}>${key}`)
+        if (tried.has(`${here}>${key}`)) continue
+        tried.add(`${here}>${key}`)
         await this.press(key)
         if ((await this.focusKey()) !== here) {
           moved = true
           break
         }
       }
-      if (!moved) break
+      if (moved) continue
+      if (climbed) break
+      // Lost among the rows: go up to the top of the page, as a viewer would,
+      // and set out again from there, once.
+      climbed = true
+      tried.clear()
+      for (let up = 0; up < 12; up++) {
+        const before = await this.focusKey()
+        await this.press('ArrowUp')
+        if ((await this.focusKey()) === before) break
+      }
     }
     await expect(target, 'the remote could not reach the target with arrow keys').toBeFocused()
   }
