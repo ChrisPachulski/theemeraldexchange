@@ -90,6 +90,12 @@
 
 .home__shelves .trending__row {
   gap: var(--s-4);
+  /* Room for a focus ring above and left of the first card, given back as
+     margin so nothing moves (TV mode sets its own, larger, in tv.css). */
+  padding-top: var(--s-2);
+  padding-left: var(--s-2);
+  margin-top: calc(-1 * var(--s-2));
+  margin-left: calc(-1 * var(--s-2));
   padding-right: var(--home-gutter);
   scrollbar-width: none;
 }
@@ -103,6 +109,14 @@
   contain-intrinsic-size: var(--shelf-card) calc(var(--shelf-card) * 1.5 + 56px);
 }
 
+/* The card's paint containment (TrendingRow.css) cut its focus ring off on
+   every side: on a TV the first press showed no cursor at all. The focused
+   card is on screen, so it has nothing to gain from being skippable. */
+.home__shelves .trending__card-wrap:focus-within {
+  content-visibility: visible;
+  contain: none;
+}
+
 .home__shelves .trending__poster {
   width: 100%;
 }
@@ -111,6 +125,18 @@
    caption packed at the top so progress bars line up. */
 .home__shelves .trending__card {
   align-content: start;
+}
+
+/* A row still loading, or one that failed with its Retry pill: on the same
+   gutter as the rows, not against the edge of the screen. */
+.home-shelf__notice {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s-2) var(--s-3);
+  margin: 0 var(--home-gutter);
+  font-size: var(--t-sm);
+  color: var(--text-muted);
 }
 
 /* Quiet "go there" pill at the end of a shelf header. */
