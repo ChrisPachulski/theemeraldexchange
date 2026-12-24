@@ -54,15 +54,15 @@ export function TonightShelf({ movies, shows, resuming, resumingPending }: {
   const showPosters = useMemo(() => posters(shows), [shows])
 
   if (!sub) return null
-  if (row.isPending || (resumingPending && !row.isError)) return <p role="status">Loading Tonight…</p>
+  if (row.isPending || (resumingPending && !row.isError)) return <p className="home-shelf__notice" role="status">Loading Tonight…</p>
   if (row.isError) {
     // The web app ships before the server does: one without the route yet has
     // no row, which is not a failure to report.
     if (errorStatus(row.error) === 404) return null
     return (
-      <div role="alert">
+      <div className="home-shelf__notice" role="alert">
         Couldn’t load Tonight.{' '}
-        <button type="button" onClick={() => void row.refetch()}>Retry</button>
+        <button type="button" className="home-shelf__more" onClick={() => void row.refetch()}>Retry</button>
       </div>
     )
   }

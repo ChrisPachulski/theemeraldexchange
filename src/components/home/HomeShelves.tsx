@@ -133,11 +133,11 @@ function ContinueWatchingShelf({ watch, rows, movies, shows }: ReturnType<typeof
   const [playing, setPlaying] = useState<WatchEntry | null>(null)
   const moviePosters = useMemo(() => posterIndex(movies), [movies])
   const showPosters = useMemo(() => posterIndex(shows), [shows])
-  if (watch.isPending) return <p role="status">Loading Continue watching…</p>
+  if (watch.isPending) return <p className="home-shelf__notice" role="status">Loading Continue watching…</p>
   const retry = watch.isError && (
-    <div role="alert">
+    <div className="home-shelf__notice" role="alert">
       Couldn’t refresh Continue watching.{' '}
-      <button type="button" onClick={() => void watch.refetch()}>Retry</button>
+      <button type="button" className="home-shelf__more" onClick={() => void watch.refetch()}>Retry</button>
     </div>
   )
 
