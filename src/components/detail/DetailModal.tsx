@@ -626,13 +626,30 @@ function SeasonBrowser({
     })
     return () => cancelAnimationFrame(frame)
   }, [focusKey, focusReady])
+  // A season opened for the viewer (the one they are on) can sit past the end
+  // of the row: bring its tab into view. Moves the row only, never the page,
+  // and leaves a tab the viewer picked themselves where it is.
+  const railRef = useRef<HTMLDivElement | null>(null)
+  const opened = picked == null ? current.seasonNumber : null
+  useEffect(() => {
+    if (opened == null) return
+    const frame = requestAnimationFrame(() => {
+      const rail = railRef.current
+      const tab = rail?.querySelector('[aria-selected="true"]')
+      if (!rail || !tab) return
+      const row = rail.getBoundingClientRect()
+      const box = tab.getBoundingClientRect()
+      rail.scrollLeft += box.left + box.width / 2 - (row.left + row.width / 2)
+    })
+    return () => cancelAnimationFrame(frame)
+  }, [opened])
 
   return (
     <section className="detail__section" aria-labelledby="detail-seasons">
       <h3 id="detail-seasons" className="detail__section-title">
         {numbered ? `${numbered} ${numbered === 1 ? 'Season' : 'Seasons'}` : 'Specials'}
       </h3>
-      <div className="detail__season-tabs" role="tablist" aria-label="Seasons">
+      <div ref={railRef} className="detail__season-tabs" role="tablist" aria-label="Seasons">
         {seasons.map((s, index) => {
           const n = unwatched(s)
           return (
