@@ -355,6 +355,8 @@ RECOMMENDER_EVENT_SECRET=local-dev-secret cargo run --release -p recommender    
 
 `RECOMMENDER_MODEL_DIR` holds `config.json`, `tokenizer.json` and `model.safetensors` of
 all-MiniLM-L6-v2 at revision `c9745ed` (the image bakes them in at `/srv/minilm`).
+Plain-language search (`RECOMMENDER_SEARCH_ENABLED=1`) also reads `RECOMMENDER_SEARCH_MODEL_DIR`,
+the same three files of `thenlper/gte-small` at revision `17e1f34` (`/srv/gte-small` in the image).
 
 Wire the backend via `.env.local`: `USE_LOCAL_RECOMMENDER=1`,
 `RECOMMENDER_URL=http://localhost:8000`, and the same `RECOMMENDER_EVENT_SECRET` (required

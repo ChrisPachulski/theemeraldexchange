@@ -816,8 +816,8 @@ disposable local identity and generated media.
 `docker-compose.yml`. It owns a SQLite DB (sqlite-vec) at
 `/mnt/user/appdata/exchange-backend/recommender-db/exchange.db` and serves
 ranked picks to the gateway on the internal Docker network. CI builds the
-image (`crates/recommender/Dockerfile`) with the all-MiniLM-L6-v2 files baked
-in at the pinned revision; `deploy-nas.sh` pulls it like the other images.
+image (`crates/recommender/Dockerfile`) with the all-MiniLM-L6-v2 and gte-small
+files baked in at the pinned revisions; `deploy-nas.sh` pulls it like the other images.
 
 ### Roles
 
@@ -857,6 +857,29 @@ USE_LOCAL_RECOMMENDER=1
 
 then redeploy with `scripts/deploy-nas.sh`. The backend will now skip
 Claude on every refresh and call the recommender instead.
+
+### Plain-language search
+
+`PLAIN_SEARCH_ENABLED=1` also makes the recommender build its search index
+(about 400 MB) and, once, a search vector for every title
+(`title_search_vectors`). That runs in the background at half pace, pauses
+while someone searches, survives restarts, and takes roughly half a day for
+120k titles; search answers from the recommender's own vectors until it is
+done, then switches by itself (`docker logs exchange-recommender` counts
+along). To do it in one go at a quiet hour instead:
+
+```bash
+docker exec exchange-recommender eex-recommender search-vectors
+```
+
+A member with a rating cap is shown only titles whose US age certificate is
+known. With search on, the nightly job fetches 5,000 of them a night, best
+known titles first (about 24 nights for 120k titles; with search off it fetches
+none). To fetch them all at once, about 8.5 hours of TMDB requests:
+
+```bash
+docker exec exchange-recommender eex-recommender ingest --mode certifications --limit 120000
+```
 
 ### Removing the old host cron (one-time, at the Rust image's first deploy)
 

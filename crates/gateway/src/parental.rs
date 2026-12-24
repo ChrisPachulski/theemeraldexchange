@@ -26,7 +26,7 @@ use crate::upstream::{Arr, LAN_TIMEOUT};
 const CERT_TTL: Duration = Duration::from_secs(10 * 60);
 
 /// One 0-4 scale for the movie and TV ladders (the Swift ParentalGate's).
-fn severity(rating: &str) -> Option<u8> {
+pub(crate) fn severity(rating: &str) -> Option<u8> {
     Some(match auth::js_trim(rating).to_uppercase().as_str() {
         "G" | "TV-Y" | "TV-G" => 0,
         "PG" | "TV-Y7" | "TV-PG" => 1,

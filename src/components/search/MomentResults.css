@@ -1,0 +1,66 @@
+/* One row of fixed height, so nothing below moves as answers come and go. */
+.moments {
+  --moments-h: 132px;
+  min-width: 0;
+}
+
+/* Read out, not shown. */
+.moments__status,
+.moments__play {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+/* Past the edge it scrolls; the padding leaves room for the focus ring. */
+.moments__row {
+  list-style: none;
+  margin: -4px;
+  padding: 4px;
+  display: flex;
+  gap: var(--s-3);
+  overflow-x: auto;
+  scrollbar-width: none;
+  transition: opacity var(--dur-fast) var(--ease);
+}
+
+.moments__row::-webkit-scrollbar {
+  display: none;
+}
+
+.moments__row > li {
+  flex: 0 0 min(340px, 86%);
+  scroll-margin: var(--s-3);
+}
+
+.moments__card {
+  position: relative;
+  height: var(--moments-h);
+}
+
+.moments__none {
+  height: var(--moments-h);
+}
+
+.moments--stale .moments__row {
+  opacity: 0.6;
+}
+
+/* One line: a long title gives way before the line does. */
+.moments__where {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.moments__at {
+  margin-top: auto;
+  font-family: var(--font-mono);
+  font-size: var(--t-sm);
+  font-variant-numeric: tabular-nums;
+  color: var(--emerald);
+}

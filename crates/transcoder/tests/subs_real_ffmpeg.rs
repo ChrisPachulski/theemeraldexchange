@@ -73,6 +73,7 @@ fn state_reading(scratch: &Path, play_ocr: Option<PlayOcr>) -> AppState {
         principal_mode: media_core::config::PrincipalMode::Off,
         internal_principal_secret: None,
         langid: transcoder::langid::LangId::default(),
+        subtext: transcoder::subtext::Subtext::new(&subs_fixture::ffmpeg_bin(), f64::INFINITY),
         subtitle_tools: tools(),
     }
 }

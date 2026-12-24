@@ -794,6 +794,24 @@ pub fn rows() -> Vec<Row> {
         row(
             Edge,
             "POST",
+            "/api/search/plain",
+            Member,
+            "plain-language title search, off here as by default",
+        )
+        .body(json!({"query": "something funny"}))
+        .ok(503),
+        row(
+            Edge,
+            "POST",
+            "/api/search/moments",
+            Member,
+            "where a remembered line is said, each title under the caller's cap; off here as by default",
+        )
+        .body(json!({"query": "never tell me the odds"}))
+        .ok(503),
+        row(
+            Edge,
+            "POST",
             "/api/recommender/seen",
             Member,
             "which suggestion cards the caller had on screen",
@@ -1622,6 +1640,9 @@ pub fn rows() -> Vec<Row> {
         m("GET", "/api/media/duplicates", Admin, "duplicate files, for cleanup"),
         m("GET", "/api/media/language-checks", Admin, "files the language gate flagged"),
         m("GET", "/api/media/second-reading", Admin, "matches the scanner would change, with library paths"),
+        m("GET", "/api/media/moments", Admin, "how far the subtitle index has got"),
+        m("POST", "/api/media/moments/search", Internal, "lines of any title, for the gateway to put under the cap")
+            .body(json!({"query": "never tell me the odds"})),
         m("GET", "/api/media/subtitles/coverage", Admin, "how much of the library has subtitles"),
     ]);
 
@@ -1662,6 +1683,13 @@ pub fn rows() -> Vec<Row> {
             "media-core's language gate runs speech recognition on a file path",
         )
         .body(json!({"path": "/x", "windows": []})),
+        t(
+            "POST",
+            "/api/transcode/subtext",
+            Internal,
+            "media-core's subtitle index copies text tracks out of a file path",
+        )
+        .body(json!({"path": "/x", "streams": [2]})),
         t(
             "POST",
             "/api/transcode/subtitles/prepare",

@@ -17,12 +17,13 @@ const PROD_LEDGER: [&str; 8] = [
 type SchemaRow = (String, String, String, Option<String>);
 
 /// The Python-era schema (migrations 1 to 8), which the goldens pin. Tables
-/// added since (0010's title_prior*, 0011's, 0012's) have their own tests beside their code.
+/// added since (0010's title_prior*, 0011's to 0014's) have their own tests beside their code.
 async fn schema(pool: &SqlitePool) -> Vec<SchemaRow> {
     sqlx::query_as(
         "SELECT type, name, tbl_name, sql FROM sqlite_master
          WHERE tbl_name NOT LIKE 'title_prior%'
-           AND tbl_name NOT IN ('household_lists', 'tuner_report', 'watch_history')
+           AND tbl_name NOT IN ('household_lists', 'tuner_report', 'watch_history',
+                              'title_certifications', 'title_search_vectors')
          ORDER BY type, name",
     )
     .fetch_all(pool)
@@ -405,7 +406,7 @@ async fn a_populated_database_at_0008_takes_the_later_migrations() {
             .fetch_all(&pool)
             .await
             .unwrap();
-    assert_eq!(applied, (1..=12).collect::<Vec<i64>>());
+    assert_eq!(applied, (1..=14).collect::<Vec<i64>>());
     let kept: (i64, i64, i64, String, i64) = sqlx::query_as(
         "SELECT l.id, o.via_impression, (SELECT COUNT(*) FROM user_feedback), m.recipe, m.challenger
            FROM rec_log l JOIN rec_outcomes o ON o.rec_id = l.id

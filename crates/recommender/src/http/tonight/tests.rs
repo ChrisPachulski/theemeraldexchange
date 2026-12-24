@@ -31,6 +31,10 @@ fn app(d: &Db, mode: &str) -> axum::Router {
         pool: d.pool.clone(),
         config: Arc::new(config),
         caches: d.caches.clone(),
+        search: Arc::new(crate::search::Service::new(
+            d.pool.clone(),
+            "/nonexistent".into(),
+        )),
     })
 }
 

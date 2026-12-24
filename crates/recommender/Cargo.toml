@@ -58,6 +58,8 @@ base64.workspace = true
 tempfile = "3"
 thiserror = "2"
 tracing = "0.1"
+# malloc_trim after the search index loads.
+libc = "0.2"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 
 [dev-dependencies]

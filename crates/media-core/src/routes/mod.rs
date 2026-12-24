@@ -44,6 +44,7 @@ mod images;
 mod language;
 mod library;
 mod markers;
+mod moments;
 mod music;
 mod photos;
 mod playlists;
@@ -91,6 +92,7 @@ use self::library::{
     get_episode, get_movie, get_show, list_episodes, list_episodes_all, list_movies, list_shows,
 };
 use self::markers::{delete_marker, get_markers, marker_coverage, put_marker};
+use self::moments::{moments_status, search_moments};
 use self::music::{list_albums, list_artists, list_tracks};
 use self::photos::{list_photos, photo_file};
 use self::playlists::{
@@ -250,6 +252,8 @@ fn handler(id: MediaRoute, m: MethodFilter) -> MethodRouter<AppState> {
         MediaRoute::ListContentReports => on(m, get_content_reports),
         MediaRoute::PostContentReport => on(m, post_content_report),
         MediaRoute::GetChapters => on(m, get_chapters),
+        MediaRoute::MomentsStatus => on(m, moments_status),
+        MediaRoute::SearchMoments => on(m, search_moments),
         MediaRoute::TriggerScan => on(m, trigger_scan),
         MediaRoute::ScanStatus => on(m, scan_status),
         MediaRoute::RefreshTitle => on(m, refresh_title),

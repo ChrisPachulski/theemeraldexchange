@@ -175,6 +175,13 @@ services:
       USE_LOCAL_RECOMMENDER: "${USE_LOCAL_RECOMMENDER:-0}"
       RECOMMENDER_URL: "${RECOMMENDER_URL:-http://recommender:8000}"
       RECOMMENDER_EVENT_SECRET: "${RECOMMENDER_EVENT_SECRET:-}"
+      # Plain-language search in the app's search box: PLAIN_SEARCH_ENABLED=1 in
+      # .env turns it on; unset keeps it off. Needs the local recommender.
+      PLAIN_SEARCH_ENABLED: "${PLAIN_SEARCH_ENABLED:-}"
+      # "Find a moment": a remembered line in the search box starts the film
+      # there. MOMENTS_ENABLED=1 in .env turns it on for both the backend and
+      # media-core, which then indexes the library's text subtitles.
+      MOMENTS_ENABLED: "${MOMENTS_ENABLED:-}"
       # Local media-core (M3) wiring. Flip USE_MEDIA_CORE=1 once the
       # media-core container is healthy and a library path is configured;
       # until then the backend never proxies to it (no behavior change).
@@ -221,7 +228,7 @@ services:
     restart: unless-stopped
     # Hardening (audit 9-4): no privilege escalation, drop all Linux caps,
     # read-only root fs. Writes go to the /data volume; /tmp is tmpfs. The
-    # MiniLM model is baked into the image (/srv/minilm, read-only).
+    # models are baked into the image (/srv/minilm, /srv/gte-small, read-only).
     #
     # cap_add (SETUID/SETGID/CHOWN): docker-entrypoint.sh starts as root to
     # chown the bind-mounted /data, then `exec gosu recommender` drops to
@@ -263,6 +270,10 @@ services:
     environment:
       NODE_ENV: production
       RECOMMENDER_DB_PATH: "/data/exchange.db"
+      # The same switch as the app's search box: builds the search index
+      # (about 400 MB here) and, over the first day, its own title vectors in the
+      # background at about one core. Unset, it costs nothing.
+      RECOMMENDER_SEARCH_ENABLED: "${PLAIN_SEARCH_ENABLED:-0}"
       # Rayon's global pool (candle's matmuls) otherwise sizes to the host's
       # cores, not the 1.5-CPU quota; the NAS shares its 6 threads with Plex.
       RAYON_NUM_THREADS: "2"
@@ -390,6 +401,10 @@ services:
       # to a same-name film or series: listed under dry-run, moved under on.
       # Titles an admin fixed are never touched in any mode.
       MEDIA_SECOND_READING: "${MEDIA_SECOND_READING:-dry-run}"
+      # Index subtitles for "find a moment" (src/moments) into /data/moments.db,
+      # about 1 GB for 32,000 episodes. Off unless 1. Embedded tracks are copied
+      # out by the transcoder, one file at a time and only while it is idle.
+      MOMENTS_ENABLED: "${MOMENTS_ENABLED:-}"
       # Skip-marker detection (src/marker_pass.rs, src/night.rs): finds the
       # intro and credits of episodes Plex left unmarked, from the opening and
       # closing minutes of their season's files, and writes them with source
@@ -601,6 +616,9 @@ services:
       # Boot refuses (principal mode log/enforce) when this is unset.
       TRANSCODER_MEDIA_ROOT: "/media"
       TRANSCODER_FFMPEG_BIN: "/usr/bin/ffmpeg"
+      # Subtitle copies for "find a moment" wait while the machine's one-minute
+      # load average is above this; empty = three quarters of its threads.
+      MOMENTS_MAX_LOAD: "${MOMENTS_MAX_LOAD:-}"
       # Intel VAAPI hardware H.264 encode on the NAS iGPU (Pentium 8505, Alder
       # Lake UHD), via Debian's stock ffmpeg + intel-media-va-driver. The mapped
       # /dev/dri/renderD128 above makes this real; the boot smoke-test

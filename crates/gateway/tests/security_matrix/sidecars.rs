@@ -129,6 +129,7 @@ async fn media_core(dir: &Path, media_db: &str, principal: &str) -> Router {
         // instead of pruning the fixture library.
         scanning: Arc::new(std::sync::atomic::AtomicBool::new(true)),
         stream_semaphore: Arc::new(tokio::sync::Semaphore::new(64)),
+        moments: None,
     })
 }
 
@@ -147,6 +148,7 @@ fn transcoder(dir: &Path, principal: &str) -> Router {
         principal_mode: media_core::config::PrincipalMode::Enforce,
         internal_principal_secret: Some(Arc::new(principal.into())),
         langid: LangId::default(),
+        subtext: transcoder::subtext::Subtext::new("/nonexistent/eex-test/ffmpeg", f64::INFINITY),
         subtitle_tools: Default::default(),
     })
 }
