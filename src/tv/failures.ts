@@ -34,8 +34,9 @@ function host(): HTMLElement {
 
 let installed = false
 
-export function installFailureNotice(client: QueryClient) {
-  if (installed) return
+/** Returns a way to take the notice away again, with everything it left running. */
+export function installFailureNotice(client: QueryClient): () => void {
+  if (installed) return () => undefined
   installed = true
   const node = document.createElement('div')
   node.className = 'tv-failed'
@@ -72,9 +73,18 @@ export function installFailureNotice(client: QueryClient) {
     window.clearTimeout(timer)
     timer = window.setTimeout(render, 150)
   }
-  client.getQueryCache().subscribe(schedule)
+  const unsubscribe = client.getQueryCache().subscribe(schedule)
   // A sheet opening or closing moves the notice with it.
-  new MutationObserver((records) => {
+  const sheets = new MutationObserver((records) => {
     if (records.some((r) => r.target !== node && !node.contains(r.target))) schedule()
-  }).observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['open'] })
+  })
+  sheets.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['open'] })
+  return () => {
+    window.clearTimeout(timer)
+    unsubscribe()
+    sheets.disconnect()
+    node.remove()
+    document.documentElement.classList.remove(ON_PAGE)
+    installed = false
+  }
 }

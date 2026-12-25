@@ -238,11 +238,20 @@ async fn a_recording_of_the_served_programme_is_measured_and_solved() {
         .args(["-t", &seconds.to_string(), "-f", "f32le", "-"])
         .output()
         .unwrap();
-    let played: Vec<f32> = out
+    let mut played: Vec<f32> = out
         .stdout
         .chunks_exact(4)
         .map(|b| f32::from_le_bytes(b.try_into().unwrap()))
         .collect();
+    // Decoders differ on where the programme's last AAC frame ends, by less than
+    // one frame. The phone hears silence for what this one left out.
+    let whole = seconds * 48_000 * 2;
+    assert!(
+        played.len() + 2 * 1024 >= whole,
+        "{} of {whole}",
+        played.len()
+    );
+    played.resize(played.len().max(whole), 0.0);
     let id = session["id"].as_str().unwrap();
     for spot in 1..=3usize {
         let heard: Vec<f32> = (1000..seconds * 48_000)
