@@ -184,11 +184,14 @@ pub fn verify_dual_key(
 }
 
 /// Enforce nbf ≤ now ≤ exp with skew constants per §5.7.
+///
+/// The claims may be any i64. Saturating keeps every comparison exact: a result
+/// past the range is past anything it is compared with.
 pub fn enforce_time_window(claims: &StreamClaims, now: i64) -> Result<(), TokenError> {
     // Upper-bound safety net: a token can never outlive the longest legitimate
     // policy window. Checked before the skew comparisons so a forged long-lived
     // exp is rejected as BadTtl regardless of the current clock.
-    if claims.exp - claims.iat > MAX_TTL_SECS {
+    if claims.exp.saturating_sub(claims.iat) > MAX_TTL_SECS {
         return Err(TokenError::BadTtl);
     }
     // Nonsensical window: not-before was forged FORWARD past mint time (`iat`)
@@ -199,10 +202,10 @@ pub fn enforce_time_window(claims: &StreamClaims, now: i64) -> Result<(), TokenE
     if claims.nbf > claims.iat && claims.exp < claims.nbf {
         return Err(TokenError::BadTtl);
     }
-    if now + NBF_SKEW_SECS < claims.nbf {
+    if now.saturating_add(NBF_SKEW_SECS) < claims.nbf {
         return Err(TokenError::NotYetValid);
     }
-    if now - EXP_SKEW_SECS > claims.exp {
+    if now.saturating_sub(EXP_SKEW_SECS) > claims.exp {
         return Err(TokenError::Expired);
     }
     Ok(())
@@ -442,6 +445,48 @@ mod tests {
         assert_eq!(
             enforce_time_window(&expired, expired.iat + 10_000).unwrap_err(),
             TokenError::Expired,
+        );
+    }
+
+    #[test]
+    fn time_window_holds_at_the_ends_of_the_range() {
+        let window = |iat, nbf, exp, now| {
+            let mut claims = sample_claims();
+            (claims.iat, claims.nbf, claims.exp) = (iat, nbf, exp);
+            enforce_time_window(&claims, now)
+        };
+        let (min, max) = (i64::MIN, i64::MAX);
+
+        // A lifetime past i64 is too long, whatever the clock says.
+        for now in [min, 0, max] {
+            assert_eq!(window(min, min, max, now), Err(TokenError::BadTtl));
+            assert_eq!(window(-1, -1, max, now), Err(TokenError::BadTtl));
+            assert_eq!(window(min, min, 0, now), Err(TokenError::BadTtl));
+        }
+        // The most negative lifetime is an expired token, not a long one.
+        assert_eq!(window(max, min, min, 0), Err(TokenError::Expired));
+
+        // The clock at either end, against an ordinary token.
+        let c = sample_claims();
+        assert_eq!(window(c.iat, c.nbf, c.exp, max), Err(TokenError::Expired));
+        assert_eq!(
+            window(c.iat, c.nbf, c.exp, min),
+            Err(TokenError::NotYetValid)
+        );
+
+        // The clock at either end, against a token whose window is there too.
+        assert_eq!(window(max - 60, max - 60, max, max), Ok(()));
+        assert_eq!(window(max, max, max, max), Ok(()));
+        assert_eq!(window(max - 60, max - 60, max - 5, max), Ok(()));
+        assert_eq!(
+            window(max - 60, max - 60, max - 6, max),
+            Err(TokenError::Expired)
+        );
+        assert_eq!(window(min, min, min + 60, min), Ok(()));
+        assert_eq!(window(min + 30, min + 30, min + 60, min), Ok(()));
+        assert_eq!(
+            window(min + 31, min + 31, min + 60, min),
+            Err(TokenError::NotYetValid)
         );
     }
 
