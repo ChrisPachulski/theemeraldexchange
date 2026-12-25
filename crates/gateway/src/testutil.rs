@@ -314,11 +314,16 @@ impl FakeRecommender {
             .insert(path.to_string(), (status, body.to_string()));
     }
 
-    /// Wait for the fire-and-forget mirrors to land (no new call for 100 ms),
-    /// then take what arrived.
+    /// Wait for the fire-and-forget mirrors to land, then take what arrived:
+    /// every mirror sent here has finished, and no new call came for 100 ms
+    /// after that. The quiet spell alone returned nothing on a busy machine,
+    /// where the first mirror can take longer than 100 ms to arrive.
     pub async fn settle(&self) -> Vec<RecCall> {
         let mut seen = usize::MAX;
         loop {
+            while in_flight::count(&self.url) > 0 {
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
             let n = self.calls.lock().unwrap().len();
             if n == seen {
                 break;
@@ -327,5 +332,38 @@ impl FakeRecommender {
             tokio::time::sleep(std::time::Duration::from_millis(100)).await;
         }
         std::mem::take(&mut *self.calls.lock().unwrap())
+    }
+}
+
+/// Mirrors still in flight, by recommender address, so a test can wait for
+/// them to land instead of guessing how long that takes.
+pub mod in_flight {
+    use std::collections::HashMap;
+    use std::sync::{LazyLock, Mutex};
+
+    static COUNT: LazyLock<Mutex<HashMap<String, usize>>> = LazyLock::new(Default::default);
+
+    /// One mirror in flight; dropping it, finished or abandoned, ends that.
+    pub struct Flying(String);
+
+    pub fn enter(url: &str) -> Flying {
+        *COUNT.lock().unwrap().entry(url.to_string()).or_default() += 1;
+        Flying(url.to_string())
+    }
+
+    impl Drop for Flying {
+        fn drop(&mut self) {
+            let mut all = COUNT.lock().unwrap();
+            if let Some(n) = all.get_mut(&self.0) {
+                *n -= 1;
+                if *n == 0 {
+                    all.remove(&self.0);
+                }
+            }
+        }
+    }
+
+    pub fn count(url: &str) -> usize {
+        COUNT.lock().unwrap().get(url).copied().unwrap_or(0)
     }
 }
