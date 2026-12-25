@@ -71,7 +71,8 @@ jobs:
   test-e2e:
     # The mocked browser tier: tests/e2e/*.spec.ts with every /api/* call
     # answered by page.route(), against Vite alone. playwright.config.ts is
-    # fullyParallel, so --shard splits test by test and the halves are even.
+    # fullyParallel, so --shard splits test by test, not file by file (the
+    # first run took 93 s of Playwright on one runner and 148 s on the other).
     # Each runner keeps the config's two workers: the tests run under the
     # same load as before, on twice the machines.
     name: test-e2e (${{ matrix.shard }}/2)
