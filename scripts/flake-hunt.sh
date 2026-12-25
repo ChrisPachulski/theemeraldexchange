@@ -57,6 +57,8 @@ n_bins="$(wc -l < "$out/binaries.tsv")"
 # nobody when started as root, the calling user when started through sudo.
 isolate=()
 drop=""
+# How the lane gets root, and so how setpriv must be asked to switch users.
+as_root=()
 if [[ "$(id -u)" = 0 ]]; then
   if unshare -n true 2>/dev/null; then isolate=(unshare -n); fi
   if command -v setpriv >/dev/null; then
@@ -64,17 +66,28 @@ if [[ "$(id -u)" = 0 ]]; then
     chmod 0777 "$out"
   fi
 elif sudo -n unshare -n true 2>/dev/null && command -v setpriv >/dev/null; then
-  isolate=(sudo -n -E unshare -n)
+  isolate=(sudo -n unshare -n)
+  as_root=(sudo -n)
   drop="setpriv --reuid=$(id -u) --regid=$(id -g) --init-groups"
 fi
 # The unprivileged user must reach the results dir and the test binaries;
 # under a private parent directory it cannot, and every test would fail on
-# its temp files. Then keep the current user and say so.
-if [[ -n "$drop" ]] && ! $drop sh -c "test -w '$out' && test -x '$(cut -f1 "$out/binaries.tsv" | head -1)'" 2>/dev/null; then
-  echo "[flake-hunt] WARN: the unprivileged user cannot reach $out or the test binaries; running tests as $(id -un)."
+# its temp files. Then keep the current user and say so. The question is
+# asked with the lane's rights: setpriv cannot switch users without root, so
+# asked as the calling user it always answered no and emptied the drop while
+# the lane still ran under sudo.
+# shellcheck disable=SC2086 # setpriv and its flags: split on purpose
+if [[ -n "$drop" ]] && ! "${as_root[@]}" $drop sh -c "test -w '$out' && test -x '$(cut -f1 "$out/binaries.tsv" | head -1)'" 2>/dev/null; then
   drop=""
+  if [[ "${#as_root[@]}" -gt 0 ]]; then
+    # A sudo lane without the drop would run the tests as root: do without
+    # the network namespace instead.
+    isolate=()
+    echo "[flake-hunt] WARN: $(id -un) cannot reach $out or the test binaries from inside a lane; no network isolation, tests run as $(id -un)."
+  else
+    echo "[flake-hunt] WARN: the unprivileged user cannot reach $out or the test binaries; running tests as $(id -un)."
+  fi
 fi
-export FLAKE_DROP="$drop"
 if [[ "${#isolate[@]}" = 0 && "$workers" -gt 1 ]]; then
   echo "[flake-hunt] no network isolation available: using one lane (fixed test ports would collide)."
   workers=1
@@ -114,8 +127,13 @@ rm -rf "$TMPDIR"
 echo "$round" >> "$out/done.txt"
 '
 : > "$out/done.txt"
-export FLAKE_TEST_ARGS="${FLAKE_TEST_ARGS:-}"
-seq 1 "$rounds" | xargs -P "$workers" -I{} "${isolate[@]}" sh -c "$lane" lane {} "$out"
+# The lane's settings go in by name. A lane under sudo does not inherit them:
+# the runner's sudo (sudo-rs on Ubuntu 26.04) ignores -E, which left the lane
+# with no FLAKE_DROP and no FLAKE_TEST_ARGS, so every test ran as root and
+# unfiltered (2026-12-25: store_goldens, which needs EACCES, failed 100 of 100
+# suite runs).
+lane_env=(env "FLAKE_DROP=$drop" "FLAKE_TEST_ARGS=${FLAKE_TEST_ARGS:-}" "EEX_PERF_ASSERT=${EEX_PERF_ASSERT:-15}")
+seq 1 "$rounds" | xargs -P "$workers" -I{} "${isolate[@]}" "${lane_env[@]}" sh -c "$lane" lane {} "$out"
 
 cleanup
 # Binary names carry a build hash; strip it so tallies group across rebuilds.
