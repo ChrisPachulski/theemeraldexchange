@@ -110,3 +110,44 @@ async fn a_started_session_runs_in_a_dir_the_sweep_would_recognise() {
     assert_eq!(session_dirs(s.dir.parent().unwrap()), vec![s.dir.clone()]);
     r.remux.stop(&s.session_id, "test");
 }
+
+/// A tuner session's dir ends in `<ms>-<n>` and a waiting encoder's is
+/// `spare_<n>`: the sweep took neither for a session and left both behind.
+#[test]
+fn every_dir_the_remux_makes_is_one_the_sweep_recognises() {
+    for name in [
+        session_dir_name("remux:11:plex_a:1766000000000"),
+        session_dir_name("remux:10A1B2C3/5.1:plex_a:1766000000000-7"),
+        spare_dir_name(0),
+        spare_dir_name(42),
+    ] {
+        assert!(is_session_dir_name(&name), "{name}");
+    }
+    for name in [
+        "remux_",
+        "remux_11_plex_a_",
+        "remux_11_plex_a_17-",
+        "remux_11_plex_a_-7",
+        "remux_11_plex_a_17-x",
+        "spare_",
+        "spare_x",
+        "spares_1",
+        "feedcheck_1",
+    ] {
+        assert!(!is_session_dir_name(name), "{name}");
+    }
+}
+
+#[test]
+fn the_sweep_removes_tuner_session_and_waiting_encoder_dirs_and_nothing_else() {
+    let tmp = tempfile::tempdir().unwrap();
+    session_dir(
+        tmp.path(),
+        &session_dir_name("remux:5.1:plex_a:1766000000000-7"),
+    );
+    session_dir(tmp.path(), &spare_dir_name(3));
+    let other = session_dir(tmp.path(), "feedcheck_1");
+    let swept = sweep(tmp.path());
+    assert_eq!((swept.removed, swept.left), (2, Vec::new()));
+    assert!(other.exists());
+}
