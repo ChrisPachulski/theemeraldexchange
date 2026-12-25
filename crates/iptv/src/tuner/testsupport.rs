@@ -217,8 +217,17 @@ async fn stream(State(i): State<Arc<Inner>>, Path(ch): Path<String>) -> Response
 }
 
 async fn bind() -> (tokio::net::TcpListener, String) {
-    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    claim(tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap())
+}
+
+/// The host of a listener a mock tuner is about to serve on. A port the
+/// system has just handed out belongs to nobody else, so whatever an earlier
+/// test said about it is stale: a tuner is on the home network, and its port
+/// is private. Without this the ffmpeg proxy let a request through to a tuner
+/// whose port another test had called public (2 of 100 suite runs).
+pub(super) fn claim(l: tokio::net::TcpListener) -> (tokio::net::TcpListener, String) {
     let host = format!("127.0.0.1:{}", l.local_addr().unwrap().port());
+    crate::xtream::test_private(&format!("http://{host}"));
     (l, host)
 }
 
