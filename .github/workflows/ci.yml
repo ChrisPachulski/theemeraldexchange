@@ -355,8 +355,37 @@ jobs:
       # ffmpeg/ffprobe, and skips without one unless told it is required.
       # Installed on every shard, so every test finds what it found when one
       # runner ran them all.
+      #
+      # The 81 packages (66 MB) come from the runner's Ubuntu mirror, which now
+      # and then serves one runner at about 250 kB/s: 4 to 5 minutes instead of
+      # 15 seconds, on 3 of 80 shard runs on 2026-12-25, and `rust` waits for
+      # the slowest shard. So the downloaded packages are kept in the Actions
+      # cache, a new copy with each runner image (about weekly). apt checks
+      # every file against its index and downloads whatever the copy lacks.
+      - name: Runner image version
+        id: image
+        run: echo "version=${ImageOS:-unknown}-${ImageVersion:-0}" >> "$GITHUB_OUTPUT"
+
+      - name: Restore the ffmpeg packages
+        id: ffmpeg-debs
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: /tmp/apt-ffmpeg/*.deb
+          key: ${{ runner.os }}-apt-ffmpeg-${{ steps.image.outputs.version }}
+
       - name: Install ffmpeg (emerald boot smoke test)
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
+        run: |
+          mkdir -p /tmp/apt-ffmpeg
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends -o Dir::Cache::Archives=/tmp/apt-ffmpeg/ ffmpeg
+
+      # One shard saves: all five hold the same files.
+      - name: Save the ffmpeg packages
+        if: matrix.shard == 'rest' && steps.ffmpeg-debs.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: /tmp/apt-ffmpeg/*.deb
+          key: ${{ steps.ffmpeg-debs.outputs.cache-primary-key }}
 
       # Vector parity test gate — the Rust crates produce the bytes
       # tests/vectors/*.json pin (stream-token-canonical.json,
