@@ -208,8 +208,8 @@ jobs:
         shell: bash
         # There is no separate `cargo build` step: clippy above type-checks
         # every target and this compiles and links every test binary, so the
-        # extra step only produced plain binaries nothing here ran (the
-        # binaries job links the five that ship).
+        # extra step only produced plain binaries nothing here ran (the image
+        # job links the five that ship).
         env:
           EEX_PERF_ASSERT: '15'
           EEX_FUZZ_BURST_MS: '900'
