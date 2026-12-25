@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # ci-build-binaries.sh — compile the five service binaries for CI from one
-# cache, fanning out when only our own crates changed.
+# cache, fanning out when only our own crates changed; or one of them alone.
 #
 # Each service Dockerfile compiles its own binary from an empty target/ on a
 # hosted runner, one image after another: five cold release builds in a row
@@ -29,6 +29,17 @@
 # per-image builds (measured 2026-12-22/23: all five sha256 equal, cold, in a
 # row, fanned out, and after replaying real commits).
 #
+# One service alone (CI_BUILD_SERVICE=<name>) is what ci.yml runs, once per
+# service, each on its own runner with its own cache. All five on one 4-core
+# runner still took 517 to 701 s after a change to a crate they all share
+# (media-core, emerald-contracts; main, 2026-12): every binary relinks, and
+# five links had four cores between them. Alone, a service gets the whole
+# runner. That run is the "in a row" build with a single entry: the same
+# compiler image, the same cargo command, the same record of sources; it stages
+# one binary. Nothing is merged between the five runners, so their caches
+# never have to agree. The record's scope carries the service name: a record
+# that a build of one service wrote says nothing about another's output.
+#
 # Never run this on the NAS: it is an uncapped compile on every core
 # (CLAUDE.md, NAS Build Safety). The NAS fallback stays scripts/nas-safe-build.sh.
 #
@@ -36,7 +47,10 @@
 # Out:   $GITHUB_OUTPUT compiled=<number of crates compiled> when set
 # Env:   CI_CARGO_CACHE_DIR   host dir for target/ and the crate registry
 #                             (default: .ci-cache)
-#        CI_BUILD_MODE        row | fan: override the choice (tests)
+#        CI_BUILD_SERVICE     build and stage only this service: a name from
+#                             SERVICES below (default: all five)
+#        CI_BUILD_MODE        row | fan: override the choice (tests); one
+#                             service alone always builds in a row
 #        CI_CACHE_MAX_MB      drop a cached target/ larger than this (10000)
 #        CI_DOCKER_RUN_ARGS   extra `docker run` args (proxy/CA on odd networks)
 set -euo pipefail
@@ -54,10 +68,28 @@ SERVICES=(
   "recommender|-p recommender --bin eex-recommender|eex-recommender|crates/recommender/Dockerfile"
 )
 
+# What this run builds: every row, or the one CI_BUILD_SERVICE names.
+only="${CI_BUILD_SERVICE:-}"
+BUILD=("${SERVICES[@]}")
+if [[ -n "$only" ]]; then
+  BUILD=()
+  names=""
+  for spec in "${SERVICES[@]}"; do
+    names+=" ${spec%%|*}"
+    if [[ "${spec%%|*}" = "$only" ]]; then BUILD=("$spec"); fi
+  done
+  if (( ${#BUILD[@]} != 1 )); then
+    echo "ERROR: CI_BUILD_SERVICE=$only is not one of:$names" >&2
+    exit 1
+  fi
+fi
+
 # One compiler for all five, read from the Dockerfiles so a Dependabot bump of
 # the builder image moves this script with it. Refuse to run when they
 # disagree, or when a Dockerfile's cargo command drifted from the list above:
-# this build would no longer be what that image builds on its own.
+# this build would no longer be what that image builds on its own. All five
+# are checked even when one is built: the five runners must not each pass with
+# a different compiler.
 image=""
 for spec in "${SERVICES[@]}"; do
   IFS='|' read -r _ args _ file <<<"$spec"
@@ -88,15 +120,18 @@ fi
 # A restored target/ is only reusable for our own crates when unchanged
 # sources look unchanged to cargo (see scripts/ci-cargo-mtimes.sh). One record
 # covers all five: every run builds all five. Scope: this script (the cargo
-# commands) and the compiler image.
+# commands) and the compiler image; and the service, when only one is built,
+# since that run leaves the other four's output as it found it.
 scope="$( { cat "${BASH_SOURCE[0]}"; echo "$image"; } | sha256sum | cut -c1-16)"
+[[ -z "$only" ]] || scope+="-$only"
 "$root/scripts/ci-cargo-mtimes.sh" restore "$cache/src-state" "$scope"
 
 # Choose how to run. Fan out only when the cache is valid and nothing that
-# decides the dependency tree changed.
+# decides the dependency tree changed. One service alone has nothing to fan
+# out.
 mode=row
 changed="$cache/src-state.changed"
-if [[ -f "$changed" ]] && ! grep -Eq '^(Cargo\.lock|Cargo\.toml|crates/[^/]+/Cargo\.toml)$' "$changed" \
+if [[ -z "$only" && -f "$changed" ]] && ! grep -Eq '^(Cargo\.lock|Cargo\.toml|crates/[^/]+/Cargo\.toml)$' "$changed" \
    && grep -Eq '^crates/' "$changed"; then
   mode=fan
 fi
@@ -107,6 +142,7 @@ if [[ "$mode" = fan ]] && (( free_mb < 4 * ${target_mb:-0} + 4000 )); then
   mode=row
 fi
 mode="${CI_BUILD_MODE:-$mode}"
+[[ -z "$only" ]] || mode=row
 echo "[ci-build-binaries] mode: $mode"
 
 # The mounted repo carries rust-toolchain.toml, which is for the lint and test
@@ -143,7 +179,7 @@ mkdir -p "$cache/target"
 
 if [[ "$mode" = row ]]; then
   inner="export CARGO_TARGET_DIR=/cache/target; rc=0"
-  for spec in "${SERVICES[@]}"; do
+  for spec in "${BUILD[@]}"; do
     IFS='|' read -r name args _ _ <<<"$spec"
     inner+="; [ \$rc != 0 ] || cargo build --release --locked $args > /cache/logs/$name.log 2>&1 || rc=\$?"
   done
@@ -221,7 +257,7 @@ PY
   rm -f "$marker"
 fi
 
-for spec in "${SERVICES[@]}"; do
+for spec in "${BUILD[@]}"; do
   IFS='|' read -r name _ _ _ <<<"$spec"
   echo "::group::cargo build ($name)"
   cat "$cache/logs/$name.log"
@@ -236,8 +272,10 @@ compiled="$(cat "$cache"/logs/*.log | grep -c '^ *Compiling ' || true)"
 echo "[ci-build-binaries] crates compiled this run: $compiled"
 if [[ -n "${GITHUB_OUTPUT:-}" ]]; then echo "compiled=$compiled" >> "$GITHUB_OUTPUT"; fi
 
-for spec in "${SERVICES[@]}"; do
+staged=()
+for spec in "${BUILD[@]}"; do
   IFS='|' read -r name _ bin _ <<<"$spec"
   install -m 0755 "$cache/target/release/$bin" "$out/$bin"
+  staged+=("$bin")
 done
-( cd "$out" && sha256sum eex-gateway media-core iptv transcoder eex-recommender )
+( cd "$out" && sha256sum "${staged[@]}" )
