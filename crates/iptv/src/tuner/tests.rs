@@ -2365,3 +2365,37 @@ async fn the_service_serves_tuner_channels_with_no_xtream_credentials() {
     let quiet = AppState::new(t.db.clone(), off);
     assert!(spawn(quiet.streams.tuners.clone(), t.db.clone()).is_none());
 }
+
+/// A hunt on a loaded runner had a discovery pass fail with "database is
+/// locked" in three tests (2026-12-25). A write that commits between this
+/// one's read and its write does that.
+#[tokio::test]
+async fn a_device_is_recorded_though_another_write_is_under_way() {
+    let (db, _dir) = pool().await;
+    let found = device::Discovered {
+        device_id: "10A1B2C3".into(),
+        base_url: "http://127.0.0.1:1".into(),
+        lineup_url: "http://127.0.0.1:1/lineup.json".into(),
+        tuner_count: 2,
+        name: None,
+        model: None,
+        firmware: None,
+    };
+    store::upsert_device(&db, &found, "configured", "first")
+        .await
+        .unwrap();
+    let mut other = db.begin_with("BEGIN IMMEDIATE").await.unwrap();
+    sqlx::query("UPDATE tuner_devices SET last_seen = 'other'")
+        .execute(&mut *other)
+        .await
+        .unwrap();
+    let ours = tokio::spawn({
+        let db = db.clone();
+        async move { store::upsert_device(&db, &found, "configured", "ours").await }
+    });
+    // Long enough for ours to be waiting on the other write.
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    other.commit().await.unwrap();
+    let row = ours.await.unwrap().expect("it waits its turn");
+    assert_eq!(row.last_seen, "ours");
+}
