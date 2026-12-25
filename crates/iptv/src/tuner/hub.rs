@@ -46,7 +46,7 @@
 //! }
 //! ```
 
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -62,7 +62,7 @@ use super::carrier::{self, Bad, Carrier, Plan};
 use super::device::{DeviceClient, StreamRefusal, stream_refusal};
 use super::pool::{Lease, Purpose, TunerPool, Unit};
 use super::sync::Mutex;
-use super::ts::{Indexer, Key, StreamInfo};
+use super::ts::{Indexer, Key, PACKET, StreamInfo};
 
 /// How long a hub nobody holds stays open for whoever comes next.
 const GRACE: Duration = Duration::from_millis(400);
@@ -459,6 +459,40 @@ impl State {
         Some(self.ring.partition_point(|c| c.off <= off) - 1)
     }
 
+    /// The tables to put in front of what a reader gets from `pos` (in chunk
+    /// `i`) on. They are the newest ones, and the reader may be behind them:
+    /// they are numbered to lead up to the next of their PID it will get, or
+    /// it would see a lost packet where there is none.
+    fn tables_before(&self, i: usize, pos: u64) -> Bytes {
+        let mut out = self.preamble.to_vec();
+        let pid = |p: &[u8]| (p[1] as u16 & 0x1F) << 8 | p[2] as u16;
+        let skip = (pos - self.ring[i].off) as usize;
+        let mut ahead = self
+            .ring
+            .range(i..)
+            .flat_map(|c| c.data.bytes.chunks_exact(PACKET))
+            .skip(skip / PACKET)
+            // Only what the continuity count goes by, as in the indexer.
+            .filter(|p| p[1] & 0x80 == 0 && p[3] & 0xD0 == 0x10);
+        let mut next: BTreeMap<u16, u8> = BTreeMap::new();
+        let mut wanted: BTreeSet<u16> = out.chunks_exact(PACKET).map(pid).collect();
+        while !wanted.is_empty()
+            && let Some(p) = ahead.next()
+        {
+            if wanted.remove(&pid(p)) {
+                next.insert(pid(p), p[3] & 0x0F);
+            }
+        }
+        // None to come yet: the newest are the last ones, numbered right.
+        for p in out.chunks_exact_mut(PACKET).rev() {
+            if let Some(cc) = next.get_mut(&pid(p)) {
+                *cc = cc.wrapping_sub(1) & 0x0F;
+                p[3] = p[3] & 0xF0 | *cc;
+            }
+        }
+        out.into()
+    }
+
     fn trim(&mut self, l: &Limits, now: Instant) {
         let recording_at = self
             .readers
@@ -697,10 +731,10 @@ impl Reader {
         }
         if !self.preamble && !st.preamble.is_empty() {
             self.preamble = true;
-            let c = st.chunk_at(pos).map(|i| &st.ring[i].data)?;
+            let i = st.chunk_at(pos)?;
             return Some(Event::Data(Data {
-                bytes: st.preamble.clone(),
-                ..*c
+                bytes: st.tables_before(i, pos),
+                ..st.ring[i].data
             }));
         }
         let i = st.chunk_at(pos)?;

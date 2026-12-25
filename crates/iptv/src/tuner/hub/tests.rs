@@ -209,6 +209,51 @@ async fn a_recording_loses_nothing_until_the_hard_limit_and_is_told_exactly_what
     assert!(g[0].from <= g[0].to);
 }
 
+/// Packets missing from `data` by the numbers its packets carry.
+fn missing(data: &[u8]) -> u64 {
+    let mut ix = Indexer::default();
+    ix.push(data);
+    ix.counters.cc_errors
+}
+
+#[tokio::test(start_paused = true)]
+async fn tables_put_in_front_do_not_look_like_a_lost_packet() {
+    // A reader that is behind several tables when it starts.
+    let mut rig = Rig::new(Limits::default());
+    for _ in 0..3 {
+        rig.push();
+    }
+    let mut rec = rig.hub.reader(Join::Oldest, true);
+    let mut view = rig.hub.reader(Join::Within(Duration::from_secs(60)), false);
+    let (data, _) = drain(&mut rec);
+    assert_eq!(data[TABLES..], rig.sent);
+    assert_eq!(missing(&data), 0);
+    assert_eq!(missing(&drain(&mut view).0), 0);
+    // One that starts at the newest picture, and gets the next tables later.
+    let mut late = rig.hub.reader(Join::Latest, false);
+    let mut data = drain(&mut late).0;
+    rig.push();
+    data.extend(drain(&mut late).0);
+    assert_eq!(missing(&data), 0);
+
+    // One that had some of the stream before its first tables came, two of
+    // each at once.
+    let mut rig = Rig::new(Limits::default());
+    let mut rec = rig.hub.reader(Join::Oldest, true);
+    rig.mux.picture(false, true, 400);
+    let head = std::mem::take(&mut rig.mux.out);
+    rig.hub.push(&head);
+    let mut data = drain(&mut rec).0;
+    assert_eq!(data, head);
+    rig.mux.tables(0x81);
+    rig.mux.tables(0x81);
+    let rest = std::mem::take(&mut rig.mux.out);
+    rig.hub.push(&rest);
+    data.extend(drain(&mut rec).0);
+    assert_eq!(data[head.len() + TABLES..], rest);
+    assert_eq!(missing(&data), 0);
+}
+
 #[tokio::test(start_paused = true)]
 async fn a_lost_connection_is_a_gap_and_a_viewer_waits_for_the_next_picture() {
     let mut rig = Rig::new(Limits::default());
