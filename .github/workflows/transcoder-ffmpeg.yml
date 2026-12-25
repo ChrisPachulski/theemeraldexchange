@@ -106,6 +106,10 @@ jobs:
     container:
       image: debian:bookworm-slim@sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd512fc0e1b9cee4b7329fe2c
     timeout-minutes: 30
+    env:
+      # Line tables keep file and line in a backtrace. With full debug info the
+      # three caches took 2.4 GB of the repository's 10 GB (2026-12-25).
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
 
     steps:
       # Toolchain + the production ffmpeg, from the same Debian repos the
@@ -168,10 +172,12 @@ jobs:
             ~/.cargo/git
             target
           # One cache per crate: cargo picks dependency features per selected
-          # crate, so a cache built for one would not serve another.
-          key: ${{ runner.os }}-cargo-ffmpeg-bookworm-${{ matrix.cache }}-${{ hashFiles('**/Cargo.lock', '**/Cargo.toml') }}
+          # crate, so a cache built for one would not serve another. `lt` marks
+          # the debug setting above: a cache built with another setting holds
+          # nothing these builds can use.
+          key: ${{ runner.os }}-cargo-ffmpeg-bookworm-lt-${{ matrix.cache }}-${{ hashFiles('**/Cargo.lock', '**/Cargo.toml') }}
           restore-keys: |
-            ${{ runner.os }}-cargo-ffmpeg-bookworm-${{ matrix.cache }}-
+            ${{ runner.os }}-cargo-ffmpeg-bookworm-lt-${{ matrix.cache }}-
 
       - name: Run the ${{ matrix.name }} real-ffmpeg tests
         run: ${{ matrix.run }}
