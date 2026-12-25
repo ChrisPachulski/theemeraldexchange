@@ -382,17 +382,38 @@ impl Ratings {
             .cloned()
             .collect();
         if !fresh.is_empty() {
+            // The caller read the cache before it got here. A fill that
+            // finished in between has written its row and left the registry,
+            // so the cache is read once more: those ids are not fetched again.
             let lookup = {
                 let (src, fresh) = (src.clone(), fresh.clone());
-                tokio::spawn(async move { src.rt_slugs(&fresh).await })
+                tokio::spawn(async move {
+                    let filled = read_cached(&src.pool, &fresh, now)
+                        .await
+                        .unwrap_or_default();
+                    let todo: Vec<String> = fresh
+                        .into_iter()
+                        .filter(|id| !filled.contains_key(id))
+                        .collect();
+                    let slugs = if todo.is_empty() {
+                        HashMap::new()
+                    } else {
+                        src.rt_slugs(&todo).await
+                    };
+                    (todo, slugs)
+                })
             };
-            let slugs = async move { lookup.await.unwrap_or_default() }
-                .boxed()
-                .shared();
+            // (ids still to fetch, their Rotten Tomatoes slugs)
+            let plan = {
+                let fresh = fresh.clone();
+                async move { Arc::new(lookup.await.unwrap_or_else(|_| (fresh, HashMap::new()))) }
+            }
+            .boxed()
+            .shared();
             for id in fresh {
-                let (src, slugs, permits, registry) = (
+                let (src, plan, permits, registry) = (
                     src.clone(),
-                    slugs.clone(),
+                    plan.clone(),
                     self.permits.clone(),
                     self.inflight.clone(),
                 );
@@ -401,8 +422,11 @@ impl Ratings {
                 // before the insert below.
                 let handle = tokio::spawn(async move {
                     let permit = permits.acquire_owned().await;
-                    let slug = slugs.await.get(&id).cloned();
-                    src.fill_one(&id, slug.as_deref(), now).await;
+                    let plan = plan.await;
+                    if plan.0.contains(&id) {
+                        let slug = plan.1.get(&id).map(String::as_str);
+                        src.fill_one(&id, slug, now).await;
+                    }
                     drop(permit);
                     registry.lock().unwrap().remove(&id);
                 });
