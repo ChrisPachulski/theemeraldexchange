@@ -1795,8 +1795,15 @@ async fn an_encoder_waits_for_a_warm_channel_and_is_the_one_used() {
             .count()
     };
     assert_eq!(waiting(), 1);
-    // The stand-in writes its playlist as soon as it starts. Finding it in the
-    // session's directory means the waiting one was used, under a new name.
+    // The stand-in writes its playlist as soon as it starts, which on a busy
+    // machine is not at once. Wait for it: finding it in the session's
+    // directory then means the waiting one was used, under a new name.
+    eventually("the waiting encoder writes its playlist", || {
+        let dirs = std::fs::read_dir(&tmp).unwrap().flatten();
+        dirs.filter(|d| d.file_name().to_string_lossy().starts_with("spare_"))
+            .any(|d| d.path().join("index.m3u8").exists())
+    })
+    .await;
     let g = t.grant(ch, "plex:7", "?client=web").await;
     assert_eq!(g.status, StatusCode::OK);
     eventually("the waiting encoder is taken", || waiting() == 0).await;
