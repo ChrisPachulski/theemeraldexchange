@@ -13,8 +13,8 @@
 ARG BUNDLE_SPA=off
 
 # BIN_SOURCE: 'builder' (default) compiles the binary in this Dockerfile, the
-# NAS fallback and tagged-release path. CI passes 'prebuilt': it compiles all
-# five service binaries once in one shared target directory
+# NAS fallback and tagged-release path. CI passes 'prebuilt': it compiles
+# each of the five service binaries once, on a runner of its own
 # (scripts/ci-build-binaries.sh) and stages them in prebuilt/, so BuildKit
 # skips the builder stage here.
 ARG BIN_SOURCE=builder

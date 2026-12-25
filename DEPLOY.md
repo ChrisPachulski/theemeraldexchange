@@ -528,8 +528,8 @@ to whatever commit is main's head when they fire, and no longer turn an
 already-green commit red. On main the CI `docker-build` job pushes the five
 images to GHCR as `:main` and `:sha-<commit>`, and `deploy-nas.sh` pulls the
 `:sha-` images for HEAD and retags them to the compose names — the NAS never
-compiles. That job compiles the binaries once with
-`scripts/ci-build-binaries.sh` (the same cargo commands and compiler image as
+compiles. The `binaries` job before it compiles each service on its own
+runner with `scripts/ci-build-binaries.sh` (the same cargo commands and compiler image as
 the Dockerfiles, so the bytes are the same) and the images copy them in
 (`BIN_SOURCE=prebuilt`, `docker-bake.hcl`); the Dockerfiles' own compile stage
 is unchanged and is what `--build-on-nas` and tagged releases still use. So the
