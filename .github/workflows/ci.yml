@@ -112,12 +112,18 @@ jobs:
           path: dist/
           retention-days: 7
 
-  rust:
-    # The Rust workspace: the gateway (the backend), auth, media-core, iptv,
-    # transcoder, the recommender and emerald-contracts, the canonical
-    # cross-language source of truth for token formats, HKDF derivations,
-    # sub-namespace, PII scrub. The Apple Swift port MUST agree with it
-    # byte-for-byte; tests/vectors/*.json are the interop oracle.
+  # The Rust workspace: the gateway (the backend), auth, media-core, iptv,
+  # transcoder, the recommender and emerald-contracts, the canonical
+  # cross-language source of truth for token formats, HKDF derivations,
+  # sub-namespace, PII scrub. The Apple Swift port MUST agree with it
+  # byte-for-byte; tests/vectors/*.json are the interop oracle.
+  #
+  # Three jobs. rust-lint formats, lints, compiles every test binary and, on
+  # main, saves the cache. rust-test runs the tests on five runners at once:
+  # on one runner `cargo test` started some 80 test binaries one after
+  # another, 9.5 of the old job's 12.5 minutes (2026-12-25).
+  # `rust` is the required check and passes only when both of them passed.
+  rust-lint:
     runs-on: ubuntu-latest
     # A dependency or compiler bump rebuilds from the partial cache.
     timeout-minutes: 20
@@ -167,9 +173,9 @@ jobs:
         run: scripts/ci-cargo-mtimes.sh restore target/.ci-src-state "${{ hashFiles('.github/workflows/ci.yml') }}"
 
       # Format check first — fastest signal. Hard gate: run `cargo fmt --all`
-      # before pushing. Output is tee'd (as are clippy and test below) so the
-      # failure step can surface the offending file as an annotation — job
-      # logs need a login, annotations are public.
+      # before pushing. Output is tee'd (as are clippy and the test build
+      # below) so the failure step can surface the offending file as an
+      # annotation — job logs need a login, annotations are public.
       - name: cargo fmt --check
         shell: bash
         run: |
@@ -185,42 +191,29 @@ jobs:
           set -o pipefail
           cargo clippy --all-targets --workspace -- -D warnings 2>&1 | tee clippy.log
 
-      # crates/emerald/tests/smoke.rs boots the single program end to end
-      # (health, a scanned title, stream bytes, clean stop). It needs a real
-      # ffmpeg/ffprobe, and skips without one unless told it is required.
-      - name: Install ffmpeg (emerald boot smoke test)
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
-
-      # Vector parity test gate — the Rust crates produce the bytes
-      # tests/vectors/*.json pin (stream-token-canonical.json,
-      # hkdf-parity.json, ...). If this fails, a wire-level format drifted
-      # and the Apple port will silently break.
-      - name: cargo test
-        # The scanner's 100-file wall-clock guard asserts only when
-        # EEX_PERF_ASSERT names a budget in seconds; the runner is a shared
-        # 2-4 vCPU box, so it gets 3x the 5s reference bar (see scanner.rs).
-        # Output is tee'd so the failure step below can surface test names as
-        # annotations (job logs need a login; annotations are public).
-        # This includes the fuzz pass (crates/fuzz-harness): every stored
-        # input, then a fixed-seed burst of EEX_FUZZ_BURST_MS per target, about
-        # 40 s in all. fuzz.yml runs the long, coverage-guided one nightly.
+      # The command rust-test runs, stopped before the tests start: a test that
+      # does not compile fails here, and the cache saved below holds every
+      # test binary, so the next commit's shards link only what it changed.
+      # There is no separate `cargo build` step: clippy above type-checks
+      # every target and this compiles and links every test binary, so the
+      # extra step only produced plain binaries nothing here ran (the image
+      # job links the five that ship).
+      - name: Compile every test binary
         shell: bash
-        # There is no separate `cargo build` step: clippy above type-checks
-        # every target and this compiles and links every test binary, so the
-        # extra step only produced plain binaries nothing here ran (the image
-        # job links the five that ship).
+        # The same environment as the test step in rust-test, so both build
+        # the same thing.
         env:
           EEX_PERF_ASSERT: '15'
           EEX_FUZZ_BURST_MS: '900'
           EMERALD_SMOKE_REQUIRE_FFMPEG: '1'
         run: |
           set -o pipefail
-          cargo test --workspace --all-targets 2>&1 | tee cargo-test.log
+          cargo test --workspace --all-targets --no-run 2>&1 | tee cargo-test.log
 
       - name: Image-pin staleness guard (best-effort)
         # Flags compose image pins whose Docker Hub tag was last pushed >12
         # months ago (the cloudflared pin once sat ~18 months stale with
-        # nothing watching it). Its parser tests ran in cargo test above. Hub
+        # nothing watching it). Its parser tests run in rust-test. Hub
         # or network failures are warnings, so a registry blip never fails CI;
         # only a confirmed stale tag does.
         run: cargo run -q -p pin-staleness -- docker-compose.yml
@@ -257,6 +250,115 @@ jobs:
             | sed 's/\x1b\[[0-9;]*m//g' \
             | grep -E "^Diff in |^error(\[E[0-9]+\])?: |^ +--> |^test .* FAILED|panicked at" \
             | head -10 | sed 's/^/::error::/' || true
+
+  rust-test:
+    # Every shard runs the same `cargo test --workspace --all-targets` from
+    # the same cache; cargo starts each test binary through
+    # scripts/ci-test-shard.sh, which runs the ones this shard owns and skips
+    # the rest. Not `cargo test -p <crate>`: cargo would pick dependency
+    # features for that crate alone, miss the cache and recompile most of the
+    # dependency tree on every shard.
+    name: rust-test (${{ matrix.shard }})
+    runs-on: ubuntu-latest
+    # A dependency or compiler bump rebuilds from the partial cache.
+    timeout-minutes: 20
+    strategy:
+      # Every shard reports: a failure in one says nothing about the others.
+      fail-fast: false
+      matrix:
+        # The shards scripts/ci-test-shard.sh defines; its test
+        # (scripts/test-ci-test-shard.sh) fails when this list and the script
+        # disagree, since a shard missing here would silently run no tests.
+        shard: [gateway, iptv, media-core, recommender, rest]
+    env:
+      # As in rust-lint: a different value would rebuild everything.
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8 # stable branch, 2026-03-27; explicit `toolchain` input pins the actual compiler
+        with:
+          toolchain: '1.96'
+
+      # Read-only: rust-lint saves the cache.
+      - name: Restore cargo cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-cargo-dev-1.96-${{ github.sha }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-dev-1.96-
+
+      # As in rust-lint: only the crates this commit touched recompile.
+      - name: Mark unchanged sources as unchanged
+        run: scripts/ci-cargo-mtimes.sh restore target/.ci-src-state "${{ hashFiles('.github/workflows/ci.yml') }}"
+
+      # crates/emerald/tests/smoke.rs boots the single program end to end
+      # (health, a scanned title, stream bytes, clean stop). It needs a real
+      # ffmpeg/ffprobe, and skips without one unless told it is required.
+      # Installed on every shard, so every test finds what it found when one
+      # runner ran them all.
+      - name: Install ffmpeg (emerald boot smoke test)
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
+
+      # Vector parity test gate — the Rust crates produce the bytes
+      # tests/vectors/*.json pin (stream-token-canonical.json,
+      # hkdf-parity.json, ...). If this fails, a wire-level format drifted
+      # and the Apple port will silently break.
+      - name: cargo test
+        # The scanner's 100-file wall-clock guard asserts only when
+        # EEX_PERF_ASSERT names a budget in seconds; the runner is a shared
+        # 2-4 vCPU box, so it gets 3x the 5s reference bar (see scanner.rs).
+        # Output is tee'd so the failure step below can surface test names as
+        # annotations (job logs need a login; annotations are public).
+        # This includes the fuzz pass (crates/fuzz-harness): every stored
+        # input, then a fixed-seed burst of EEX_FUZZ_BURST_MS per target, about
+        # 40 s in all. fuzz.yml runs the long, coverage-guided one nightly.
+        shell: bash
+        env:
+          EEX_PERF_ASSERT: '15'
+          EEX_FUZZ_BURST_MS: '900'
+          EMERALD_SMOKE_REQUIRE_FFMPEG: '1'
+          CI_TEST_SHARD: ${{ matrix.shard }}
+          CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER: ${{ github.workspace }}/scripts/ci-test-shard.sh
+        run: |
+          set -o pipefail
+          cargo test --workspace --all-targets 2>&1 | tee cargo-test.log
+
+      - name: Surface test failures as annotations
+        if: failure()
+        # First 10 hits only: GitHub shows at most 10 error annotations per step.
+        run: |
+          # dtolnay/rust-toolchain exports CARGO_TERM_COLOR=always, so every line
+          # starts with an ANSI escape — strip them or nothing matches.
+          cat cargo-test.log 2>/dev/null \
+            | sed 's/\x1b\[[0-9;]*m//g' \
+            | grep -E "^error(\[E[0-9]+\])?: |^ +--> |^test .* FAILED|panicked at" \
+            | head -10 | sed 's/^/::error::/' || true
+
+  rust:
+    # The required check. It runs whatever happened to the two jobs above
+    # (`always()`), because a required check that is skipped counts as
+    # passed: a cancelled or failed shard must turn this one red.
+    needs: [rust-lint, rust-test]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: rust-lint and every rust-test shard passed
+        env:
+          LINT: ${{ needs.rust-lint.result }}
+          TEST: ${{ needs.rust-test.result }}
+        run: |
+          echo "rust-lint: $LINT"
+          echo "rust-test: $TEST"
+          [ "$LINT" = success ] && [ "$TEST" = success ]
 
   audit:
     # Dependency vulnerability gate (production-readiness MEDIUM #7/#23).
@@ -610,6 +712,10 @@ jobs:
 
       - name: Shared compile planning test
         run: scripts/test-ci-build-binaries.sh
+
+      # A shard missing from ci.yml's matrix would run no tests and stay green.
+      - name: Rust test shard plan test
+        run: scripts/test-ci-test-shard.sh
 
       - name: Owner sign-in command test
         run: scripts/test-let-me-in.sh
