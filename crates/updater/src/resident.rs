@@ -229,14 +229,17 @@ fn state_dir(dir: &Path) -> PathBuf {
 }
 
 fn compose_driver(dir: &Path, runner: Arc<dyn CommandRunner>) -> Result<ComposeDriver> {
-    // .env records which bundle it is when both files lie around.
+    // .env records which bundle it is when both files lie around, as they do in
+    // an unpacked release.
     let listed = env_get(dir, "COMPOSE_FILE").unwrap_or_default();
-    let d = match listed
-        .split(':')
-        .find(|f| f.ends_with("docker-compose.one.yml"))
-    {
-        Some(f) if dir.join(f).is_file() => ComposeDriver::new(dir).with_file(f),
-        _ => ComposeDriver::detect(dir)?,
+    let recorded = |name: &str| {
+        listed
+            .split(':')
+            .find(|f| Path::new(f).file_name() == Some(name.as_ref()) && dir.join(f).is_file())
+    };
+    let d = match recorded("docker-compose.one.yml").or_else(|| recorded("docker-compose.yml")) {
+        Some(f) => ComposeDriver::new(dir).with_file(f),
+        None => ComposeDriver::detect(dir)?,
     };
     Ok(d.with_runner(runner).with_compose_cmd(argv(&[COMPOSE])))
 }
@@ -718,6 +721,29 @@ mod tests {
         assert_eq!(switch(dir.path()), Switch::OwnImages);
         set("# EMERALD_IMAGE=mine:1\nEMERALD_IMAGE=\n");
         assert_eq!(switch(dir.path()), Switch::On);
+    }
+
+    #[test]
+    fn with_both_bundles_in_the_folder_env_says_which_is_installed() {
+        let dir = tempfile::tempdir().unwrap();
+        let set = |f: &str, t: &str| std::fs::write(dir.path().join(f), t).unwrap();
+        let file = || {
+            compose_driver(dir.path(), Arc::new(SystemRunner)).map(|d| d.file_name().to_string())
+        };
+        set("docker-compose.one.yml", "");
+        set("docker-compose.yml", "");
+        for (listed, want) in [
+            ("docker-compose.one.yml", "docker-compose.one.yml"),
+            ("docker-compose.yml", "docker-compose.yml"),
+            ("docker-compose.yml:gpu.yml", "docker-compose.yml"),
+        ] {
+            set(".env", &format!("COMPOSE_FILE={listed}\n"));
+            assert_eq!(file().unwrap(), want, "{listed}");
+        }
+        for unsaid in ["", "COMPOSE_FILE=gpu.yml\n"] {
+            set(".env", unsaid);
+            assert!(file().is_err(), "guessed with {unsaid:?}");
+        }
     }
 
     #[test]

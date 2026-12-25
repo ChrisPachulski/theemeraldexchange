@@ -45,11 +45,79 @@ env:
   FULL: ${{ github.event_name != 'pull_request' || !github.event.pull_request.draft || contains(github.event.pull_request.labels.*.name, 'full-ci') }}
 
 jobs:
+  # Three jobs. test-unit type-checks, lints, runs vitest and builds the SPA.
+  # test-e2e runs the browser tests on two runners at once: on one runner they
+  # were 3.6 to 4.8 of the old test job's 5 to 7.6 minutes (2026-12-25).
+  # `test` is the required check and passes only when both of them passed.
   test:
+    # It runs whatever happened to the two jobs below (`always()`), because a
+    # required check that is skipped counts as passed: a failed or cancelled
+    # job must turn this one red.
+    needs: [test-unit, test-e2e]
+    if: always()
     runs-on: ubuntu-latest
-    # Bumped from 8 → 15: Playwright install adds ~45s (chromium-only,
-    # cached browsers on subsequent runs) and the 7-spec suite runs
-    # ~50s on GitHub-hosted runners.
+    timeout-minutes: 2
+    steps:
+      - name: test-unit passed, and test-e2e passed (or was left out of a draft)
+        env:
+          UNIT: ${{ needs.test-unit.result }}
+          E2E: ${{ needs.test-e2e.result }}
+        run: |
+          echo "test-unit: $UNIT"
+          echo "test-e2e:  $E2E (full run: $FULL)"
+          [ "$UNIT" = success ]
+          # A draft without the full-ci label runs no browser tests (see `on:`).
+          if [ "$FULL" = true ]; then [ "$E2E" = success ]; else [ "$E2E" = skipped ]; fi
+
+  test-e2e:
+    # The mocked browser tier: tests/e2e/*.spec.ts with every /api/* call
+    # answered by page.route(), against Vite alone. playwright.config.ts is
+    # fullyParallel, so --shard splits test by test, not file by file (the
+    # first run took 93 s of Playwright on one runner and 148 s on the other).
+    # Each runner keeps the config's two workers: the tests run under the
+    # same load as before, on twice the machines.
+    name: test-e2e (${{ matrix.shard }}/2)
+    # Not on a draft pull request (see `on:` above).
+    if: ${{ github.event_name != 'pull_request' || !github.event.pull_request.draft || contains(github.event.pull_request.labels.*.name, 'full-ci') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      # Both halves report: a failure in one says nothing about the other.
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '26'
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      # Install only the Chromium browser + its OS deps. The
+      # playwright.config.ts pins projects to chromium-only, so
+      # downloading the full Firefox/WebKit binaries (~400 MB) on every
+      # CI run would burn time and bandwidth for no coverage gain.
+      - name: Install Playwright (chromium only)
+        run: npx playwright install --with-deps chromium
+
+      - name: Playwright E2E
+        run: npm run test:e2e -- --shard=${{ matrix.shard }}/${{ strategy.job-total }}
+
+      - name: Upload Playwright report
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: playwright-report-${{ matrix.shard }}
+          path: playwright-report/
+          retention-days: 14
+
+  test-unit:
+    runs-on: ubuntu-latest
     timeout-minutes: 15
 
     steps:
@@ -77,26 +145,6 @@ jobs:
       - name: Build (Vite)
         run: npm run build
 
-      # Install only the Chromium browser + its OS deps. The
-      # playwright.config.ts pins projects to chromium-only, so
-      # downloading the full Firefox/WebKit binaries (~400 MB) on every
-      # CI run would burn time and bandwidth for no coverage gain.
-      - name: Install Playwright (chromium only)
-        if: env.FULL == 'true'
-        run: npx playwright install --with-deps chromium
-
-      - name: Playwright E2E
-        if: env.FULL == 'true'
-        run: npm run test:e2e
-
-      - name: Upload Playwright report
-        if: always() && env.FULL == 'true'
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
-        with:
-          name: playwright-report
-          path: playwright-report/
-          retention-days: 14
-
       - name: Upload coverage report
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
@@ -113,12 +161,18 @@ jobs:
           path: dist/
           retention-days: 7
 
-  rust:
-    # The Rust workspace: the gateway (the backend), auth, media-core, iptv,
-    # transcoder, the recommender and emerald-contracts, the canonical
-    # cross-language source of truth for token formats, HKDF derivations,
-    # sub-namespace, PII scrub. The Apple Swift port MUST agree with it
-    # byte-for-byte; tests/vectors/*.json are the interop oracle.
+  # The Rust workspace: the gateway (the backend), auth, media-core, iptv,
+  # transcoder, the recommender and emerald-contracts, the canonical
+  # cross-language source of truth for token formats, HKDF derivations,
+  # sub-namespace, PII scrub. The Apple Swift port MUST agree with it
+  # byte-for-byte; tests/vectors/*.json are the interop oracle.
+  #
+  # Three jobs. rust-lint formats, lints, compiles every test binary and, on
+  # main, saves the cache. rust-test runs the tests on five runners at once:
+  # on one runner `cargo test` started some 80 test binaries one after
+  # another, 9.5 of the old job's 12.5 minutes (2026-12-25).
+  # `rust` is the required check and passes only when both of them passed.
+  rust-lint:
     runs-on: ubuntu-latest
     # A dependency or compiler bump rebuilds from the partial cache.
     timeout-minutes: 20
@@ -168,9 +222,9 @@ jobs:
         run: scripts/ci-cargo-mtimes.sh restore target/.ci-src-state "${{ hashFiles('.github/workflows/ci.yml') }}"
 
       # Format check first — fastest signal. Hard gate: run `cargo fmt --all`
-      # before pushing. Output is tee'd (as are clippy and test below) so the
-      # failure step can surface the offending file as an annotation — job
-      # logs need a login, annotations are public.
+      # before pushing. Output is tee'd (as are clippy and the test build
+      # below) so the failure step can surface the offending file as an
+      # annotation — job logs need a login, annotations are public.
       - name: cargo fmt --check
         shell: bash
         run: |
@@ -186,42 +240,29 @@ jobs:
           set -o pipefail
           cargo clippy --all-targets --workspace -- -D warnings 2>&1 | tee clippy.log
 
-      # crates/emerald/tests/smoke.rs boots the single program end to end
-      # (health, a scanned title, stream bytes, clean stop). It needs a real
-      # ffmpeg/ffprobe, and skips without one unless told it is required.
-      - name: Install ffmpeg (emerald boot smoke test)
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
-
-      # Vector parity test gate — the Rust crates produce the bytes
-      # tests/vectors/*.json pin (stream-token-canonical.json,
-      # hkdf-parity.json, ...). If this fails, a wire-level format drifted
-      # and the Apple port will silently break.
-      - name: cargo test
-        # The scanner's 100-file wall-clock guard asserts only when
-        # EEX_PERF_ASSERT names a budget in seconds; the runner is a shared
-        # 2-4 vCPU box, so it gets 3x the 5s reference bar (see scanner.rs).
-        # Output is tee'd so the failure step below can surface test names as
-        # annotations (job logs need a login; annotations are public).
-        # This includes the fuzz pass (crates/fuzz-harness): every stored
-        # input, then a fixed-seed burst of EEX_FUZZ_BURST_MS per target, about
-        # 40 s in all. fuzz.yml runs the long, coverage-guided one nightly.
+      # The command rust-test runs, stopped before the tests start: a test that
+      # does not compile fails here, and the cache saved below holds every
+      # test binary, so the next commit's shards link only what it changed.
+      # There is no separate `cargo build` step: clippy above type-checks
+      # every target and this compiles and links every test binary, so the
+      # extra step only produced plain binaries nothing here ran (the image
+      # job links the five that ship).
+      - name: Compile every test binary
         shell: bash
-        # There is no separate `cargo build` step: clippy above type-checks
-        # every target and this compiles and links every test binary, so the
-        # extra step only produced plain binaries nothing here ran (the image
-        # job links the five that ship).
+        # The same environment as the test step in rust-test, so both build
+        # the same thing.
         env:
           EEX_PERF_ASSERT: '15'
           EEX_FUZZ_BURST_MS: '900'
           EMERALD_SMOKE_REQUIRE_FFMPEG: '1'
         run: |
           set -o pipefail
-          cargo test --workspace --all-targets 2>&1 | tee cargo-test.log
+          cargo test --workspace --all-targets --no-run 2>&1 | tee cargo-test.log
 
       - name: Image-pin staleness guard (best-effort)
         # Flags compose image pins whose Docker Hub tag was last pushed >12
         # months ago (the cloudflared pin once sat ~18 months stale with
-        # nothing watching it). Its parser tests ran in cargo test above. Hub
+        # nothing watching it). Its parser tests run in rust-test. Hub
         # or network failures are warnings, so a registry blip never fails CI;
         # only a confirmed stale tag does.
         run: cargo run -q -p pin-staleness -- docker-compose.yml
@@ -240,13 +281,15 @@ jobs:
             target
           key: ${{ runner.os }}-cargo-dev-1.96-${{ github.sha }}
 
-      - name: Drop the cache this run started from
+      - name: Drop the caches this one replaces
         # One live cache instead of one per commit (10 GB cap per repository).
-        if: steps.save.outcome == 'success' && steps.cache.outputs.cache-matched-key != ''
+        # Every older one, not only the one this run started from: a run that
+        # started from nothing, or beside another run, left its cache behind
+        # for good (scripts/ci-prune-caches.sh has what that cost).
+        if: steps.save.outcome == 'success'
         env:
           GH_TOKEN: ${{ github.token }}
-          OLD_KEY: ${{ steps.cache.outputs.cache-matched-key }}
-        run: gh api -X DELETE "repos/${GITHUB_REPOSITORY}/actions/caches?key=${OLD_KEY}" >/dev/null || true
+        run: scripts/ci-prune-caches.sh "${{ runner.os }}-cargo-dev-1.96-"
 
       - name: Surface fmt / clippy / test failures as annotations
         if: failure()
@@ -258,6 +301,115 @@ jobs:
             | sed 's/\x1b\[[0-9;]*m//g' \
             | grep -E "^Diff in |^error(\[E[0-9]+\])?: |^ +--> |^test .* FAILED|panicked at" \
             | head -10 | sed 's/^/::error::/' || true
+
+  rust-test:
+    # Every shard runs the same `cargo test --workspace --all-targets` from
+    # the same cache; cargo starts each test binary through
+    # scripts/ci-test-shard.sh, which runs the ones this shard owns and skips
+    # the rest. Not `cargo test -p <crate>`: cargo would pick dependency
+    # features for that crate alone, miss the cache and recompile most of the
+    # dependency tree on every shard.
+    name: rust-test (${{ matrix.shard }})
+    runs-on: ubuntu-latest
+    # A dependency or compiler bump rebuilds from the partial cache.
+    timeout-minutes: 20
+    strategy:
+      # Every shard reports: a failure in one says nothing about the others.
+      fail-fast: false
+      matrix:
+        # The shards scripts/ci-test-shard.sh defines; its test
+        # (scripts/test-ci-test-shard.sh) fails when this list and the script
+        # disagree, since a shard missing here would silently run no tests.
+        shard: [gateway, iptv, media-core, recommender, rest]
+    env:
+      # As in rust-lint: a different value would rebuild everything.
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8 # stable branch, 2026-03-27; explicit `toolchain` input pins the actual compiler
+        with:
+          toolchain: '1.96'
+
+      # Read-only: rust-lint saves the cache.
+      - name: Restore cargo cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-cargo-dev-1.96-${{ github.sha }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-dev-1.96-
+
+      # As in rust-lint: only the crates this commit touched recompile.
+      - name: Mark unchanged sources as unchanged
+        run: scripts/ci-cargo-mtimes.sh restore target/.ci-src-state "${{ hashFiles('.github/workflows/ci.yml') }}"
+
+      # crates/emerald/tests/smoke.rs boots the single program end to end
+      # (health, a scanned title, stream bytes, clean stop). It needs a real
+      # ffmpeg/ffprobe, and skips without one unless told it is required.
+      # Installed on every shard, so every test finds what it found when one
+      # runner ran them all.
+      - name: Install ffmpeg (emerald boot smoke test)
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
+
+      # Vector parity test gate — the Rust crates produce the bytes
+      # tests/vectors/*.json pin (stream-token-canonical.json,
+      # hkdf-parity.json, ...). If this fails, a wire-level format drifted
+      # and the Apple port will silently break.
+      - name: cargo test
+        # The scanner's 100-file wall-clock guard asserts only when
+        # EEX_PERF_ASSERT names a budget in seconds; the runner is a shared
+        # 2-4 vCPU box, so it gets 3x the 5s reference bar (see scanner.rs).
+        # Output is tee'd so the failure step below can surface test names as
+        # annotations (job logs need a login; annotations are public).
+        # This includes the fuzz pass (crates/fuzz-harness): every stored
+        # input, then a fixed-seed burst of EEX_FUZZ_BURST_MS per target, about
+        # 40 s in all. fuzz.yml runs the long, coverage-guided one nightly.
+        shell: bash
+        env:
+          EEX_PERF_ASSERT: '15'
+          EEX_FUZZ_BURST_MS: '900'
+          EMERALD_SMOKE_REQUIRE_FFMPEG: '1'
+          CI_TEST_SHARD: ${{ matrix.shard }}
+          CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER: ${{ github.workspace }}/scripts/ci-test-shard.sh
+        run: |
+          set -o pipefail
+          cargo test --workspace --all-targets 2>&1 | tee cargo-test.log
+
+      - name: Surface test failures as annotations
+        if: failure()
+        # First 10 hits only: GitHub shows at most 10 error annotations per step.
+        run: |
+          # dtolnay/rust-toolchain exports CARGO_TERM_COLOR=always, so every line
+          # starts with an ANSI escape — strip them or nothing matches.
+          cat cargo-test.log 2>/dev/null \
+            | sed 's/\x1b\[[0-9;]*m//g' \
+            | grep -E "^error(\[E[0-9]+\])?: |^ +--> |^test .* FAILED|panicked at" \
+            | head -10 | sed 's/^/::error::/' || true
+
+  rust:
+    # The required check. It runs whatever happened to the two jobs above
+    # (`always()`), because a required check that is skipped counts as
+    # passed: a cancelled or failed shard must turn this one red.
+    needs: [rust-lint, rust-test]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: rust-lint and every rust-test shard passed
+        env:
+          LINT: ${{ needs.rust-lint.result }}
+          TEST: ${{ needs.rust-test.result }}
+        run: |
+          echo "rust-lint: $LINT"
+          echo "rust-test: $TEST"
+          [ "$LINT" = success ] && [ "$TEST" = success ]
 
   audit:
     # Dependency vulnerability gate (production-readiness MEDIUM #7/#23).
@@ -330,25 +482,30 @@ jobs:
           ADVISORY_OUT: ${{ runner.temp }}/advisories.md
         run: scripts/ci-advisory.sh "npm audit" npm audit --audit-level=moderate --omit=dev
 
-      # cargo-audit and cargo-deny were compiled from source on every run (the
-      # cargo cache above holds crates, not binaries) — ~6 min of a job whose
-      # actual audits take seconds. Install into a private root and cache the
-      # binaries, keyed on the pinned versions.
-      - name: Cache cargo-audit + cargo-deny binaries
-        id: cargo-tools
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cargo-tools/bin
-          key: ${{ runner.os }}-cargo-tools-cargo-audit-0.22.2-cargo-deny-0.20.2
-
-      - name: Install cargo-audit + cargo-deny (cache miss only)
-        if: steps.cargo-tools.outputs.cache-hit != 'true'
+      # The projects' own release binaries, checked against the sha256 written
+      # here, so a file replaced under the same version fails the job. They were
+      # compiled from source on a cache miss (253 s in run 51831802446); the
+      # download is about the size of that cache, so there is none to evict.
+      # A version bump changes the version and its sha256 together, and
+      # advisories.yml installs the same cargo-audit.
+      - name: Install cargo-audit + cargo-deny (release binaries)
+        env:
+          AUDIT_VERSION: 0.22.2
+          AUDIT_SHA256: 7fb9497f8594b389e5fce5ef9b92db08432996895b2e0c5a0167a69ed445c428
+          DENY_VERSION: 0.20.2
+          DENY_SHA256: 9f12ed4c49936e09b48bf862b595cde2fe64fcbd9d74dfacac6131ca824c8d5f
         run: |
-          cargo install --locked --root ~/.cargo-tools cargo-audit@0.22.2
-          cargo install --locked --root ~/.cargo-tools cargo-deny@0.20.2
-
-      - name: Put the cached tools on PATH
-        run: echo "$HOME/.cargo-tools/bin" >> "$GITHUB_PATH"
+          dir="$RUNNER_TEMP/cargo-tools"
+          mkdir -p "$dir"
+          cd "$dir"
+          curl -fsSL --retry 5 --retry-all-errors -o audit.tgz "https://github.com/rustsec/rustsec/releases/download/cargo-audit/v${AUDIT_VERSION}/cargo-audit-x86_64-unknown-linux-musl-v${AUDIT_VERSION}.tgz"
+          curl -fsSL --retry 5 --retry-all-errors -o deny.tgz "https://github.com/EmbarkStudios/cargo-deny/releases/download/${DENY_VERSION}/cargo-deny-${DENY_VERSION}-x86_64-unknown-linux-musl.tar.gz"
+          printf '%s  %s\n' "$AUDIT_SHA256" audit.tgz "$DENY_SHA256" deny.tgz | sha256sum -c -
+          tar -xzf audit.tgz --strip-components=1
+          tar -xzf deny.tgz --strip-components=1
+          ./cargo-audit --version
+          ./cargo-deny --version
+          echo "$dir" >> "$GITHUB_PATH"
 
       - name: cargo audit
         env:
@@ -482,15 +639,14 @@ jobs:
           path: .ci-cache
           key: ${{ runner.os }}-cargo-rel-svc-${{ steps.rel.outputs.builder }}-${{ matrix.service }}-${{ github.sha }}
 
-      - name: Drop the cache this run started from
+      - name: Drop the caches this one replaces
         # One live release cache per service instead of one per commit: the
-        # Actions cache is capped at 10 GB for the whole repository. A 404
-        # means a parallel run already dropped it.
-        if: steps.relsave.outcome == 'success' && steps.relcache.outputs.cache-matched-key != ''
+        # Actions cache is capped at 10 GB for the whole repository. Every
+        # older one of this service's (scripts/ci-prune-caches.sh).
+        if: steps.relsave.outcome == 'success'
         env:
           GH_TOKEN: ${{ github.token }}
-          OLD_KEY: ${{ steps.relcache.outputs.cache-matched-key }}
-        run: gh api -X DELETE "repos/${GITHUB_REPOSITORY}/actions/caches?key=${OLD_KEY}" >/dev/null || true
+        run: scripts/ci-prune-caches.sh "${{ runner.os }}-cargo-rel-svc-${{ steps.rel.outputs.builder }}-${{ matrix.service }}-"
 
   docker-build:
     # Every other job runs on the host runner via npm/cargo — nothing
@@ -696,8 +852,17 @@ jobs:
       - name: Compile-cache freshness test
         run: scripts/test-ci-cargo-mtimes.sh
 
+      # The script that keeps the rolling caches to one each; left to grow,
+      # they evict each other and the next run compiles from nothing.
+      - name: Cache pruning test
+        run: scripts/test-ci-prune-caches.sh
+
       - name: Shared compile planning test
         run: scripts/test-ci-build-binaries.sh
+
+      # A shard missing from ci.yml's matrix would run no tests and stay green.
+      - name: Rust test shard plan test
+        run: scripts/test-ci-test-shard.sh
 
       - name: Owner sign-in command test
         run: scripts/test-let-me-in.sh

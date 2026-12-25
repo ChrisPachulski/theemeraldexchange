@@ -31,24 +31,20 @@ jobs:
       - name: npm audit (moderate+)
         run: npm audit --audit-level=moderate --omit=dev
 
-      # Same binaries and cache key as ci.yml's audit job.
-      - name: Cache cargo-audit + cargo-deny binaries
-        id: cargo-tools
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cargo-tools/bin
-          key: ${{ runner.os }}-cargo-tools-cargo-audit-0.22.2-cargo-deny-0.20.2
-
-      # Both tools, as ci.yml installs them: this key is shared, and a cache
-      # saved here without cargo-deny would break ci.yml's license gate.
-      - name: Install cargo-audit + cargo-deny (cache miss only)
-        if: steps.cargo-tools.outputs.cache-hit != 'true'
+      # The same release binary and sha256 as ci.yml's audit job; bump both.
+      - name: Install cargo-audit (release binary)
+        env:
+          AUDIT_VERSION: 0.22.2
+          AUDIT_SHA256: 7fb9497f8594b389e5fce5ef9b92db08432996895b2e0c5a0167a69ed445c428
         run: |
-          cargo install --locked --root ~/.cargo-tools cargo-audit@0.22.2
-          cargo install --locked --root ~/.cargo-tools cargo-deny@0.20.2
-
-      - name: Put the cached tools on PATH
-        run: echo "$HOME/.cargo-tools/bin" >> "$GITHUB_PATH"
+          dir="$RUNNER_TEMP/cargo-tools"
+          mkdir -p "$dir"
+          cd "$dir"
+          curl -fsSL --retry 5 --retry-all-errors -o audit.tgz "https://github.com/rustsec/rustsec/releases/download/cargo-audit/v${AUDIT_VERSION}/cargo-audit-x86_64-unknown-linux-musl-v${AUDIT_VERSION}.tgz"
+          printf '%s  %s\n' "$AUDIT_SHA256" audit.tgz | sha256sum -c -
+          tar -xzf audit.tgz --strip-components=1
+          ./cargo-audit --version
+          echo "$dir" >> "$GITHUB_PATH"
 
       - name: cargo audit
         run: cargo audit

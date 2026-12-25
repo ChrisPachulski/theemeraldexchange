@@ -79,7 +79,10 @@ pub async fn upsert_device(
     origin: &str,
     now: &str,
 ) -> Result<DeviceRow, TunerError> {
-    let mut tx = db.begin().await?;
+    // It reads, then writes. Begun as a reader it cannot wait for another
+    // writer: once that one commits, SQLite refuses the write at once
+    // ("database is locked"), whatever the busy timeout says.
+    let mut tx = db.begin_with("BEGIN IMMEDIATE").await?;
     let known: Option<(i64, String)> =
         sqlx::query_as("SELECT slot, base_url FROM tuner_devices WHERE device_id = ?")
             .bind(&d.device_id)
