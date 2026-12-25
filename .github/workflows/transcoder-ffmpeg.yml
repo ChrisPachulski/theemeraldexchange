@@ -75,7 +75,31 @@ permissions:
 
 jobs:
   real-ffmpeg:
+    # One runner per group of tests. In a row on one runner the four groups
+    # took 8 to 13.5 minutes (2026-12-23 to 12-25), most of it real-time
+    # encodes waiting on each other.
+    name: real-ffmpeg (${{ matrix.name }})
     runs-on: ubuntu-latest
+    strategy:
+      # Every group reports: a failure in one says nothing about the others.
+      fail-fast: false
+      matrix:
+        include:
+          # `cache` names the crate the group compiles: the two iptv groups
+          # build the same thing and share one cache.
+          - name: transcoder
+            cache: transcoder
+            run: TRANSCODER_FFMPEG_BIN=/usr/bin/ffmpeg TRANSCODER_FFPROBE_BIN=/usr/bin/ffprobe cargo test -p transcoder --features requires-ffmpeg -- --nocapture
+          - name: iptv-remux
+            cache: iptv
+            run: cargo test -p iptv --features requires-ffmpeg -- real_ffmpeg --nocapture
+          # One at a time: they encode in real time and check the timing.
+          - name: iptv-antenna
+            cache: iptv
+            run: cargo test -p iptv --features requires-ffmpeg -- tuner::live_tests::encoder --test-threads=1 --nocapture
+          - name: skip-markers
+            cache: media-core
+            run: cargo test -p media-core --features requires-ffmpeg --test marker_real_ffmpeg -- --nocapture
     # Mirror crates/transcoder/Dockerfile's runtime stage: SAME digest-pinned
     # debian:bookworm-slim base, SAME apt ffmpeg. Keep this digest in lockstep
     # with the Dockerfile when dependabot bumps it.
@@ -147,26 +171,17 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             target
-          key: ${{ runner.os }}-cargo-transcoder-bookworm-${{ hashFiles('**/Cargo.lock', '**/Cargo.toml') }}
+          # One cache per crate: cargo picks dependency features per selected
+          # crate, so a cache built for one would not serve another.
+          key: ${{ runner.os }}-cargo-ffmpeg-bookworm-${{ matrix.cache }}-${{ hashFiles('**/Cargo.lock', '**/Cargo.toml') }}
           restore-keys: |
-            ${{ runner.os }}-cargo-transcoder-bookworm-
+            ${{ runner.os }}-cargo-ffmpeg-bookworm-${{ matrix.cache }}-
 
-      - name: Run the real-ffmpeg gate
-        env:
-          TRANSCODER_FFMPEG_BIN: /usr/bin/ffmpeg
-          TRANSCODER_FFPROBE_BIN: /usr/bin/ffprobe
-        run: cargo test -p transcoder --features requires-ffmpeg -- --nocapture
+      - name: Run the ${{ matrix.name }} real-ffmpeg tests
+        run: ${{ matrix.run }}
 
-      - name: Run the iptv live-remux real-ffmpeg test
-        run: cargo test -p iptv --features requires-ffmpeg -- real_ffmpeg --nocapture
-
-      # One at a time: they encode in real time and check the timing.
-      - name: Run the antenna live-encoder real-ffmpeg tests
-        run: cargo test -p iptv --features requires-ffmpeg -- tuner::live_tests::encoder --test-threads=1 --nocapture
-
-      - name: Run the skip-marker detection real-ffmpeg test
-        run: cargo test -p media-core --features requires-ffmpeg --test marker_real_ffmpeg -- --nocapture
-
+      # The two iptv groups share a key: whichever finishes second finds the
+      # cache already saved, which the action reports as a warning, not a failure.
       - name: Save cargo cache (main only)
         if: github.ref == 'refs/heads/main' && steps.cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
