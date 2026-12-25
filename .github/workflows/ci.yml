@@ -329,25 +329,30 @@ jobs:
           ADVISORY_OUT: ${{ runner.temp }}/advisories.md
         run: scripts/ci-advisory.sh "npm audit" npm audit --audit-level=moderate --omit=dev
 
-      # cargo-audit and cargo-deny were compiled from source on every run (the
-      # cargo cache above holds crates, not binaries) — ~6 min of a job whose
-      # actual audits take seconds. Install into a private root and cache the
-      # binaries, keyed on the pinned versions.
-      - name: Cache cargo-audit + cargo-deny binaries
-        id: cargo-tools
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cargo-tools/bin
-          key: ${{ runner.os }}-cargo-tools-cargo-audit-0.22.2-cargo-deny-0.20.2
-
-      - name: Install cargo-audit + cargo-deny (cache miss only)
-        if: steps.cargo-tools.outputs.cache-hit != 'true'
+      # The projects' own release binaries, checked against the sha256 written
+      # here, so a file replaced under the same version fails the job. They were
+      # compiled from source on a cache miss (253 s in run 51831802446); the
+      # download is about the size of that cache, so there is none to evict.
+      # A version bump changes the version and its sha256 together, and
+      # advisories.yml installs the same cargo-audit.
+      - name: Install cargo-audit + cargo-deny (release binaries)
+        env:
+          AUDIT_VERSION: 0.22.2
+          AUDIT_SHA256: 7fb9497f8594b389e5fce5ef9b92db08432996895b2e0c5a0167a69ed445c428
+          DENY_VERSION: 0.20.2
+          DENY_SHA256: 9f12ed4c49936e09b48bf862b595cde2fe64fcbd9d74dfacac6131ca824c8d5f
         run: |
-          cargo install --locked --root ~/.cargo-tools cargo-audit@0.22.2
-          cargo install --locked --root ~/.cargo-tools cargo-deny@0.20.2
-
-      - name: Put the cached tools on PATH
-        run: echo "$HOME/.cargo-tools/bin" >> "$GITHUB_PATH"
+          dir="$RUNNER_TEMP/cargo-tools"
+          mkdir -p "$dir"
+          cd "$dir"
+          curl -fsSL --retry 5 --retry-all-errors -o audit.tgz "https://github.com/rustsec/rustsec/releases/download/cargo-audit/v${AUDIT_VERSION}/cargo-audit-x86_64-unknown-linux-musl-v${AUDIT_VERSION}.tgz"
+          curl -fsSL --retry 5 --retry-all-errors -o deny.tgz "https://github.com/EmbarkStudios/cargo-deny/releases/download/${DENY_VERSION}/cargo-deny-${DENY_VERSION}-x86_64-unknown-linux-musl.tar.gz"
+          printf '%s  %s\n' "$AUDIT_SHA256" audit.tgz "$DENY_SHA256" deny.tgz | sha256sum -c -
+          tar -xzf audit.tgz --strip-components=1
+          tar -xzf deny.tgz --strip-components=1
+          ./cargo-audit --version
+          ./cargo-deny --version
+          echo "$dir" >> "$GITHUB_PATH"
 
       - name: cargo audit
         env:
