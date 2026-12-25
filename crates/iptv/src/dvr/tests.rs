@@ -1030,6 +1030,9 @@ async fn an_early_exit_inside_the_window_is_a_reconnect_not_completed() {
     // Coverage is kept current while it records.
     wait_for(|| attempts(&dir) >= 5).await;
     assert!(status(&r.pool, &row.id).await.bytes.unwrap_or(0) >= 6);
+    // A start is journalled before ffmpeg creates its part, so the fifth
+    // start does not mean a fifth file: wait for the file before closing.
+    wait_for(|| journal::list_parts(&dir).len() >= 5).await;
     // The window closes: now it is complete, every part kept.
     hands.set(AFTER_WINDOW);
     tick(&r.pool, &r.rec, t(AFTER_WINDOW)).await.unwrap();
