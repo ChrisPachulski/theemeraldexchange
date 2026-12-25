@@ -24,12 +24,13 @@
 # pattern owns the binary. The shard "rest" owns every binary no pattern
 # names, so a new crate or a new tests/*.rs file runs without an edit here.
 #
-# Balance (seconds of test time on a hosted runner, run 51831802446):
-#   gateway      gateway lib 93, auth 8, emerald-fetch 9          = 110
-#   iptv         iptv 82, transcoder 32                           = 114
-#   media-core   media-core 80, emerald-updater 38                = 118
-#   recommender  recommender 60, room-correction 53               = 113
-#   rest         gateway's tests/ 48, emerald-fuzz 52, the others = 118
+# Balance (seconds of test time per shard, measured on run 51840105631, where
+# emerald-contracts and softtuner, about 17 s, still ran in rest):
+#   gateway      gateway lib, auth, emerald-fetch                       129
+#   iptv         iptv, transcoder                                       119
+#   media-core   media-core, emerald-updater                             94
+#   recommender  recommender, room-correction                           136
+#   rest         gateway's tests/, emerald-fuzz, emerald, the others    144
 # Moving a pattern only changes the balance; no test can be lost that way.
 # Adding or renaming a shard needs the same edit in ci.yml's rust-test matrix
 # (scripts/test-ci-test-shard.sh fails until both agree).
@@ -43,7 +44,7 @@ set -euo pipefail
 SHARDS=(
   "gateway|gateway/gateway auth emerald-fetch"
   "iptv|iptv transcoder"
-  "media-core|media-core emerald-updater"
+  "media-core|media-core emerald-updater emerald-contracts softtuner"
   "recommender|recommender room-correction"
 )
 
