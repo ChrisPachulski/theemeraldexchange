@@ -117,7 +117,7 @@ else
   FILE=docker-compose.one.yml; unpack probe
   timg=$(awk '/^ *image:/{print $2; exit}' "$WORK/probe/$FILE")
   chmod 777 "$MOVIE_DIR"
-  docker run --rm --entrypoint ffmpeg -v "$MOVIE_DIR:/out" "$timg" "${FF_ARGS[@]}" "/out/$TITLE (2020).mp4" \
+  docker run --rm --user "$(id -u):$(id -g)" --entrypoint ffmpeg -v "$MOVIE_DIR:/out" "$timg" "${FF_ARGS[@]}" "/out/$TITLE (2020).mp4" \
     || die "could not generate the sample movie (no host ffmpeg, and the bundle's image could not run it)"
 fi
 chmod -R a+rX "$WORK/media"
