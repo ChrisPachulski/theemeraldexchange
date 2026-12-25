@@ -1411,7 +1411,12 @@ async fn a_grant_needs_a_free_tuner_and_says_who_has_them() {
             "{gone}"
         );
     }
-    // A grant tunes at once; a refused one never reached the device.
+    // A grant starts tuning at once, and the device hears of it a moment
+    // later. A refused one never reached the device.
+    eventually("the last grant reaches the device", || {
+        dev.stream_hits().iter().any(|c| c == "v8.1")
+    })
+    .await;
     let mut dialed = dev.stream_hits();
     dialed.dedup();
     assert_eq!(dialed, ["v5.1", "v8.1"]);
