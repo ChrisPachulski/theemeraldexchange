@@ -3,6 +3,8 @@
 use super::stream::{mint_transcoder_principal, transcoder_http};
 use super::*;
 
+/// Clients load a whole library page by page, so every paged listing here ends
+/// its ORDER BY with the row id: equal titles must never swap between pages.
 pub(super) async fn list_movies(
     State(state): State<AppState>,
     Query(q): Query<ListQuery>,
@@ -20,7 +22,7 @@ pub(super) async fn list_movies(
                  m.overview, m.poster_path, i.blurhash AS poster_blurhash, m.content_rating \
                  FROM movies m JOIN movies_fts f ON f.rowid = m.id \
                  LEFT JOIN images i ON i.key = 'tmdb' || m.poster_path \
-                 WHERE movies_fts MATCH ? ORDER BY m.title LIMIT ? OFFSET ?",
+                 WHERE movies_fts MATCH ? ORDER BY m.title, m.id LIMIT ? OFFSET ?",
             )
             .bind(&expr)
             .bind(limit)
@@ -41,7 +43,7 @@ pub(super) async fn list_movies(
                 "SELECT id, tmdb_id, imdb_id, title, year, added_at, file_id, overview, \
                  poster_path, i.blurhash AS poster_blurhash, content_rating \
                  FROM movies LEFT JOIN images i ON i.key = 'tmdb' || poster_path \
-                 ORDER BY title LIMIT ? OFFSET ?",
+                 ORDER BY title, id LIMIT ? OFFSET ?",
             )
             .bind(limit)
             .bind(offset)
@@ -87,7 +89,7 @@ pub(super) async fn list_shows(
                  s.overview, s.poster_path, i.blurhash AS poster_blurhash, s.content_rating \
                  FROM shows s JOIN shows_fts f ON f.rowid = s.id \
                  LEFT JOIN images i ON i.key = 'tmdb' || s.poster_path \
-                 WHERE shows_fts MATCH ? ORDER BY s.title LIMIT ? OFFSET ?",
+                 WHERE shows_fts MATCH ? ORDER BY s.title, s.id LIMIT ? OFFSET ?",
             )
             .bind(&expr)
             .bind(limit)
@@ -108,7 +110,7 @@ pub(super) async fn list_shows(
                 "SELECT id, tmdb_id, tvdb_id, title, year, added_at, imdb_id, overview, \
                  poster_path, i.blurhash AS poster_blurhash, content_rating \
                  FROM shows LEFT JOIN images i ON i.key = 'tmdb' || poster_path \
-                 ORDER BY title LIMIT ? OFFSET ?",
+                 ORDER BY title, id LIMIT ? OFFSET ?",
             )
             .bind(limit)
             .bind(offset)
@@ -328,7 +330,7 @@ pub(super) async fn list_episodes_all(
             let rows = sqlx::query_as::<_, EpisodeRow>(
                 "SELECT e.id, e.show_id, e.season, e.episode, e.title, e.air_date, e.file_id \
                  FROM episodes e JOIN episodes_fts f ON f.rowid = e.id \
-                 WHERE episodes_fts MATCH ? ORDER BY e.show_id, e.season, e.episode \
+                 WHERE episodes_fts MATCH ? ORDER BY e.show_id, e.season, e.episode, e.id \
                  LIMIT ? OFFSET ?",
             )
             .bind(&expr)
@@ -348,7 +350,7 @@ pub(super) async fn list_episodes_all(
         _ => {
             let rows = sqlx::query_as::<_, EpisodeRow>(
                 "SELECT id, show_id, season, episode, title, air_date, file_id \
-                 FROM episodes ORDER BY show_id, season, episode LIMIT ? OFFSET ?",
+                 FROM episodes ORDER BY show_id, season, episode, id LIMIT ? OFFSET ?",
             )
             .bind(limit)
             .bind(offset)
@@ -652,6 +654,91 @@ mod tests {
         assert_eq!(search(&state, "AMÉLIE").await, 1, "case-folded match");
         assert_eq!(search(&state, "ame").await, 1, "prefix match");
         assert_eq!(search(&state, "zzz").await, 0, "non-match returns nothing");
+    }
+
+    /// Every id a listing returns, fetched `limit` rows at a time.
+    async fn walk_pages(app: &axum::Router, path: &str, limit: usize) -> Vec<i64> {
+        let mut ids = Vec::new();
+        loop {
+            let sep = if path.contains('?') { '&' } else { '?' };
+            let uri = format!("{path}{sep}limit={limit}&offset={}", ids.len());
+            let page = body_json(app.clone().oneshot(req("GET", uri)).await.unwrap()).await;
+            let items = page["items"].as_array().unwrap();
+            ids.extend(items.iter().map(|i| i["id"].as_i64().unwrap()));
+            assert!(ids.len() <= 20, "{path} never ran out of rows");
+            if items.len() < limit {
+                assert_eq!(page["total"], ids.len() as i64, "{path}");
+                return ids;
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn listings_page_through_equal_titles_once_each() {
+        let state = test_state().await;
+        let pool = &state.db.pool;
+        let show: i64 = sqlx::query("INSERT INTO shows (title, added_at) VALUES ('Other', '')")
+            .execute(pool)
+            .await
+            .unwrap()
+            .last_insert_rowid();
+        let (mut movies, mut shows, mut episodes) = (vec![], vec![], vec![]);
+        for i in 0..5_i64 {
+            let file = seed_media_file(&state, &format!("/lib/same{i}.mp4")).await;
+            for (ids, sql) in [
+                (
+                    &mut movies,
+                    "INSERT INTO movies (title, added_at, file_id) VALUES ('Same', '', ?1)",
+                ),
+                (
+                    &mut shows,
+                    "INSERT INTO shows (title, added_at) VALUES ('Same', '')",
+                ),
+                (
+                    &mut episodes,
+                    "INSERT INTO episodes (show_id, season, episode, title, file_id) \
+                     VALUES (?2, 1, ?3, 'Same', ?1)",
+                ),
+            ] {
+                let mut insert = sqlx::query(sql);
+                if sql.contains("?1") {
+                    insert = insert.bind(file);
+                }
+                if sql.contains("?2") {
+                    insert = insert.bind(show).bind(i);
+                }
+                ids.push(insert.execute(pool).await.unwrap().last_insert_rowid());
+            }
+        }
+        // Today's title index happens to hand equal titles back in id order.
+        // These hand them back in reverse, so only the ORDER BY can fix the order.
+        for sql in [
+            "DROP INDEX idx_movies_title",
+            "CREATE INDEX movies_reversed ON movies(title, id DESC)",
+            "CREATE INDEX shows_reversed ON shows(title, id DESC)",
+        ] {
+            sqlx::query(sql).execute(pool).await.unwrap();
+        }
+        let all_shows: Vec<i64> = std::iter::once(show).chain(shows.clone()).collect();
+
+        let app = crate::build_router(state.clone());
+        let mut wrong = Vec::new();
+        for (path, want) in [
+            ("/api/media/movies", &movies),
+            ("/api/media/movies?q=same", &movies),
+            ("/api/media/shows", &all_shows),
+            ("/api/media/shows?q=same", &shows),
+            ("/api/media/episodes", &episodes),
+            ("/api/media/episodes?q=same", &episodes),
+        ] {
+            for limit in [1, 2, 200, 200] {
+                let got = walk_pages(&app, path, limit).await;
+                if got != *want {
+                    wrong.push(format!("{path} by {limit}: {got:?}, want {want:?}"));
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
     }
 
     async fn seed_show_with_episodes(state: &AppState, n: i64) {
