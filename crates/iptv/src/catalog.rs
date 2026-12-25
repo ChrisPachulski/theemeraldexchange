@@ -390,7 +390,7 @@ pub async fn list_live(pool: &SqlitePool, o: &ListOpts) -> Result<Page<LiveItem>
         "channels",
         "stream_id, num, name, stream_icon, epg_channel_id, category_id, tv_archive, tv_archive_duration, \
          source, guide_number, video_codec, audio_codec",
-        "num, name",
+        "num, name, stream_id",
         o,
     )
     .await
@@ -401,7 +401,7 @@ pub async fn list_vod(pool: &SqlitePool, o: &ListOpts) -> Result<Page<VodItem>, 
         pool,
         "vod",
         "stream_id, name, stream_icon, rating, category_id, year, tmdb_id",
-        "COALESCE(added_ts, '') DESC, name",
+        "COALESCE(added_ts, '') DESC, name, stream_id",
         o,
     )
     .await
@@ -412,7 +412,7 @@ pub async fn list_series(pool: &SqlitePool, o: &ListOpts) -> Result<Page<SeriesI
         pool,
         "series",
         "series_id, name, cover, rating, category_id, tmdb_id",
-        "name",
+        "name, series_id",
         o,
     )
     .await
@@ -851,6 +851,50 @@ pub(crate) mod tests {
             serde_json::json!([{"category_id": 1, "name": "News", "parent_id": 0}])
         );
         assert_eq!(categories(&pool, "vod").await.unwrap()[0].name, "Action");
+    }
+
+    #[tokio::test]
+    async fn listings_page_through_equal_names_once_each() {
+        let (pool, _d) = pool().await;
+        for id in 1..=5 {
+            channel(&pool, id, 7, "Same", None, None, 1).await;
+        }
+        exec(
+            &pool,
+            "INSERT INTO vod (stream_id, name, category_id, fetched_at) VALUES
+               (1, 'Same', 2, 'x'), (2, 'Same', 2, 'x'), (3, 'Same', 2, 'x'), (4, 'Same', 2, 'x'),
+               (5, 'Same', 2, 'x');
+             INSERT INTO series (series_id, name, category_id, fetched_at) VALUES
+               (1, 'Same', 3, 'x'), (2, 'Same', 3, 'x'), (3, 'Same', 3, 'x'), (4, 'Same', 3, 'x'),
+               (5, 'Same', 3, 'x');
+             -- Hand equal rows back in reverse, so only the ORDER BY can fix the order.
+             CREATE INDEX channels_reversed ON channels (num, name, stream_id DESC);
+             CREATE INDEX vod_reversed ON vod (COALESCE(added_ts, '') DESC, name, stream_id DESC);
+             CREATE INDEX series_reversed ON series (name, series_id DESC);",
+        )
+        .await;
+        for limit in [1_i64, 2, 200] {
+            let (mut live, mut vod, mut series) = (Vec::new(), Vec::new(), Vec::new());
+            for offset in (0..5_i64).step_by(usize::try_from(limit).unwrap()) {
+                let o = ListOpts {
+                    limit: Some(limit),
+                    offset: Some(offset),
+                    ..Default::default()
+                };
+                let page = list_live(&pool, &o).await.unwrap();
+                live.extend(page.items.iter().map(|c| c.stream_id));
+                let page = list_vod(&pool, &o).await.unwrap();
+                vod.extend(page.items.iter().map(|v| v.stream_id));
+                let page = list_series(&pool, &o).await.unwrap();
+                series.extend(page.items.iter().map(|s| s.series_id));
+            }
+            let all = vec![1, 2, 3, 4, 5];
+            assert_eq!(
+                (live, vod, series),
+                (all.clone(), all.clone(), all),
+                "by {limit}"
+            );
+        }
     }
 
     #[tokio::test]

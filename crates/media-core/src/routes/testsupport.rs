@@ -7,6 +7,7 @@ use crate::config::Config;
 use axum::body::Body;
 use axum::http::Request as HttpRequest;
 use std::sync::Arc;
+use tower::ServiceExt;
 
 /// Loopback port nothing listens on: tests never reach image.tmdb.org.
 pub(crate) const DEAD_ORIGIN: &str = "http://127.0.0.1:9";
@@ -212,6 +213,23 @@ pub(super) fn req(method: &str, uri: impl AsRef<str>) -> HttpRequest<Body> {
         .uri(uri.as_ref())
         .body(Body::empty())
         .unwrap()
+}
+
+/// Every id a listing returns, fetched `limit` rows at a time.
+pub(super) async fn walk_pages(app: &Router, path: &str, limit: usize) -> Vec<i64> {
+    let mut ids = Vec::new();
+    loop {
+        let sep = if path.contains('?') { '&' } else { '?' };
+        let uri = format!("{path}{sep}limit={limit}&offset={}", ids.len());
+        let page = body_json(app.clone().oneshot(req("GET", uri)).await.unwrap()).await;
+        let items = page["items"].as_array().unwrap();
+        ids.extend(items.iter().map(|i| i["id"].as_i64().unwrap()));
+        assert!(ids.len() <= 20, "{path} never ran out of rows");
+        if items.len() < limit {
+            assert_eq!(page["total"], ids.len() as i64, "{path}");
+            return ids;
+        }
+    }
 }
 
 /// Method + JSON body (sets content-type: application/json).

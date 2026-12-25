@@ -22,7 +22,7 @@ pub(super) async fn list_photos(
     let rows: Vec<PhotoListRow> = sqlx::query_as(
         "SELECT p.id, p.width, p.height, taken_at, mtime, img.blurhash FROM photos p \
          LEFT JOIN images img ON img.key = 'photo/' || p.id \
-         ORDER BY COALESCE(taken_at, mtime) DESC LIMIT ? OFFSET ?",
+         ORDER BY COALESCE(taken_at, mtime) DESC, p.id LIMIT ? OFFSET ?",
     )
     .bind(limit)
     .bind(offset)
@@ -144,5 +144,41 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(missing.status(), StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test]
+    async fn photos_page_through_equal_times_once_each() {
+        let state = test_state().await;
+        let mut ids = Vec::new();
+        // One burst: some with an EXIF time, some with only the same file time.
+        for i in 0..5 {
+            ids.push(
+                sqlx::query(
+                    "INSERT INTO photos (path, size_bytes, mtime, taken_at, scanned_at) \
+                     VALUES (?, 1, '2026-01-01T00:00:00Z', ?, '')",
+                )
+                .bind(format!("/photos/same{i}.jpg"))
+                .bind((i % 2 == 0).then_some("2026-01-01T00:00:00Z"))
+                .execute(&state.db.pool)
+                .await
+                .unwrap()
+                .last_insert_rowid(),
+            );
+        }
+        // Hands equal times back in reverse, so only the ORDER BY can fix the order.
+        sqlx::query(
+            "CREATE INDEX photos_reversed ON photos (COALESCE(taken_at, mtime) DESC, id DESC)",
+        )
+        .execute(&state.db.pool)
+        .await
+        .unwrap();
+        let app = crate::build_router(state);
+        for limit in [1, 2, 200] {
+            assert_eq!(
+                walk_pages(&app, "/api/media/photos", limit).await,
+                ids,
+                "by {limit}"
+            );
+        }
     }
 }

@@ -656,23 +656,6 @@ mod tests {
         assert_eq!(search(&state, "zzz").await, 0, "non-match returns nothing");
     }
 
-    /// Every id a listing returns, fetched `limit` rows at a time.
-    async fn walk_pages(app: &axum::Router, path: &str, limit: usize) -> Vec<i64> {
-        let mut ids = Vec::new();
-        loop {
-            let sep = if path.contains('?') { '&' } else { '?' };
-            let uri = format!("{path}{sep}limit={limit}&offset={}", ids.len());
-            let page = body_json(app.clone().oneshot(req("GET", uri)).await.unwrap()).await;
-            let items = page["items"].as_array().unwrap();
-            ids.extend(items.iter().map(|i| i["id"].as_i64().unwrap()));
-            assert!(ids.len() <= 20, "{path} never ran out of rows");
-            if items.len() < limit {
-                assert_eq!(page["total"], ids.len() as i64, "{path}");
-                return ids;
-            }
-        }
-    }
-
     #[tokio::test]
     async fn listings_page_through_equal_titles_once_each() {
         let state = test_state().await;

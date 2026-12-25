@@ -1094,10 +1094,9 @@ async fn twenty_thousand_titles_take_seconds() {
 #[tokio::test]
 async fn compared_with_the_owners_scripts() {
     use std::process::Command;
-    if Command::new("sqlite3").arg("--version").output().is_err() {
-        eprintln!("SKIP: no sqlite3 on PATH, which the scripts need");
-        return;
-    }
+    let sqlite = Command::new("sqlite3").arg("--version").output();
+    let sqlite = sqlite.expect("the scripts need sqlite3 on PATH");
+    println!("sqlite3 {}", String::from_utf8_lossy(&sqlite.stdout));
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path();
     let media = dir.join("media.db");
@@ -1211,6 +1210,19 @@ async fn compared_with_the_owners_scripts() {
         std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
     }
     std::fs::write(state.join("members"), "local:kim 7001\n").unwrap();
+    // The watch script runs only while Plex does, so Plex has its database open.
+    // Apple's build of sqlite3 needs that: it will not open a WAL database
+    // read-only when there is no -wal file beside it.
+    let mut running = SqliteConnectOptions::new()
+        .filename(&plex_db)
+        .connect()
+        .await
+        .unwrap();
+    sqlx::query("SELECT count(*) FROM accounts")
+        .execute(&mut running)
+        .await
+        .unwrap();
+    assert!(dir.join("plex/com.plexapp.plugins.library.db-wal").exists());
     let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
     let run = |script: &str, args: &[&str]| {
         let out = Command::new("bash")
@@ -1242,6 +1254,7 @@ async fn compared_with_the_owners_scripts() {
         ],
     );
     println!("scripts:\n{watch}{collections}");
+    running.close().await.unwrap();
 
     let rows =
         |s: Vec<(String, i64, i64, i64)>| s.into_iter().map(|r| (r.0, r.1)).collect::<Vec<_>>();

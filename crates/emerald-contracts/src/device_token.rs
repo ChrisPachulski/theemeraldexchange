@@ -99,11 +99,14 @@ pub fn decrypt(
 
 /// Enforce nbf/exp against `now`. Same skew constants as stream tokens
 /// (NBF_SKEW_SECS=30, EXP_SKEW_SECS=5) per contract §3.5.
+///
+/// The claims may be any i64. Saturating keeps every comparison exact: a result
+/// past the range is past anything it is compared with.
 pub fn enforce_time_window(claims: &DeviceClaims, now: i64) -> Result<(), DeviceTokenError> {
-    if now + crate::stream_token::NBF_SKEW_SECS < claims.nbf {
+    if now.saturating_add(crate::stream_token::NBF_SKEW_SECS) < claims.nbf {
         return Err(DeviceTokenError::NotYetValid);
     }
-    if now - crate::stream_token::EXP_SKEW_SECS > claims.exp {
+    if now.saturating_sub(crate::stream_token::EXP_SKEW_SECS) > claims.exp {
         return Err(DeviceTokenError::Expired);
     }
     Ok(())
@@ -192,5 +195,42 @@ mod tests {
             enforce_time_window(&claims, claims.exp + 10).unwrap_err(),
             DeviceTokenError::Expired,
         ));
+    }
+
+    #[test]
+    fn time_window_holds_at_the_ends_of_the_range() {
+        let window = |nbf, exp, now| {
+            let mut claims = sample_claims();
+            (claims.nbf, claims.exp) = (nbf, exp);
+            match enforce_time_window(&claims, now) {
+                Ok(()) => "ok",
+                Err(DeviceTokenError::NotYetValid) => "not yet valid",
+                Err(DeviceTokenError::Expired) => "expired",
+                Err(e) => panic!("{e:?}"),
+            }
+        };
+        let (min, max) = (i64::MIN, i64::MAX);
+
+        // The clock at either end, against an ordinary token.
+        let c = sample_claims();
+        assert_eq!(window(c.nbf, c.exp, max), "expired");
+        assert_eq!(window(c.nbf, c.exp, min), "not yet valid");
+
+        // The claims at either end, against an ordinary clock.
+        assert_eq!(window(min, max, c.iat), "ok");
+        assert_eq!(window(max, max, c.iat), "not yet valid");
+        assert_eq!(window(min, min, c.iat), "expired");
+
+        // Both at the same end: the skews still count to the second.
+        assert_eq!(window(max, max, max), "ok");
+        assert_eq!(window(max, max, max - 30), "ok");
+        assert_eq!(window(max, max, max - 31), "not yet valid");
+        assert_eq!(window(min, max - 5, max), "ok");
+        assert_eq!(window(min, max - 6, max), "expired");
+        assert_eq!(window(min, min, min), "ok");
+        assert_eq!(window(min, min, min + 5), "ok");
+        assert_eq!(window(min, min, min + 6), "expired");
+        assert_eq!(window(min + 30, max, min), "ok");
+        assert_eq!(window(min + 31, max, min), "not yet valid");
     }
 }
