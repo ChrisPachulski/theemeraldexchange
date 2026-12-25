@@ -172,7 +172,7 @@ pub(super) async fn list_podcast_episodes(
     let rows: Vec<PodcastEpisodeRow> = sqlx::query_as(
         "SELECT id, title, audio_url, published_at, duration_secs, description \
          FROM podcast_episodes WHERE podcast_id = ? \
-         ORDER BY published_at IS NULL, published_at DESC LIMIT ? OFFSET ?",
+         ORDER BY published_at IS NULL, published_at DESC, id LIMIT ? OFFSET ?",
     )
     .bind(id)
     .bind(limit)
@@ -378,5 +378,47 @@ mod tests {
         )
         .await;
         assert_eq!(list["items"].as_array().unwrap().len(), 0);
+    }
+
+    #[tokio::test]
+    async fn podcast_episodes_page_through_equal_dates_once_each() {
+        let state = test_state().await;
+        let show = sqlx::query(
+            "INSERT INTO podcasts (feed_url, title, added_at) VALUES ('https://f.example', 'T', '')",
+        )
+        .execute(&state.db.pool)
+        .await
+        .unwrap()
+        .last_insert_rowid();
+        // Two dated the same, then three with no date.
+        let mut ids = Vec::new();
+        for i in 0..5_i64 {
+            ids.push(
+                sqlx::query(
+                    "INSERT INTO podcast_episodes (podcast_id, guid, title, audio_url, published_at) \
+                     VALUES (?, ?, 'Same', '', ?)",
+                )
+                .bind(show)
+                .bind(format!("g{i}"))
+                .bind((i < 2).then_some("2026-01-01T00:00:00Z"))
+                .execute(&state.db.pool)
+                .await
+                .unwrap()
+                .last_insert_rowid(),
+            );
+        }
+        // Hands equal dates back in reverse, so only the ORDER BY can fix the order.
+        sqlx::query(
+            "CREATE INDEX episodes_reversed ON podcast_episodes \
+             (podcast_id, published_at IS NULL, published_at DESC, id DESC)",
+        )
+        .execute(&state.db.pool)
+        .await
+        .unwrap();
+        let app = crate::build_router(state);
+        let path = format!("/api/media/podcasts/{show}/episodes");
+        for limit in [1, 2, 200] {
+            assert_eq!(walk_pages(&app, &path, limit).await, ids, "by {limit}");
+        }
     }
 }

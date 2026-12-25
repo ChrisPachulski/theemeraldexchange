@@ -126,7 +126,7 @@ pub(super) async fn list_tracks(
     let rows = sqlx::query_as::<_, (i64, i64, String, Option<i64>, Option<i64>)>(
         "SELECT id, album_id, title, track_no, duration_secs FROM tracks \
          WHERE (? IS NULL OR album_id = ?) \
-         ORDER BY track_no, title LIMIT ? OFFSET ?",
+         ORDER BY track_no, title, id LIMIT ? OFFSET ?",
     )
     .bind(q.album_id)
     .bind(q.album_id)
@@ -250,5 +250,28 @@ mod tests {
         assert_eq!(tracks[0]["duration_secs"], 200);
         assert_eq!(tracks[1]["track_no"], 2);
         assert_eq!(tracks[1]["title"], "Freddie Freeloader");
+    }
+
+    #[tokio::test]
+    async fn tracks_page_through_equal_names_once_each() {
+        let state = test_state().await;
+        let mut ids = Vec::new();
+        for i in 0..5 {
+            let path = format!("/music/same{i}.flac");
+            ids.push(seed_track(&state, "A", "B", "Same", 1, &path).await.2);
+        }
+        // Hands equal tracks back in reverse, so only the ORDER BY can fix the order.
+        sqlx::query("CREATE INDEX tracks_reversed ON tracks(track_no, title, id DESC)")
+            .execute(&state.db.pool)
+            .await
+            .unwrap();
+        let app = crate::build_router(state);
+        for limit in [1, 2, 200] {
+            assert_eq!(
+                walk_pages(&app, "/api/media/music/tracks", limit).await,
+                ids,
+                "by {limit}"
+            );
+        }
     }
 }

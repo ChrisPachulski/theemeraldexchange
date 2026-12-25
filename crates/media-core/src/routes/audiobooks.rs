@@ -11,7 +11,7 @@ pub(super) async fn list_audiobooks(
     let rows: Vec<BookListRow> = sqlx::query_as(
         "SELECT a.id, author, title, duration_secs, art_path IS NOT NULL, img.blurhash \
          FROM audiobooks a LEFT JOIN images img ON img.key = 'audiobook/' || a.id \
-         ORDER BY author COLLATE NOCASE, title COLLATE NOCASE LIMIT ? OFFSET ?",
+         ORDER BY author COLLATE NOCASE, title COLLATE NOCASE, id LIMIT ? OFFSET ?",
     )
     .bind(limit)
     .bind(offset)
@@ -156,5 +156,40 @@ mod tests {
         )
         .await;
         assert_eq!(grant["directPlay"], true);
+    }
+
+    #[tokio::test]
+    async fn audiobooks_page_through_equal_titles_once_each() {
+        let state = test_state().await;
+        let mut ids = Vec::new();
+        for i in 0..5 {
+            let file = seed_media_file(&state, &format!("/books/same{i}.m4b")).await;
+            ids.push(
+                sqlx::query(
+                    "INSERT INTO audiobooks (media_file_id, author, title) VALUES (?, 'A', 'Same')",
+                )
+                .bind(file)
+                .execute(&state.db.pool)
+                .await
+                .unwrap()
+                .last_insert_rowid(),
+            );
+        }
+        // Hands equal books back in reverse, so only the ORDER BY can fix the order.
+        sqlx::query(
+            "CREATE INDEX books_reversed ON audiobooks \
+             (author COLLATE NOCASE, title COLLATE NOCASE, id DESC)",
+        )
+        .execute(&state.db.pool)
+        .await
+        .unwrap();
+        let app = crate::build_router(state);
+        for limit in [1, 2, 200] {
+            assert_eq!(
+                walk_pages(&app, "/api/media/audiobooks", limit).await,
+                ids,
+                "by {limit}"
+            );
+        }
     }
 }
