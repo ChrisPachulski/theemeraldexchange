@@ -44,11 +44,78 @@ env:
   FULL: ${{ github.event_name != 'pull_request' || !github.event.pull_request.draft || contains(github.event.pull_request.labels.*.name, 'full-ci') }}
 
 jobs:
+  # Three jobs. test-unit type-checks, lints, runs vitest and builds the SPA.
+  # test-e2e runs the browser tests on two runners at once: on one runner they
+  # were 3.6 to 4.8 of the old test job's 5 to 7.6 minutes (2026-12-25).
+  # `test` is the required check and passes only when both of them passed.
   test:
+    # It runs whatever happened to the two jobs below (`always()`), because a
+    # required check that is skipped counts as passed: a failed or cancelled
+    # job must turn this one red.
+    needs: [test-unit, test-e2e]
+    if: always()
     runs-on: ubuntu-latest
-    # Bumped from 8 → 15: Playwright install adds ~45s (chromium-only,
-    # cached browsers on subsequent runs) and the 7-spec suite runs
-    # ~50s on GitHub-hosted runners.
+    timeout-minutes: 2
+    steps:
+      - name: test-unit passed, and test-e2e passed (or was left out of a draft)
+        env:
+          UNIT: ${{ needs.test-unit.result }}
+          E2E: ${{ needs.test-e2e.result }}
+        run: |
+          echo "test-unit: $UNIT"
+          echo "test-e2e:  $E2E (full run: $FULL)"
+          [ "$UNIT" = success ]
+          # A draft without the full-ci label runs no browser tests (see `on:`).
+          if [ "$FULL" = true ]; then [ "$E2E" = success ]; else [ "$E2E" = skipped ]; fi
+
+  test-e2e:
+    # The mocked browser tier: tests/e2e/*.spec.ts with every /api/* call
+    # answered by page.route(), against Vite alone. playwright.config.ts is
+    # fullyParallel, so --shard splits test by test and the halves are even.
+    # Each runner keeps the config's two workers: the tests run under the
+    # same load as before, on twice the machines.
+    name: test-e2e (${{ matrix.shard }}/2)
+    # Not on a draft pull request (see `on:` above).
+    if: ${{ github.event_name != 'pull_request' || !github.event.pull_request.draft || contains(github.event.pull_request.labels.*.name, 'full-ci') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      # Both halves report: a failure in one says nothing about the other.
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '26'
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      # Install only the Chromium browser + its OS deps. The
+      # playwright.config.ts pins projects to chromium-only, so
+      # downloading the full Firefox/WebKit binaries (~400 MB) on every
+      # CI run would burn time and bandwidth for no coverage gain.
+      - name: Install Playwright (chromium only)
+        run: npx playwright install --with-deps chromium
+
+      - name: Playwright E2E
+        run: npm run test:e2e -- --shard=${{ matrix.shard }}/${{ strategy.job-total }}
+
+      - name: Upload Playwright report
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: playwright-report-${{ matrix.shard }}
+          path: playwright-report/
+          retention-days: 14
+
+  test-unit:
+    runs-on: ubuntu-latest
     timeout-minutes: 15
 
     steps:
@@ -75,26 +142,6 @@ jobs:
 
       - name: Build (Vite)
         run: npm run build
-
-      # Install only the Chromium browser + its OS deps. The
-      # playwright.config.ts pins projects to chromium-only, so
-      # downloading the full Firefox/WebKit binaries (~400 MB) on every
-      # CI run would burn time and bandwidth for no coverage gain.
-      - name: Install Playwright (chromium only)
-        if: env.FULL == 'true'
-        run: npx playwright install --with-deps chromium
-
-      - name: Playwright E2E
-        if: env.FULL == 'true'
-        run: npm run test:e2e
-
-      - name: Upload Playwright report
-        if: always() && env.FULL == 'true'
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
-        with:
-          name: playwright-report
-          path: playwright-report/
-          retention-days: 14
 
       - name: Upload coverage report
         if: always()
