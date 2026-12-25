@@ -14,8 +14,10 @@ names="$("$s" --shards)"
 [ "$(sort <<<"$names" | uniq -d)" = "" ] || fail "a shard name is listed twice"
 
 # 1. ci.yml's rust-test matrix lists exactly the script's shards.
-matrix="$(sed -n 's/^ *shard: \[\(.*\)\]$/\1/p' "$root/.github/workflows/ci.yml")"
-[ -n "$matrix" ] || fail "no 'shard: [...]' matrix line in ci.yml"
+#    Read from the rust-test job alone: other jobs have a shard matrix too.
+matrix="$(sed -n '/^  rust-test:$/,/^  [a-z][a-z0-9-]*:$/p' "$root/.github/workflows/ci.yml" | sed -n 's/^ *shard: \[\(.*\)\]$/\1/p')"
+[ -n "$matrix" ] || fail "no 'shard: [...]' matrix line in ci.yml's rust-test job"
+[ "$(wc -l <<<"$matrix")" -eq 1 ] || fail "more than one 'shard: [...]' line in ci.yml's rust-test job"
 [ "$(tr -d ' ' <<<"$matrix" | tr ',' '\n' | sort)" = "$(sort <<<"$names")" ] \
   || fail "ci.yml runs shards [$matrix] but the script defines [$(tr '\n' ' ' <<<"$names")]"
 
