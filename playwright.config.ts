@@ -73,7 +73,11 @@ export default defineConfig({
   // Single worker locally keeps the shared dev server stable across
   // specs. CI can scale up.
   workers: process.env.CI ? 2 : 1,
-  reporter: process.env.CI ? 'github' : 'list',
+  // CI: annotations on the pull request, and the HTML report (written to
+  // playwright-report/, with the trace of every retried test) that the
+  // workflows upload. With 'github' alone that folder was never written and
+  // the upload step warned "No files were found" on every run.
+  reporter: process.env.CI ? [['github'], ['html', { open: 'never' }]] : 'list',
   use: {
     baseURL: `http://localhost:${VITE_PORT}`,
     trace: 'on-first-retry',
