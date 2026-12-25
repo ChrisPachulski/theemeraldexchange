@@ -304,6 +304,10 @@ for key in EMERALD_REGISTRY EMERALD_TAG EMERALD_IMAGE EMERALD_PORT; do
 done
 # Plain `docker compose ...` in this folder then means the chosen bundle.
 if [ "$bundle" = one ] && [ "$moving" = 0 ]; then env_set COMPOSE_FILE "$compose_file"; fi
+# An unpacked release holds both compose files, and the updater does not guess.
+if [ "$bundle" = services ] && [ -f docker-compose.one.yml ] && [ -z "$(env_get COMPOSE_FILE)" ]; then
+  env_set COMPOSE_FILE "$compose_file"
+fi
 
 # ── away from home: the choice is recorded as the compose profile `remote`, so
 # a later plain `docker compose up -d` keeps it ──
