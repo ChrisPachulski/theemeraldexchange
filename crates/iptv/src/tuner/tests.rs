@@ -1179,6 +1179,20 @@ async fn ffmpeg_never_reaches_the_home_network_not_even_a_tuner() {
     assert!(dev.stream_hits().is_empty());
 }
 
+/// The list of loopback ports that tests call public outlives the servers
+/// that were on them, and the system hands freed ports out again.
+#[tokio::test]
+async fn a_mock_tuners_port_is_private_whatever_an_earlier_test_called_it() {
+    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = l.local_addr().unwrap().port();
+    crate::xtream::test_public(&format!("http://127.0.0.1:{port}"));
+    let reached = emerald_fetch::tcp::connect_public("127.0.0.1", port).await;
+    assert!(reached.is_ok(), "the stale entry lets the proxy through");
+    let (_l, host) = super::testsupport::claim(l);
+    let refused = emerald_fetch::tcp::connect_public("127.0.0.1", port).await;
+    assert!(refused.is_err_and(|e| e.is_blocked()), "{host}");
+}
+
 // ---- the tuner budget -----------------------------------------------------------------
 
 #[tokio::test]
