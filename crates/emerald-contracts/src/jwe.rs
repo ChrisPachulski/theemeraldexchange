@@ -108,11 +108,12 @@ pub fn decode_protected_header(token: &str) -> Result<(ProtectedHeaderOwned, Vec
 pub fn decrypt_with_key(key: &[u8; 32], token: &str) -> Result<Vec<u8>, JweError> {
     let mut parts = token.split('.');
     let header_b64 = parts.next().ok_or(JweError::Malformed)?;
-    let _enc_key = parts.next().ok_or(JweError::Malformed)?; // empty for alg:dir
+    let enc_key = parts.next().ok_or(JweError::Malformed)?;
     let iv_b64 = parts.next().ok_or(JweError::Malformed)?;
     let ct_b64 = parts.next().ok_or(JweError::Malformed)?;
     let tag_b64 = parts.next().ok_or(JweError::Malformed)?;
-    if parts.next().is_some() {
+    // alg:dir has no encrypted key (RFC 7516 §5.2 step 10).
+    if parts.next().is_some() || !enc_key.is_empty() {
         return Err(JweError::Malformed);
     }
 
@@ -229,6 +230,23 @@ mod tests {
         assert!(parts[1].is_empty(), "alg:dir has an empty encrypted key");
         assert_eq!(URL_SAFE_NO_PAD.decode(parts[2]).unwrap().len(), 12);
         assert_eq!(URL_SAFE_NO_PAD.decode(parts[4]).unwrap().len(), 16);
+    }
+
+    /// The encrypted key is outside the AAD, so nothing but this check stops
+    /// one token from being accepted under many spellings.
+    #[test]
+    fn rejects_an_encrypted_key() {
+        let key = [42u8; 32];
+        let token = encrypt(&key, "x", b"y");
+        assert_eq!(decrypt_with_key(&key, &token).unwrap(), b"y");
+        let (header, rest) = token.split_once("..").unwrap();
+        for enc_key in ["A", "AAAA", "not base64!", " "] {
+            assert_eq!(
+                decrypt_with_key(&key, &format!("{header}.{enc_key}.{rest}")),
+                Err(JweError::Malformed),
+                "{enc_key:?}"
+            );
+        }
     }
 
     #[test]
