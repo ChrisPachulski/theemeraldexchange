@@ -173,6 +173,9 @@ describe('EditSection — Folder picker with an orphaned root folder', () => {
     const select = await openEdit('/mnt/Scratch/')
     await screen.findByRole('option', { name: '/mnt/scratch' })
     expect(folderOptions(select)).toEqual(['/data/media/movies', '/mnt/scratch'])
+    // With no option of its own, the control has to show the live one: a value
+    // matching no option falls back to the first folder in the list.
+    expect((select as HTMLSelectElement).value).toBe('/mnt/scratch')
   })
 })
 
