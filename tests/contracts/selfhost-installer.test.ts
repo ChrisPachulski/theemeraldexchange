@@ -372,6 +372,21 @@ describe('install.sh: which bundle', () => {
     expect(b.env()).toMatch(/^SESSION_SECRET=.{32,}$/m)
   })
 
+  // The release tarball, unpacked, holds both compose files; without a record of
+  // the installed one the updater refuses to work there.
+  it('five containers from an unpacked release: .env says which file is installed', () => {
+    const b = box()
+    for (const f of ['docker-compose.yml', 'docker-compose.one.yml'])
+      b.write(f, readFileSync(join(repo, 'selfhost', f), 'utf8'))
+    expect(b.run({ EMERALD_BUNDLE: 'services' }).code).toBe(0)
+    expect(b.env()).toMatch(/^COMPOSE_FILE=docker-compose\.yml$/m)
+    expect(b.run().out).toContain('five-container')
+
+    b.write('.env', b.env().replace('COMPOSE_FILE=docker-compose.yml', 'COMPOSE_FILE=docker-compose.yml:gpu.yml'))
+    expect(b.run().code).toBe(0)
+    expect(b.env()).toMatch(/^COMPOSE_FILE=docker-compose\.yml:gpu\.yml$/m)
+  })
+
   it('a five-container install keeps its bundle on a re-run, and is told so', () => {
     const b = box()
     b.run({ EMERALD_BUNDLE: 'services' })
