@@ -1,17 +1,24 @@
-# PR-time docker builds for the sidecar images.
+# PR-time docker builds for the sidecar images, each compiling for itself.
 #
-# ci.yml's docker-build job builds and boots the backend image (the Rust
-# gateway) on every run but the sidecars (recommender, media-core, transcoder,
-# iptv) only on push to main — which meant a PR could break a sidecar
-# Dockerfile and the failure surfaced only AFTER merge. This workflow closes
-# that gap: it builds the sidecar images on PRs, runs the recommender's
-# `eex-recommender verify-embedding` against the baked MiniLM files and boots
-# it on a cold volume to /health, but only when the inputs that feed them
-# change (path filter below), so routine SPA PRs stay fast. The backend Dockerfile shares the crates/ workspace, so a
-# crates/ change rebuilds the sidecars here and the backend in ci.yml.
+# ci.yml compiles the binaries that ship once, outside the images, and its
+# docker-build job wraps them in all five runtime stages on every pull
+# request (BIN_SOURCE=prebuilt). What ci.yml never runs is a Dockerfile's own
+# compile stage (BIN_SOURCE=builder): the path the NAS fallback and a tagged
+# release take. This workflow builds the four sidecar images that way, runs
+# the recommender's `eex-recommender verify-embedding` against the baked MiniLM
+# files and boots it on a cold volume to /health.
 #
-# The matrix fans the images out in parallel; per-image GHA cache
-# scopes keep layer caches from clobbering each other.
+# It runs when something that can break that compile stage changes: a
+# Dockerfile, .dockerignore, a Cargo manifest or lock file, a build script.
+# Until 2026-12-25 it ran on every change under crates/: four cold release
+# compiles, 6 to 9 minutes on four runners, 317 times in 30 days, to re-prove
+# that Rust source ci.yml had already compiled with the same compiler image
+# and cargo command still compiles. The one thing a source change can break
+# here and not there is embedding a file the compile stage does not copy;
+# scripts/test-image-copy-set.sh (ci.yml, shellcheck job) checks that in a
+# second.
+#
+# The matrix fans the images out in parallel.
 
 name: sidecar-images
 
@@ -20,13 +27,19 @@ on:
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
     paths:
-      - "crates/**"
-      - "scripts/ci-recommender-image-check.sh"
+      # scripts/test-image-copy-set.sh fails when a line it relies on leaves
+      # this list.
+      - "Dockerfile"
+      - "crates/*/Dockerfile"
+      - ".dockerignore"
+      - "docker-compose.yml"
       - "Cargo.toml"
       - "Cargo.lock"
-      - "Dockerfile"
-      - "docker-compose.yml"
-      - ".dockerignore"
+      - "LICENSE"
+      - "crates/*/Cargo.toml"
+      - "crates/**/build.rs"
+      - "crates/recommender/docker-entrypoint.sh"
+      - "scripts/ci-recommender-image-check.sh"
       - ".github/workflows/sidecar-images.yml"
 
 concurrency:
@@ -34,8 +47,7 @@ concurrency:
   cancel-in-progress: true
 
 # Least-privilege token: the build job only checks out code and runs local
-# (push: false) docker builds — GHA layer cache auth comes from the runtime's
-# ACTIONS_RUNTIME_TOKEN, not this repo-scoped token. Nothing here writes.
+# (push: false) docker builds. Nothing here writes.
 permissions:
   contents: read
 
@@ -72,8 +84,11 @@ jobs:
           push: false
           load: ${{ matrix.name == 'recommender' }}
           tags: theemeraldexchange-${{ matrix.name }}:ci
-          cache-from: type=gha,scope=sidecar-${{ matrix.name }}
-          cache-to: type=gha,mode=max,scope=sidecar-${{ matrix.name }}
+          # No layer cache. The compile is one RUN that any source change
+          # invalidates, so a cache saved only the apt layers, and writing it
+          # (mode=max, over 1 GB per pull request) took room in the
+          # repository's 10 GB Actions cache from the cargo caches every other
+          # job depends on.
 
       - name: Verify recommender image (embedding + cold-volume boot)
         if: matrix.name == 'recommender'

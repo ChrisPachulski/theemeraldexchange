@@ -771,6 +771,11 @@ jobs:
       - name: Rust test shard plan test
         run: scripts/test-ci-test-shard.sh
 
+      # The images' own compile stage sees less of the repository than CI's
+      # compile does; sidecar-images.yml no longer runs on every source change.
+      - name: Image compile stage sees every embedded file
+        run: scripts/test-image-copy-set.sh
+
       - name: Owner sign-in command test
         run: scripts/test-let-me-in.sh
 
