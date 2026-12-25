@@ -610,7 +610,7 @@ async fn delete_removes_a_manual_marker_and_keeps_a_detected_one_from_coming_bac
 
 /// 125 s of black frames on stdout and of silence on fd 3, at the stub's
 /// own niceness written to `$c/nice`.
-const BLACK_AND_SILENT: &str = "nice > \"$c/nice\"\n\
+const BLACK_AND_SILENT: &str = "ps -o nice= -p $$ > \"$c/nice\"\n\
     head -c $((320*180*5*125)) /dev/zero\n\
     head -c $((5512*2*125)) /dev/zero >&3\n";
 
