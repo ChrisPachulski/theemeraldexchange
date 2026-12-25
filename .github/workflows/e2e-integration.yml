@@ -57,6 +57,9 @@ jobs:
     if: ${{ github.event_name != 'pull_request' || !github.event.pull_request.draft || contains(github.event.pull_request.labels.*.name, 'full-ci') }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    env:
+      # As in ci.yml's rust jobs: a different value would rebuild everything.
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -73,22 +76,45 @@ jobs:
         with:
           toolchain: '1.96'
 
-      - name: Cache cargo
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      # The cache ci.yml's rust-lint job keeps (read-only here): every test
+      # binary and the service binaries beside them, never older than the
+      # previous main commit. This job used to keep its own, keyed on the
+      # manifests: 3.4 GB that only grew, a third of the repository's 10 GB
+      # cache, restored in 95 s and stale for every crate changed since the
+      # last manifest edit.
+      - name: Restore cargo cache (read-only; the rust-lint job in ci.yml owns it)
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
             target
-          key: ${{ runner.os }}-cargo-e2e-${{ hashFiles('**/Cargo.lock', '**/Cargo.toml') }}
+          key: ${{ runner.os }}-cargo-dev-1.96-${{ github.sha }}
           restore-keys: |
-            ${{ runner.os }}-cargo-e2e-
-            ${{ runner.os }}-cargo-
+            ${{ runner.os }}-cargo-dev-1.96-
+
+      # As in ci.yml: only the crates this commit touched recompile. The scope
+      # is ci.yml's, because that is the workflow whose build made the cache.
+      - name: Mark unchanged sources as unchanged
+        run: scripts/ci-cargo-mtimes.sh restore target/.ci-src-state "${{ hashFiles('.github/workflows/ci.yml') }}"
 
       # The playback check starts both workers with temporary databases and
       # an isolated movie library. The browser tier starts eex-gateway.
+      # The command is rust-lint's, word for word, so the cache matches: a
+      # narrower one (`cargo build -p gateway ...`) makes cargo pick different
+      # dependency features and recompile the dependency tree. It leaves the
+      # three service binaries in target/debug because each of their crates
+      # has integration tests that start them.
       - name: Build the gateway and playback services
-        run: cargo build --locked -p gateway -p media-core -p transcoder --bins
+        env:
+          EEX_PERF_ASSERT: '15'
+          EEX_FUZZ_BURST_MS: '900'
+          EMERALD_SMOKE_REQUIRE_FFMPEG: '1'
+        run: |
+          cargo test --locked --workspace --all-targets --no-run
+          for bin in eex-gateway media-core transcoder; do
+            [ -x "target/debug/$bin" ] || { echo "::error::target/debug/$bin was not built: this job needs it"; exit 1; }
+          done
 
       - name: Install dependencies
         run: npm ci
@@ -127,8 +153,15 @@ jobs:
       - name: Playback monitor (loopback services and real FFmpeg)
         run: python3 -B tests/playback_probe_test.py -v
 
+      # Workspace-wide for the same reason as the build above; the name
+      # filter leaves one test, and the grep fails the step if a rename ever
+      # leaves none.
       - name: First frame through the real gateway, media-core and transcoder
-        run: cargo test --locked -p gateway --lib playback_probe_decodes -- --ignored
+        shell: bash
+        run: |
+          set -o pipefail
+          cargo test --locked --workspace --all-targets playback_probe_decodes -- --ignored 2>&1 | tee "$RUNNER_TEMP/first-frame.log"
+          grep -Eq 'test .*playback_probe_decodes.* \.\.\. ok' "$RUNNER_TEMP/first-frame.log" || { echo "::error::no playback_probe_decodes test ran"; exit 1; }
 
       - name: Integration tier (real Rust gateway, zero mocks)
         run: npm run test:e2e:integration
