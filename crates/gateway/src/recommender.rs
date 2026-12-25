@@ -156,7 +156,13 @@ pub fn spawn_mirror(
     caller: Option<&Caller>,
 ) {
     let (st, caller) = (st.clone(), caller.cloned());
-    tokio::spawn(async move { mirror(&st, path, body, label, caller.as_ref()).await });
+    #[cfg(test)]
+    let flying = crate::testutil::in_flight::enter(&st.config.recommender_url);
+    tokio::spawn(async move {
+        #[cfg(test)]
+        let _flying = flying;
+        mirror(&st, path, body, label, caller.as_ref()).await
+    });
 }
 
 /// The most cards one visibility report may name (the sidecar's batch cap).
