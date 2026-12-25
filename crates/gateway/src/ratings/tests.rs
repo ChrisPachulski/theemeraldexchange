@@ -39,6 +39,15 @@ async fn setup(
     routes: Vec<Route>,
     sync_wait: Duration,
 ) -> (Fake, Stubs, tempfile::TempDir, axum::Router, String) {
+    let (fake, stubs, dir, st) = state(routes, sync_wait).await;
+    let cookie = member(&st, ALICE, "alice", "user").await;
+    (fake, stubs, dir, crate::router(st), cookie)
+}
+
+async fn state(
+    routes: Vec<Route>,
+    sync_wait: Duration,
+) -> (Fake, Stubs, tempfile::TempDir, crate::AppState) {
     let fake = Fake::start(routes).await;
     let stubs = Stubs::new();
     let dir = tempfile::tempdir().unwrap();
@@ -49,8 +58,7 @@ async fn setup(
     mark_claimed(&pool).await;
     let mut st = crate::AppState::new(pool, cfg);
     st.ratings = Arc::new(Ratings::new(sync_wait));
-    let cookie = member(&st, ALICE, "alice", "user").await;
-    (fake, stubs, dir, crate::router(st), cookie)
+    (fake, stubs, dir, st)
 }
 
 async fn ratings(app: &axum::Router, cookie: &str, ids: &str) -> (u16, Value) {
@@ -217,6 +225,34 @@ async fn an_id_already_filling_is_not_fetched_twice() {
     assert_eq!(fake.count("/wikidata/sparql"), 1);
     assert_eq!(fake.count("/rt/m/slow"), 1);
     assert_eq!(fake.count("/omdb/"), 1);
+}
+
+/// A request reads the cache, finds an id missing, and only then asks the
+/// queue for it. A fill of that id that finished in between has written its
+/// row and left the queue; asking then fetched the title a second time (3 of
+/// 100 runs of the test above on a loaded runner, 2026-12-25).
+#[tokio::test]
+async fn an_id_filled_since_the_request_looked_is_not_fetched_again() {
+    let routes = vec![wikidata(&[]), omdb("tt0000009", &bb_omdb())];
+    let (fake, _s, _d, st) = state(routes, SYNC_WAIT).await;
+    let now = chrono::Utc::now().timestamp_millis();
+    let pool = st.auth.pool.clone();
+    write_cached(&pool, "tt0000009", &TitleRatings::default(), None, now)
+        .await
+        .unwrap();
+    let c = &st.config;
+    let src = Sources {
+        upstream: st.upstream.clone(),
+        pool,
+        omdb_key: c.omdb_api_key.clone(),
+        omdb_base: c.ext.omdb_base.clone(),
+        wikidata: c.ext.wikidata_sparql.clone(),
+        rt_base: c.ext.rt_base.clone(),
+    };
+    let jobs = st.ratings.enqueue(&src, &["tt0000009".to_string()], now);
+    join_all(jobs).await;
+    assert!(fake.take().is_empty(), "the row was already there");
+    assert!(!st.ratings.pending("tt0000009"));
 }
 
 #[tokio::test]
