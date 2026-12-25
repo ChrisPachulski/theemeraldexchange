@@ -63,7 +63,7 @@ jobs:
         with:
           toolchain: '1.96'
 
-      - name: Restore cargo cache (read-only; the rust job in ci.yml owns it)
+      - name: Restore cargo cache (read-only; the rust-lint job in ci.yml owns it)
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
