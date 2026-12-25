@@ -18,6 +18,18 @@ touch "$c/ready.$$"
 wait
 "#;
 
+/// Runs like LIVE, and reports one more opened segment each time it is sent
+/// SIGUSR1. A test that moves the clock uses it to keep the session's own
+/// watchdogs fed: they end a session with no first segment in 18 s, or no new
+/// one in 12 s.
+pub(crate) const BEATS: &str = r#"n=4
+trap 'touch "$c/term.$$"; kill $! 2>/dev/null; exit 0' TERM
+trap "printf \"Opening 'seg_%05d.ts' for writing\\n\" \"\$n\" >&2; n=\$((n+1))" USR1
+sleep 20 >/dev/null 2>&1 &
+touch "$c/ready.$$"
+while kill -0 $! 2>/dev/null; do wait; done
+"#;
+
 /// Writes a four-segment playlist, then runs like LIVE.
 pub(crate) const SEGS: &str = r#"echo 'Stream mapping:' >&2
 for i in 0 1 2 3; do printf 'seg%s' "$i" > "seg_0000$i.ts"; done

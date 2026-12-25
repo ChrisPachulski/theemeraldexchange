@@ -1887,7 +1887,7 @@ async fn session_titles_join_series_and_episode_with_fallbacks() {
 
 // ---- live remux (AVPlayer) ---------------------------------------------------------
 
-use crate::remux::tests::{Fake, LIVE, SEGS, until};
+use crate::remux::tests::{BEATS, Fake, LIVE, SEGS, until};
 
 async fn remux_setup(run: &str) -> (T, Fake) {
     remux_setup_early(run, "1").await
@@ -2437,10 +2437,48 @@ async fn deleting_a_remux_slot_stops_its_ffmpeg_and_its_token_cannot_reopen_it()
     assert_eq!(fake.pids().len(), 1);
 }
 
+/// Lets `secs` go by with the first stub encoder opening a segment every 2 s,
+/// as a live one does. `opened` counts them across calls.
+async fn live(fake: &Fake, opened: &mut usize, secs: u64) {
+    if *opened == 0 {
+        *opened = 1;
+        beat(fake, 1).await;
+    }
+    for _ in 0..secs / 2 {
+        pass(2).await;
+        *opened += 1;
+        beat(fake, *opened).await;
+    }
+}
+
+/// Has the first stub encoder open one more segment, and waits until the
+/// supervisor has read it: its stall watchdog then runs 12 s from here. `n`
+/// is how many segments it has opened once this one is counted.
+async fn beat(fake: &Fake, n: usize) {
+    let pid = fake.pids()[0].clone();
+    let ready = fake.dir.path().join("ctl").join(format!("ready.{pid}"));
+    until("the stub encoder to take signals", || ready.exists()).await;
+    let sent = std::process::Command::new("kill")
+        .args(["-USR1", &pid])
+        .status()
+        .unwrap();
+    assert!(sent.success(), "the stub encoder {pid} is gone");
+    until("the supervisor to read the new segment", || {
+        LOGS.with(|l| {
+            String::from_utf8_lossy(&l.borrow())
+                .matches(".ts' for writing")
+                .count()
+                >= n
+        })
+    })
+    .await;
+}
+
 /// Sim finding F7: a second tab, or a phone next to the TV.
 #[tokio::test]
 async fn two_devices_of_one_member_share_a_channel_and_close_apart() {
-    let (t, fake) = remux_setup(&format!("{SEGS}{LIVE}")).await;
+    capture_logs();
+    let (t, fake) = remux_setup(&format!("{SEGS}{BEATS}")).await;
     let grant = async |id: &str| {
         let g = t
             .post(&format!("/api/iptv/stream/live/{id}/grant?client=avplayer"))
@@ -2471,13 +2509,23 @@ async fn two_devices_of_one_member_share_a_channel_and_close_apart() {
     let (again, again_id) = grant("10").await;
     assert_eq!(close(&again_id).await, StatusCode::OK);
     assert!(t.remux_session("10").is_some());
-    pass(19).await;
+    // The encoder keeps writing through the 40 s below, as a live one does.
+    // With a silent stub the session's own watchdog ended it at 18 s, and the
+    // result hung on whether that or the TV's next request ran first.
+    let mut opened = 0;
+    live(&fake, &mut opened, 18).await;
+    pass(1).await;
     assert_eq!(t.get(&tv).await.status, StatusCode::OK);
+    assert_eq!(fake.pids().len(), 1, "the TV kept its connection");
     let (_, again_id) = grant("10").await;
     assert_eq!(close(&again_id).await, StatusCode::OK);
     drop(again);
     tokio::time::sleep(Duration::from_millis(50)).await;
-    pass(21).await;
+    // It stops short of the 20 s at which the session ends and its encoder
+    // with it.
+    live(&fake, &mut opened, 18).await;
+    pass(3).await;
+    assert_eq!(fake.pids().len(), 1, "nothing restarted the encoder");
     until("the unwatched session to end", || {
         t.remux_session("10").is_none()
     })
