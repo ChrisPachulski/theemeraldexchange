@@ -179,8 +179,11 @@ jobs:
           build-args: ${{ matrix.service.build-args }}
           labels: ${{ steps.meta.outputs.labels }}
           outputs: type=image,name=${{ steps.image.outputs.name }},push-by-digest=true,name-canonical=true,push=true
-          cache-from: type=gha,scope=publish-${{ matrix.service.name }}-${{ matrix.platform.arch }}
-          cache-to: type=gha,mode=max,scope=publish-${{ matrix.service.name }}-${{ matrix.platform.arch }}
+          # No layer cache. A cache unread for 7 days is deleted and a release
+          # is months after the one before it. In the fourth rehearsal of
+          # 2026-12-25 none of the 14 builds reused a layer (0 CACHED), yet
+          # together they wrote 180 layers into the 10 GB that also holds
+          # every CI compile cache.
 
       - name: Export digest
         run: |
