@@ -289,7 +289,10 @@ export function DetailModal({
       className="detail"
       aria-labelledby={titleId}
       aria-describedby={overview ? overviewId : undefined}
-      onClose={onClose}
+      // The browser reports a close a moment after it happens. The sheet steps
+      // aside while its title plays; if Back brought it straight back, that
+      // late report is about the last time and must not close it again.
+      onClose={(e) => { if (!e.currentTarget.open) onClose() }}
       onCancel={(e) => { e.preventDefault(); onClose() }}
     >
       <article className="detail__panel detail__panel--page">
