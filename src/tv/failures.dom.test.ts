@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 type Failures = typeof import('./failures')
 let failures: Failures
 let client: QueryClient
+let remove: () => void
 const notice = () => document.querySelector<HTMLElement>('.tv-failed')
 const wait = (ms = 250) => new Promise((r) => setTimeout(r, ms))
 
@@ -13,11 +14,15 @@ beforeEach(async () => {
   document.body.innerHTML = '<main></main>'
   failures = await import('./failures')
   client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
-  failures.installFailureNotice(client)
+  remove = failures.installFailureNotice(client)
   failures.installFailureNotice(client) // once
 })
 
-afterEach(() => client.clear())
+// The notice redraws on a timer. One left running would fire after the page is gone.
+afterEach(() => {
+  remove()
+  client.clear()
+})
 
 /** A mounted query, like a component using it. */
 function use(key: string, fn: () => Promise<unknown>) {
