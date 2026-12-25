@@ -1943,8 +1943,8 @@ async fn merge_show_into(db: &Db, from: i64, to: i64) -> Result<Vec<(i64, i64)>,
 /// returned, for re-fetching. When `to` has it (another row on the same
 /// file, or the same season and episode) `to`'s row is kept, pointed at the
 /// higher-resolution file ([`upsert_episode`]), the moved row's watch state,
-/// markers and playlist entries move to it where it has none, and the moved
-/// row is deleted.
+/// markers and playlist entries move to it where it has none and are dropped
+/// where it has its own, and the moved row is deleted.
 async fn move_episode(
     db: &Db,
     (ep_id, season, episode, file_id): (i64, i64, i64, i64),
@@ -1989,19 +1989,29 @@ async fn move_episode(
         return Ok(Some((season, episode)));
     };
     upsert_episode(db, to, keep_season, keep_episode, file_id, None).await?;
-    for sql in [
-        "UPDATE OR IGNORE media_watch_state SET media_id = ? \
-         WHERE media_kind = 'episode' AND media_id = ?",
-        "UPDATE OR IGNORE media_markers SET media_id = ? \
-         WHERE media_kind = 'episode' AND media_id = ?",
-        "UPDATE OR IGNORE playlist_items SET media_id = ? \
-         WHERE media_kind = 'episode' AND media_id = ?",
+    for (moved, dropped) in [
+        (
+            "UPDATE OR IGNORE media_watch_state SET media_id = ? \
+             WHERE media_kind = 'episode' AND media_id = ?",
+            "DELETE FROM media_watch_state WHERE media_kind = 'episode' AND media_id = ?",
+        ),
+        (
+            "UPDATE OR IGNORE media_markers SET media_id = ? \
+             WHERE media_kind = 'episode' AND media_id = ?",
+            "DELETE FROM media_markers WHERE media_kind = 'episode' AND media_id = ?",
+        ),
+        (
+            "UPDATE OR IGNORE playlist_items SET media_id = ? \
+             WHERE media_kind = 'episode' AND media_id = ?",
+            "DELETE FROM playlist_items WHERE media_kind = 'episode' AND media_id = ?",
+        ),
     ] {
-        sqlx::query(sql)
+        sqlx::query(moved)
             .bind(keep)
             .bind(ep_id)
             .execute(&db.pool)
             .await?;
+        sqlx::query(dropped).bind(ep_id).execute(&db.pool).await?;
     }
     move_content_marks(db, "episode", ep_id, keep).await?;
     sqlx::query("DELETE FROM episodes WHERE id = ?")
@@ -14778,6 +14788,67 @@ mod show_match_tests {
             .await
             .unwrap();
         assert_eq!(watched, slots[0].0);
+    }
+
+    // The slot's own watch state, marker and playlist entry win. The parked
+    // row's copies used to stay, under the id of a row that is gone.
+    #[tokio::test]
+    async fn a_folded_episode_leaves_no_rows_behind_when_the_slot_has_its_own() {
+        let root = tempdir().unwrap();
+        let dir = root.path().join("The Mandalorian").join("Season 03");
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = Db::connect_memory().await.unwrap();
+        let show = seed_show(&db, "The Mandalorian", 82856, None).await;
+        let path = dir.join("S03E02.mkv");
+        std::fs::write(&path, b"").unwrap();
+        let file = seed_episode_at(&db, show, 0, 0, &path, 2160).await;
+        let parked: i64 = sqlx::query_scalar("SELECT id FROM episodes WHERE file_id = ?")
+            .bind(file)
+            .fetch_one(&db.pool)
+            .await
+            .unwrap();
+        upsert_episode(&db, show, 3, 2, file, None).await.unwrap();
+        let slot: i64 =
+            sqlx::query_scalar("SELECT id FROM episodes WHERE file_id = ? AND season = 3")
+                .bind(file)
+                .fetch_one(&db.pool)
+                .await
+                .unwrap();
+        for (id, n) in [(parked, 900), (slot, 1200)] {
+            for sql in [
+                "INSERT INTO media_watch_state (sub, media_kind, media_id, position_secs, watched_at) \
+                 VALUES ('u', 'episode', ?1, ?2, 't')",
+                "INSERT INTO media_markers (media_kind, media_id, marker_type, start_secs, end_secs, updated_at) \
+                 VALUES ('episode', ?1, 'intro', 0, ?2, 't')",
+                "INSERT INTO playlist_items (playlist_id, media_kind, media_id, position, added_at) \
+                 VALUES (1, 'episode', ?1, ?2, 't')",
+            ] {
+                sqlx::query(sql)
+                    .bind(id)
+                    .bind(n)
+                    .execute(&db.pool)
+                    .await
+                    .unwrap();
+            }
+        }
+        fold_stray_folder_episodes(&db).await.unwrap();
+        for (table, sql) in [
+            (
+                "media_watch_state",
+                "SELECT media_id, position_secs FROM media_watch_state WHERE media_kind = 'episode'",
+            ),
+            (
+                "media_markers",
+                "SELECT media_id, end_secs FROM media_markers WHERE media_kind = 'episode'",
+            ),
+            (
+                "playlist_items",
+                "SELECT media_id, position FROM playlist_items WHERE media_kind = 'episode'",
+            ),
+        ] {
+            let rows: Vec<(i64, i64)> = sqlx::query_as(sql).fetch_all(&db.pool).await.unwrap();
+            assert_eq!(rows, vec![(slot, 1200)], "{table}");
+        }
     }
 
     // "Doctor Who 2005 S09" (live 2026-11-28): a season-pack file with no

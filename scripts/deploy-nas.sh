@@ -519,7 +519,7 @@ ssh "${NAS_USER}@${NAS_HOST}" "chmod +x ${APPDATA}/scripts/nas-docker-watchdog.s
 # status and kept in a mode-600 file, never in this repo. A NAS with no Funnel
 # gets an empty file, and the script then does nothing.
 echo "→ Installing review-server monitor (dynamix cron, every 10 min)"
-scp -q "$(dirname "$0")/security/review-server-monitor.sh" "${NAS_USER}@${NAS_HOST}:${APPDATA}/scripts/review-server-monitor.sh"
+scp -q "$STAGE_DIR/scripts/security/review-server-monitor.sh" "${NAS_USER}@${NAS_HOST}:${APPDATA}/scripts/review-server-monitor.sh"
 ssh "${NAS_USER}@${NAS_HOST}" "chmod +x ${APPDATA}/scripts/review-server-monitor.sh \
   && mkdir -p ${APPDATA}/review-monitor \
   && { test -s ${APPDATA}/review-monitor/review-server.url || tailscale funnel status 2>/dev/null | grep -m1 -oE 'https://[^ ]+:8443' > ${APPDATA}/review-monitor/review-server.url; true; } \

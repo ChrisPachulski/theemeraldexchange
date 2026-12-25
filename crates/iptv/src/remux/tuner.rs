@@ -789,7 +789,9 @@ impl Remux {
         let ms = chrono::Utc::now().timestamp_millis();
         let session_id = format!("remux:{stream_id}:{}:{ms}-{n}", safe_id_part(sub));
         *sh.last_tune.lock().unwrap() = Instant::now();
-        let dir = sh.tmp_dir.join(session_id.replace([':', '/'], "_"));
+        let dir = sh
+            .tmp_dir
+            .join(super::boot_sweep::session_dir_name(&session_id));
         std::fs::create_dir_all(&dir).map_err(|e| format!("remux dir: {e}"))?;
         let plan = Plan {
             session_id: session_id.clone(),
@@ -880,7 +882,7 @@ impl Remux {
                     return;
                 }
                 let n = sh.ids.fetch_add(1, Ordering::SeqCst);
-                let dir = sh.tmp_dir.join(format!("spare_{n}"));
+                let dir = sh.tmp_dir.join(super::boot_sweep::spare_dir_name(n));
                 if std::fs::create_dir_all(&dir).is_err() {
                     return;
                 }

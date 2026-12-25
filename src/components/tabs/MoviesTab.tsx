@@ -191,7 +191,8 @@ export function MoviesTab() {
   const [transient, setTransient] = useState<{ id: number } | null>(null)
   const grabbedRef = useRef(false)
   // Profile + root folder for the transient add body (same source the Add
-  // modal uses), loaded only when admin so non-admins pay nothing.
+  // modal uses). They load for every member; only an admin's find-release
+  // reads them here.
   const radarrProfiles = useRadarrProfiles()
   const radarrFolders = useRadarrRootFolders()
   // In-browser playback of a locally-available title (media-core).

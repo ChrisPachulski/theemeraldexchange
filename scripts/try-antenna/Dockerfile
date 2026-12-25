@@ -3,7 +3,7 @@
 # (which publishes it on 127.0.0.1 only); never deployed, never pushed.
 # Base images are the ones the product's Dockerfiles pin.
 
-FROM rust:1.98-slim-bookworm@sha256:1469a27c125cb5a3aebfa4f4e4665d935b02fb72cc093b2c974b3d740e43f157 AS bin
+FROM rust:1.100-slim-bookworm@sha256:47145dcd375f5f2a29b245a79009b5a341c6001cf42e9bff5f5e5ab9f4abf16a AS bin
 WORKDIR /build
 COPY Cargo.toml Cargo.lock LICENSE ./
 COPY crates ./crates

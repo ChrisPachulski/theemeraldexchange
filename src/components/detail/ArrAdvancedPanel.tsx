@@ -851,6 +851,14 @@ export function EditSection({
       folders.data,
       kind === 'tv' ? limits.data?.defaultSonarrRootFolderPath : limits.data?.defaultRadarrRootFolderPath,
     )
+  // The live list's own spelling of that folder, exact match first. The select
+  // shows this one: the item's spelling can differ by a trailing slash or case,
+  // and a value equal to no <option> displays the first folder instead.
+  const liveFolder =
+    folder == null
+      ? undefined
+      : (folders.data?.find((f) => f.path === folder) ??
+        folders.data?.find((f) => normalizeRootFolderPath(f.path) === normalizeRootFolderPath(folder)))
 
   const save = useMutation({
     mutationFn: (): Promise<unknown> => {
@@ -911,7 +919,7 @@ export function EditSection({
           <label className="arr-adv__control">
             <span>Folder</span>
             <select
-              value={folder ?? ''}
+              value={liveFolder?.path ?? folder ?? ''}
               disabled={!folders.data}
               onChange={(e) => setFolderChoice(e.target.value)}
             >
@@ -924,11 +932,9 @@ export function EditSection({
                   own option; the payload is unchanged. Compared with
                   normalizeRootFolderPath (not `===`) so a trailing-slash or
                   case difference from the *arr API doesn't spuriously
-                  duplicate the option the live list already has. */}
-              {folder != null &&
-                !folders.data?.some(
-                  (f) => normalizeRootFolderPath(f.path) === normalizeRootFolderPath(folder),
-                ) && <option value={folder}>{folder}</option>}
+                  duplicate the option the live list already has; the select
+                  then shows that live option (liveFolder). */}
+              {folder != null && !liveFolder && <option value={folder}>{folder}</option>}
               {folders.data?.map((f) => (
                 <option key={f.id} value={f.path}>
                   {f.path}

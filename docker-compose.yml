@@ -693,6 +693,8 @@ services:
       # not loaded. 50 is a third of a hard disk. "off" (the default) leaves them
       # to the nightly pass.
       TRANSCODER_PLAY_OCR_MBPS: "${TRANSCODER_PLAY_OCR_MBPS:-off}"
+      # Server-side errors go to the same Glitchtip project as the backend's.
+      GLITCHTIP_DSN: "${EEX_TELEMETRY_DSN_INTERNAL:-}"
       RUST_LOG: "${TRANSCODER_LOG:-transcoder=info,tower_http=info}"
 
   cloudflared:

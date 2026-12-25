@@ -31,15 +31,28 @@ pub struct Swept {
     pub left: Vec<PathBuf>,
 }
 
-/// The directory name of a session: `remux_<channel>_<viewer>_<unix ms>`.
+/// The directory name of a session: `remux_<channel>_<viewer>_<unix ms>`, and
+/// for a tuner session the same with `-<n>` after the time.
 pub(super) fn session_dir_name(session_id: &str) -> String {
     session_id.replace([':', '/'], "_")
 }
 
+/// The directory name of an encoder waiting for a session: `spare_<n>`.
+pub(super) fn spare_dir_name(n: u64) -> String {
+    format!("spare_{n}")
+}
+
 fn is_session_dir_name(name: &str) -> bool {
+    let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    if let Some(n) = name.strip_prefix("spare_") {
+        return digits(n);
+    }
     name.strip_prefix("remux_")
         .and_then(|rest| rest.rsplit_once('_'))
-        .is_some_and(|(_, ms)| !ms.is_empty() && ms.bytes().all(|b| b.is_ascii_digit()))
+        .is_some_and(|(_, at)| {
+            let (ms, n) = at.split_once('-').unwrap_or((at, "0"));
+            digits(ms) && digits(n)
+        })
 }
 
 /// Real directories (never a symlink) under `root` named like a session.
