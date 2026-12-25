@@ -280,13 +280,15 @@ jobs:
             target
           key: ${{ runner.os }}-cargo-dev-1.96-${{ github.sha }}
 
-      - name: Drop the cache this run started from
+      - name: Drop the caches this one replaces
         # One live cache instead of one per commit (10 GB cap per repository).
-        if: steps.save.outcome == 'success' && steps.cache.outputs.cache-matched-key != ''
+        # Every older one, not only the one this run started from: a run that
+        # started from nothing, or beside another run, left its cache behind
+        # for good (scripts/ci-prune-caches.sh has what that cost).
+        if: steps.save.outcome == 'success'
         env:
           GH_TOKEN: ${{ github.token }}
-          OLD_KEY: ${{ steps.cache.outputs.cache-matched-key }}
-        run: gh api -X DELETE "repos/${GITHUB_REPOSITORY}/actions/caches?key=${OLD_KEY}" >/dev/null || true
+        run: scripts/ci-prune-caches.sh "${{ runner.os }}-cargo-dev-1.96-"
 
       - name: Surface fmt / clippy / test failures as annotations
         if: failure()
@@ -648,15 +650,14 @@ jobs:
           path: .ci-cache
           key: ${{ runner.os }}-cargo-release-${{ steps.rel.outputs.builder }}-${{ github.sha }}
 
-      - name: Drop the cache this run started from
+      - name: Drop the caches this one replaces
         # One live release cache instead of one per commit: the Actions cache
-        # is capped at 10 GB for the whole repository. A 404 means a parallel
-        # run already dropped it.
-        if: steps.relsave.outcome == 'success' && steps.relcache.outputs.cache-matched-key != ''
+        # is capped at 10 GB for the whole repository. Every older one, for
+        # any compiler image (scripts/ci-prune-caches.sh).
+        if: steps.relsave.outcome == 'success'
         env:
           GH_TOKEN: ${{ github.token }}
-          OLD_KEY: ${{ steps.relcache.outputs.cache-matched-key }}
-        run: gh api -X DELETE "repos/${GITHUB_REPOSITORY}/actions/caches?key=${OLD_KEY}" >/dev/null || true
+        run: scripts/ci-prune-caches.sh "${{ runner.os }}-cargo-release-"
 
       # The images only wrap the binaries above (BIN_SOURCE=prebuilt), so all
       # five build side by side, on PRs too (they used to build only on main
@@ -757,6 +758,11 @@ jobs:
       # there could ship a stale binary, so its rules are tested on every run.
       - name: Compile-cache freshness test
         run: scripts/test-ci-cargo-mtimes.sh
+
+      # The script that keeps the rolling caches to one each; left to grow,
+      # they evict each other and the next run compiles from nothing.
+      - name: Cache pruning test
+        run: scripts/test-ci-prune-caches.sh
 
       - name: Shared compile planning test
         run: scripts/test-ci-build-binaries.sh
