@@ -4,13 +4,14 @@ on:
   push:
     branches: [main]
   # A DRAFT pull request runs the fast checks only: format, lint, type-check
-  # and the unit tests. The image build and the browser tests start when it is
-  # marked ready for review (hence the extra event type), or on the next push
-  # once it carries the `full-ci` label, and always run on main. Adding the
-  # label does not start a run by itself on purpose: a run started by a label
-  # event would have to skip everything for every other label, and a skipped
-  # check replaces a failed one of the same name. On 2026-12-22 about fifteen
-  # drafts opened at once queued some 50 full runs ahead of main's own.
+  # and the unit tests. The release compile, the image build and the browser
+  # tests start when it is marked ready for review (hence the extra event
+  # type), or on the next push once it carries the `full-ci` label, and always
+  # run on main. Adding the label does not start a run by itself on purpose: a
+  # run started by a label event would have to skip everything for every other
+  # label, and a skipped check replaces a failed one of the same name. On
+  # 2026-12-22 about fifteen drafts opened at once queued some 50 full runs
+  # ahead of main's own.
   # All five required checks (test, rust, audit, docker-build, shellcheck)
   # still report on every pull request: on a draft docker-build reports
   # "skipped", which GitHub counts as passing, and a draft cannot be merged
@@ -207,8 +208,8 @@ jobs:
         shell: bash
         # There is no separate `cargo build` step: clippy above type-checks
         # every target and this compiles and links every test binary, so the
-        # extra step only produced plain binaries nothing here ran (the image
-        # job links the five that ship).
+        # extra step only produced plain binaries nothing here ran (the
+        # binaries job links the five that ship).
         env:
           EEX_PERF_ASSERT: '15'
           EEX_FUZZ_BURST_MS: '900'
@@ -391,6 +392,106 @@ jobs:
         # (verified 2026-06-17); this keeps it that way.
         run: npx --yes license-checker --production --failOn 'GPL-2.0;GPL-2.0-only;GPL-2.0-or-later;GPL-3.0;GPL-3.0-only;GPL-3.0-or-later;AGPL-1.0;AGPL-3.0;AGPL-3.0-only;AGPL-3.0-or-later'
 
+  binaries:
+    # The five service binaries that ship, one runner each. They used to
+    # compile on ONE 4-core runner inside docker-build, from one shared target
+    # directory. The release profile is thin LTO with one codegen unit, and
+    # media-core and emerald-contracts are dependencies of all five, so a
+    # change to either relinks every binary: 517, 589, 648 and 701 s on main
+    # pushes in 2026-12 (865 s from an empty cache), five links sharing four
+    # cores. docker-build is a required check and the deploy gate
+    # (scripts/ci-gate.sh) waits for it, so on about half of main's pushes
+    # that compile was the slowest thing in CI. Here every service has a whole
+    # runner and its own cache; nothing is merged between the legs, so there
+    # is no shared directory to keep consistent. docker-build collects the
+    # five binaries and does the rest.
+    # Not on a draft pull request (see `on:` above).
+    if: ${{ github.event_name != 'pull_request' || !github.event.pull_request.draft || contains(github.event.pull_request.labels.*.name, 'full-ci') }}
+    strategy:
+      # A leg that compiled still hands its work to the next commit when
+      # another service fails, and the run names every service that does not
+      # build, not only the first.
+      fail-fast: false
+      matrix:
+        # The names in the SERVICES table of scripts/ci-build-binaries.sh.
+        service: [backend, media-core, iptv, transcoder, recommender]
+    runs-on: ubuntu-latest
+    # A cold leg (first run, new compiler image, evicted cache) compiles one
+    # service and every dependency of it; all five took 865 s on one runner.
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      # Deleting the superseded compile cache (see "Drop the cache" below).
+      actions: write
+    env:
+      # The runs that push images are the ones the next commit compiles on
+      # top of: a manual run on main saves its cache too.
+      PUSH: ${{ github.ref == 'refs/heads/main' && github.event_name != 'pull_request' }}
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # This job's token can write, and it runs dependency code.
+          persist-credentials: false
+
+      - name: Compiler image id
+        id: rel
+        # `builder` names the compiler image, so a compiler bump starts a new
+        # cache line instead of dragging the old compiler's output along.
+        run: echo "builder=$(grep -h '^FROM rust:.* AS builder$' Dockerfile | sha256sum | cut -c1-12)" >> "$GITHUB_OUTPUT"
+
+      # Each service compiles ONCE here (scripts/ci-build-binaries.sh), not
+      # cold inside its image build (15 of the image job's 16 minutes, median
+      # over 94 runs to 2026-12-22). The cache rolls forward: each main commit
+      # restores the newest one and saves its own, and
+      # scripts/ci-cargo-mtimes.sh makes unchanged crates count as fresh, so a
+      # leg recompiles only what the commit touched of its service. One cache
+      # per service: the key carries the service name before the commit, so a
+      # leg can only ever restore its own (and never the old shared
+      # `cargo-release-` cache, which held all five in one directory).
+      - name: Restore this service's release compile cache
+        id: relcache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .ci-cache
+          key: ${{ runner.os }}-cargo-rel-svc-${{ steps.rel.outputs.builder }}-${{ matrix.service }}-${{ github.sha }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-rel-svc-${{ steps.rel.outputs.builder }}-${{ matrix.service }}-
+
+      - name: Compile the ${{ matrix.service }} binary
+        id: bins
+        env:
+          CI_BUILD_SERVICE: ${{ matrix.service }}
+        run: scripts/ci-build-binaries.sh
+
+      # prebuilt/ holds this leg's one binary. A day is enough: docker-build
+      # reads it minutes later, in this same run.
+      - name: Hand the binary to docker-build
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: service-binary-${{ matrix.service }}
+          path: prebuilt/
+          if-no-files-found: error
+          retention-days: 1
+
+      - name: Save the release compile cache (main only, when something compiled)
+        id: relsave
+        if: env.PUSH == 'true' && steps.bins.outputs.compiled != '0' && steps.relcache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .ci-cache
+          key: ${{ runner.os }}-cargo-rel-svc-${{ steps.rel.outputs.builder }}-${{ matrix.service }}-${{ github.sha }}
+
+      - name: Drop the cache this run started from
+        # One live release cache per service instead of one per commit: the
+        # Actions cache is capped at 10 GB for the whole repository. A 404
+        # means a parallel run already dropped it.
+        if: steps.relsave.outcome == 'success' && steps.relcache.outputs.cache-matched-key != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          OLD_KEY: ${{ steps.relcache.outputs.cache-matched-key }}
+        run: gh api -X DELETE "repos/${GITHUB_REPOSITORY}/actions/caches?key=${OLD_KEY}" >/dev/null || true
+
   docker-build:
     # Every other job runs on the host runner via npm/cargo — nothing
     # else builds the multi-stage Dockerfiles that actually ship. Validate
@@ -401,25 +502,41 @@ jobs:
     # pulls exactly the :sha- image CI tested, so the NAS never compiles (its
     # on-box compiles wedged it three times — see scripts/deploy-image.sh).
     # PRs build and check the same five images and push nothing.
-    # Not on a draft pull request (see `on:` above).
-    if: ${{ github.event_name != 'pull_request' || !github.event.pull_request.draft || contains(github.event.pull_request.labels.*.name, 'full-ci') }}
+    # The binaries come from the `binaries` job above; this job compiles
+    # nothing.
+    needs: binaries
+    # Not on a draft pull request (see `on:` above): the part in brackets is
+    # the condition `binaries` runs under, so on a draft both are skipped.
+    # `always()` is what keeps this check honest. A job whose `needs` failed
+    # is skipped unless its `if` says otherwise, and GitHub counts a skipped
+    # required check as passed (scripts/ci-gate.sh does too): without it a
+    # service that does not compile would turn this check green. With it the
+    # job starts whatever `binaries` did, and its first step fails unless
+    # every leg succeeded.
+    if: ${{ always() && (github.event_name != 'pull_request' || !github.event.pull_request.draft || contains(github.event.pull_request.labels.*.name, 'full-ci')) }}
     runs-on: ubuntu-latest
-    # A cold run (first one, new compiler image, evicted cache) compiles all
-    # five binaries and every image layer, and exports the layer cache: longer
-    # than the old job, and a timeout would leave the commit without images. A
-    # normal run is minutes.
+    # A cold run (first one, new base image, evicted layer cache) builds every
+    # image layer and exports the layer cache, and a timeout would leave the
+    # commit without images. A normal run is minutes. The compile has its own
+    # limit in `binaries`.
     timeout-minutes: 45
     permissions:
       contents: read
       packages: write
-      # Deleting the superseded compile cache (see "Drop the cache" below).
-      actions: write
     env:
       # A manual run on main pushes too: that is what it is for (see `on:`),
       # and the deploy gate counts it as this commit's verdict.
       PUSH: ${{ github.ref == 'refs/heads/main' && github.event_name != 'pull_request' }}
 
     steps:
+      - name: All five binaries compiled
+        # First, before anything can pass: failed, cancelled or skipped legs
+        # all end this job red (see `if:` above).
+        env:
+          BINARIES: ${{ needs.binaries.result }}
+        run: |
+          [ "$BINARIES" = success ] || { echo "::error::the binaries job ended '$BINARIES': no images are built for this commit"; exit 1; }
+
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           # This job's token can write, and it runs dependency code.
@@ -449,13 +566,10 @@ jobs:
         id: rel
         # EEX_RELEASE must be the same short sha deploy-nas.sh computes locally:
         # its post-deploy drift check compares /api/version against it.
-        # `builder` names the compiler image, so a compiler bump starts a new
-        # cache line instead of dragging the old compiler's output along.
         run: |
           echo "base=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/theemeraldexchange" >> "$GITHUB_OUTPUT"
           echo "short=$(git rev-parse --short HEAD)" >> "$GITHUB_OUTPUT"
           echo "sha=sha-${GITHUB_SHA}" >> "$GITHUB_OUTPUT"
-          echo "builder=$(grep -h '^FROM rust:.* AS builder$' Dockerfile | sha256sum | cut -c1-12)" >> "$GITHUB_OUTPUT"
 
       - name: Log in to GHCR
         if: env.PUSH == 'true'
@@ -465,43 +579,22 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      # The five service binaries are compiled ONCE, in one target directory
-      # (scripts/ci-build-binaries.sh), instead of five cold release builds of
-      # much the same dependency tree inside five image builds (15 of this
-      # job's 16 minutes, median over 94 runs to 2026-12-22). The cache rolls
-      # forward: each main commit restores the newest one and saves its own,
-      # and scripts/ci-cargo-mtimes.sh makes unchanged crates count as fresh,
-      # so a commit recompiles only the services it touched.
-      - name: Restore the release compile cache
-        id: relcache
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      # One artifact per leg of `binaries`, each holding one file; together
+      # they are the prebuilt/ directory the Dockerfiles copy from.
+      - name: Collect the five service binaries
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          path: .ci-cache
-          key: ${{ runner.os }}-cargo-release-${{ steps.rel.outputs.builder }}-${{ github.sha }}
-          restore-keys: |
-            ${{ runner.os }}-cargo-release-${{ steps.rel.outputs.builder }}-
+          pattern: service-binary-*
+          path: prebuilt
+          merge-multiple: true
 
-      - name: Compile the five service binaries (shared work)
-        id: bins
-        run: scripts/ci-build-binaries.sh
-
-      - name: Save the release compile cache (main only, when something compiled)
-        id: relsave
-        if: env.PUSH == 'true' && steps.bins.outputs.compiled != '0' && steps.relcache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: .ci-cache
-          key: ${{ runner.os }}-cargo-release-${{ steps.rel.outputs.builder }}-${{ github.sha }}
-
-      - name: Drop the cache this run started from
-        # One live release cache instead of one per commit: the Actions cache
-        # is capped at 10 GB for the whole repository. A 404 means a parallel
-        # run already dropped it.
-        if: steps.relsave.outcome == 'success' && steps.relcache.outputs.cache-matched-key != ''
-        env:
-          GH_TOKEN: ${{ github.token }}
-          OLD_KEY: ${{ steps.relcache.outputs.cache-matched-key }}
-        run: gh api -X DELETE "repos/${GITHUB_REPOSITORY}/actions/caches?key=${OLD_KEY}" >/dev/null || true
+      - name: Stage the binaries as the compile left them
+        # An artifact does not keep the executable bit, which the script's
+        # `install -m 0755` had set. sha256sum stops here when one of the five
+        # is missing, and prints what each leg printed for its own.
+        run: |
+          chmod 0755 prebuilt/*
+          ( cd prebuilt && sha256sum eex-gateway media-core iptv transcoder eex-recommender )
 
       # The images only wrap the binaries above (BIN_SOURCE=prebuilt), so all
       # five build side by side, on PRs too (they used to build only on main
@@ -542,7 +635,7 @@ jobs:
           curl -fsS http://127.0.0.1:3001/api/version | grep -q '"release":"${{ steps.rel.outputs.short }}"'
           # Node-free: the runtime image carries no node binary.
           ! docker exec backend sh -c 'command -v node'
-          # The image runs the binary this job compiled, byte for byte.
+          # The image runs the binary this run compiled, byte for byte.
           docker exec backend sha256sum /usr/local/bin/eex-gateway | cut -d' ' -f1 \
             | grep -qx "$(sha256sum prebuilt/eex-gateway | cut -d' ' -f1)"
           docker rm -f backend
