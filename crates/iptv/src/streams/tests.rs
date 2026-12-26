@@ -2256,14 +2256,22 @@ async fn a_feed_that_stalls_and_does_not_come_back_hands_over_to_its_sibling() {
 /// fails under it, the redial must know the siblings too.
 #[tokio::test]
 async fn a_poll_that_joined_a_failing_start_redials_the_sibling() {
+    capture_logs();
     let (t, fake) = remux_setup(&format!(
-        "case \"$*\" in */10.ts*) ;; *) {SEGS};; esac\n{LIVE}"
+        "case \"$*\" in */10.ts*) echo 'no data yet' >&2;; *) {SEGS};; esac\n{LIVE}"
     ))
     .await;
     channel(&t.state.pool, 11, 2, "CNN HD", None, Some("cnn.us"), 1).await;
     let uri = manifest_uri("10", "plex:42");
     let clock = async {
-        until("the first dial", || fake.pids().len() == 1).await;
+        // The supervisor counts its 18 s from when it first runs, and it has
+        // run once it logs a line of the stub's. The stub alone can be up
+        // before that: the clock then jumped first, the 18 s began after the
+        // jump, and the start outlived the second poll as well.
+        until("the supervisor to watch the first dial", || {
+            LOGS.with(|l| String::from_utf8_lossy(&l.borrow()).contains("no data yet"))
+        })
+        .await;
         // The poll gives up MANIFEST_WAIT (15 s) after the dial and the
         // supervisor ends the start 18 s after it. Land between the two
         // counted from the dial itself: a fixed 16 s from here added the
