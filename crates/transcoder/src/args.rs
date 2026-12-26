@@ -1430,6 +1430,16 @@ fn build_video_filter(
     }
 }
 
+/// libplacebo size arguments for a down-scale to `h` lines: the picture is
+/// fitted inside a 16:9 box of that height. `w=-2:h={h}` made a source wider
+/// than 16:9 wider than the box (3840x1740 at 1080 came out 2384x1080), and the
+/// Vulkan to VAAPI map turned that frame into green blocks on the NAS iGPU
+/// (2026-12-25, ffmpeg 5.1.9). 1920x870 from the same file was clean.
+fn placebo_fit_args(h: i64) -> String {
+    let w = (h * 16 / 9 + 1) / 2 * 2;
+    format!("w={w}:h={h}:force_original_aspect_ratio=decrease:force_divisible_by=2")
+}
+
 /// GPU-native filtergraph for the full-hardware path: the source is decoded
 /// straight into VAAPI surfaces. HDR->SDR tone-map runs on the GPU via libplacebo
 /// (Vulkan, mapped from/to the VAAPI surfaces); non-HDR scale runs via
@@ -1451,7 +1461,8 @@ fn build_cpu_vulkan_tonemap_filter(scale_to_height: Option<i64>, source_odd_size
     let placebo = "libplacebo=tonemapping=bt.2390:colorspace=bt709:color_primaries=bt709:color_trc=bt709:range=tv:format=nv12";
     match scale_to_height {
         Some(h) => format!(
-            "format=p010,hwupload=derive_device=vulkan,{placebo}:w=-2:h={h},hwmap=derive_device=vaapi"
+            "format=p010,hwupload=derive_device=vulkan,{placebo}:{},hwmap=derive_device=vaapi",
+            placebo_fit_args(h)
         ),
         // GPU surfaces cannot take the CPU crop: libplacebo rounds the size
         // (at most one pixel each way). Only for a source known to be odd.
@@ -1646,7 +1657,10 @@ fn build_vaapi_dv_filter(scale_to_height: Option<i64>, source_odd_size: bool) ->
     let placebo = "libplacebo=apply_dolbyvision=true:colorspace=bt709:color_primaries=bt709:color_trc=bt709:range=tv:format=nv12";
     match scale_to_height {
         Some(h) => {
-            format!("hwmap=derive_device=vulkan,{placebo}:w=-2:h={h},hwmap=derive_device=vaapi")
+            format!(
+                "hwmap=derive_device=vulkan,{placebo}:{},hwmap=derive_device=vaapi",
+                placebo_fit_args(h)
+            )
         }
         None if source_odd_size => format!(
             "hwmap=derive_device=vulkan,{placebo}:{EVEN_SIZE_ARGS},hwmap=derive_device=vaapi"
@@ -1673,7 +1687,10 @@ fn build_vaapi_hw_filter(
         let placebo = "libplacebo=tonemapping=bt.2390:colorspace=bt709:color_primaries=bt709:color_trc=bt709:range=tv:format=nv12";
         return match scale_to_height {
             Some(h) => {
-                format!("hwmap=derive_device=vulkan,{placebo}:w=-2:h={h},hwmap=derive_device=vaapi")
+                format!(
+                    "hwmap=derive_device=vulkan,{placebo}:{},hwmap=derive_device=vaapi",
+                    placebo_fit_args(h)
+                )
             }
             None if source_odd_size => format!(
                 "hwmap=derive_device=vulkan,{placebo}:{EVEN_SIZE_ARGS},hwmap=derive_device=vaapi"
@@ -1709,6 +1726,24 @@ mod tests {
     use super::*;
     use crate::plan::{AudioOp, SubtitleOp, TranscodePlan, VideoOp};
     use std::sync::Mutex;
+
+    #[test]
+    fn a_gpu_tone_map_fits_the_picture_in_a_16_9_box() {
+        // 3840x1740 scaled by height alone came out 2384x1080 and green.
+        for (h, w) in [(2160, 3840), (1080, 1920), (720, 1280), (480, 854)] {
+            let fit = format!(
+                ":w={w}:h={h}:force_original_aspect_ratio=decrease:force_divisible_by=2,hwmap=derive_device=vaapi"
+            );
+            for filter in [
+                build_vaapi_dv_filter(Some(h), false),
+                build_vaapi_hw_filter(Some(h), true, false),
+                build_cpu_vulkan_tonemap_filter(Some(h), false),
+            ] {
+                assert!(filter.ends_with(&fit), "{filter}");
+                assert!(!filter.contains("w=-2"), "{filter}");
+            }
+        }
+    }
 
     /// Serializes all tests that mutate process-global env vars. `from_env`
     /// reads both `TRANSCODER_FORCE_CPU` and `TRANSCODER_HW_ENCODER`, so any
@@ -1905,7 +1940,7 @@ mod tests {
         let vf = args.iter().position(|s| s == "-vf").expect("missing -vf");
         assert_eq!(
             args[vf + 1],
-            "hwmap=derive_device=vulkan,libplacebo=apply_dolbyvision=true:colorspace=bt709:color_primaries=bt709:color_trc=bt709:range=tv:format=nv12:w=-2:h=1080,hwmap=derive_device=vaapi",
+            "hwmap=derive_device=vulkan,libplacebo=apply_dolbyvision=true:colorspace=bt709:color_primaries=bt709:color_trc=bt709:range=tv:format=nv12:w=1920:h=1080:force_original_aspect_ratio=decrease:force_divisible_by=2,hwmap=derive_device=vaapi",
             "{j}"
         );
         assert!(j.contains("-init_hw_device vulkan=vk"), "{j}");
@@ -3612,7 +3647,7 @@ mod tests {
         let vf_idx = args.iter().position(|s| s == "-vf").expect("missing -vf");
         assert_eq!(
             args[vf_idx + 1],
-            "hwmap=derive_device=vulkan,libplacebo=tonemapping=bt.2390:colorspace=bt709:color_primaries=bt709:color_trc=bt709:range=tv:format=nv12:w=-2:h=1080,hwmap=derive_device=vaapi",
+            "hwmap=derive_device=vulkan,libplacebo=tonemapping=bt.2390:colorspace=bt709:color_primaries=bt709:color_trc=bt709:range=tv:format=nv12:w=1920:h=1080:force_original_aspect_ratio=decrease:force_divisible_by=2,hwmap=derive_device=vaapi",
             "{}",
             args.join(" ")
         );
@@ -3650,7 +3685,7 @@ mod tests {
         let vf_idx = args.iter().position(|s| s == "-vf").expect("missing -vf");
         assert_eq!(
             args[vf_idx + 1],
-            "format=p010,hwupload=derive_device=vulkan,libplacebo=tonemapping=bt.2390:colorspace=bt709:color_primaries=bt709:color_trc=bt709:range=tv:format=nv12:w=-2:h=1080,hwmap=derive_device=vaapi",
+            "format=p010,hwupload=derive_device=vulkan,libplacebo=tonemapping=bt.2390:colorspace=bt709:color_primaries=bt709:color_trc=bt709:range=tv:format=nv12:w=1920:h=1080:force_original_aspect_ratio=decrease:force_divisible_by=2,hwmap=derive_device=vaapi",
             "{j}"
         );
         assert!(j.contains("-init_hw_device vulkan=vk"), "vulkan dev: {j}");
@@ -3819,7 +3854,7 @@ mod tests {
         assert!(j.contains("format=nv12,hwupload"), "{j}");
     }
 
-    const PLANS_AND_ARGS: u64 = 0x09ce_f4b6_efdd_0311;
+    const PLANS_AND_ARGS: u64 = 0x5948_36e9_5eec_4379;
 
     /// Every plan and argv of a matrix of files, clients, encoders and
     /// offsets, hashed. A feature a client has to ask for must not move this.
@@ -4287,7 +4322,7 @@ mod reencode_codec_tests {
         assert!(
             full_hw.contains(
                 "-vf hwmap=derive_device=vulkan,libplacebo=tonemapping=bt.2390:colorspace=bt709:\
-                 color_primaries=bt709:color_trc=bt709:range=tv:format=nv12:w=-2:h=1080,\
+                 color_primaries=bt709:color_trc=bt709:range=tv:format=nv12:w=1920:h=1080:force_original_aspect_ratio=decrease:force_divisible_by=2,\
                  hwmap=derive_device=vaapi "
             ),
             "{full_hw}"
