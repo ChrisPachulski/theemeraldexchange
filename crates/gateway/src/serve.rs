@@ -101,6 +101,7 @@ pub async fn serve(
     let state = AppState::new(pool.clone(), config);
     // Members' finished titles reach the recommender without anyone asking.
     let history = crate::tonight::spawn_reconcile(state.clone());
+    let cleanup = crate::account::spawn_retry(state.clone()).await?;
     let app = crate::router(state);
     match tunnel_socket {
         None => {
@@ -139,6 +140,7 @@ pub async fn serve(
     if let Some(history) = history {
         history.abort();
     }
+    cleanup.abort();
     sweep.abort();
     snapshots.abort();
     pool.close().await;

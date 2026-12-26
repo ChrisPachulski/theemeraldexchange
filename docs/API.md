@@ -144,7 +144,18 @@ subject when applicable. A consumed code cannot be reused.
 
 | Method | Path | Auth | Purpose |
 |---|---|---|---|
-| DELETE | `/api/account/self` | session (cookie/bearer) | Self-service account deletion for the Apple clients (Guideline 5.1.1(v)). Revokes the caller's members row and every invite they issued in one transaction, then cascade-revokes every device token (including the one authorizing the call), IPTV playlist tokens, favorites and watch history, the API key, passkeys, policy, feedback, watchlist, and (when `USE_MEDIA_CORE=1`) media-core watch state. `204` empty on success or replay; `409 {"error":"last_admin"}` when the caller is the only remaining administrator or is listed in `ADMIN_SUBS`. Erasure steps that fail are logged, never surfaced. |
+| DELETE | `/api/account/self` | session (cookie/bearer) | Self-service account deletion (Guideline 5.1.1(v)). One transaction revokes the caller's membership and issued invites and queues cleanup in `server.db`. An empty `204` confirms revocation, including an authenticated replay. A revoked credential gets `401`. The last administrator and owners listed in `ADMIN_SUBS` get `409 {"error":"last_admin"}` with no changes. |
+
+The gateway revokes paired device tokens and removes the member's API key,
+passkeys, local sign-in credentials, policy, gateway feedback and watchlist.
+When enabled, IPTV clears playlist tokens, favorites and watch history, and
+media-core clears watch state, content reports and the Plex watch import marker.
+The gateway logs failures and retries unfinished steps at startup and every
+five minutes. Rejoining cancels outstanding cleanup for the old membership.
+
+The server keeps the revoked membership and device audit records, private
+media playlists and their items, shared household collections, and the
+recommender's data, including feedback, impressions and imported watch history.
 
 ## /api/admin/updates
 

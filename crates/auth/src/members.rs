@@ -3,6 +3,9 @@
 //! in and with which role. A sub is allowed iff it is in ADMIN_SUBS (owner
 //! bootstrap) or has a members row with `revoked_at IS NULL`.
 
+use std::collections::HashMap;
+use std::sync::{Arc, LazyLock, Mutex, Weak};
+
 use serde::Serialize;
 use sqlx::SqlitePool;
 
@@ -169,15 +172,33 @@ pub enum SelfRevocation {
     LastAdmin,
 }
 
-/// Revoke the caller's own membership and every invite they issued (account
-/// deletion). An ADMIN_SUBS owner is always refused (the env would re-admit
-/// them on the next sign-in), and so is the last administrator: another
-/// active admin row, or an ADMIN_SUBS entry that has not signed in yet, must
+/// Serialize invite re-grants with cleanup in the gateway. The DB trigger
+/// cancels queued steps, but it cannot stop a sidecar call already in flight.
+/// Take this lock *before* any write transaction, so a stalled sidecar never
+/// ties up the SQLite writer. Retain keys only while there are live callers.
+pub fn account_lock(sub: &str) -> Arc<tokio::sync::Mutex<()>> {
+    type Locks = HashMap<String, Weak<tokio::sync::Mutex<()>>>;
+    static LOCKS: LazyLock<Mutex<Locks>> = LazyLock::new(Default::default);
+    let mut locks = LOCKS.lock().unwrap();
+    locks.retain(|_, lock| lock.strong_count() > 0);
+    if let Some(lock) = locks.get(sub).and_then(Weak::upgrade) {
+        return lock;
+    }
+    let lock = Arc::new(tokio::sync::Mutex::new(()));
+    locks.insert(sub.to_owned(), Arc::downgrade(&lock));
+    lock
+}
+
+/// Revoke the caller's membership and issued invites and enqueue the
+/// gateway's enabled cleanup steps atomically. An ADMIN_SUBS owner is
+/// always refused (the env would re-admit them on the next sign-in). Another
+/// active admin row or an ADMIN_SUBS entry that has not signed in yet must
 /// remain. A sub with no active row is `AlreadyRevoked` (an idempotent replay).
 pub async fn revoke_self(
     pool: &SqlitePool,
     admin_subs: &[String],
     sub: &str,
+    steps: &[&str],
 ) -> Result<SelfRevocation> {
     if !valid_sub(sub) {
         return Ok(SelfRevocation::AlreadyRevoked);
@@ -223,6 +244,14 @@ pub async fn revoke_self(
         .execute(&mut *tx)
         .await?;
     revoke_invites_of(&mut tx, sub, &now).await?;
+    for step in steps {
+        sqlx::query("INSERT INTO account_erasure_steps (sub, revoked_at, step) VALUES (?, ?, ?)")
+            .bind(sub)
+            .bind(&now)
+            .bind(*step)
+            .execute(&mut *tx)
+            .await?;
+    }
     tx.commit().await?;
     Ok(SelfRevocation::Revoked)
 }

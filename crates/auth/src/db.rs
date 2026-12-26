@@ -32,6 +32,7 @@ pub const MIGRATIONS: &[(i64, &str, &str)] = &[
     migration!(13, "0013_device_link_network"),
     migration!(14, "0014_device_admin_allowed"),
     migration!(15, "0015_local_accounts"),
+    migration!(16, "0016_account_erasure_steps"),
 ];
 
 /// Open (creating if needed) and migrate. Same pragmas as the Node opener:
