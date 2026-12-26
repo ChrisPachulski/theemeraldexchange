@@ -379,6 +379,9 @@ pub struct GrantRequest {
     /// `ClientCaps` — it's a per-grant mode, not a capability.
     #[serde(default)]
     pub force_transcode: bool,
+    /// Explicit recovery after the player could not decode a stream copy.
+    #[serde(default)]
+    pub force_reencode: bool,
     /// Room-correction filters to play the audio through; they need a session
     /// even for a file that could direct-play. Absent = the original sound.
     #[serde(default)]
@@ -789,6 +792,38 @@ pub(crate) enum PlanReject {
     NoVideoStream,
 }
 
+struct PlanOptions {
+    force_transcode: bool,
+    force_reencode: bool,
+    /// One cutoff for the whole live grant, including compound probes.
+    /// The overnight worker keeps the individual probes' longer limits.
+    probe_deadline: Option<tokio::time::Instant>,
+}
+
+impl PlanOptions {
+    /// All of these probes already treat a failed read as no information.
+    /// Dropping their futures also stops the child (kill_on_drop). Check the
+    /// clock before polling so no later tool starts once the budget is gone.
+    async fn probe<T: Default>(&self, name: &'static str, work: impl Future<Output = T>) -> T {
+        let Some(deadline) = self.probe_deadline else {
+            return work.await;
+        };
+        if tokio::time::Instant::now() >= deadline {
+            return T::default();
+        }
+        match tokio::time::timeout_at(deadline, work).await {
+            Ok(value) => value,
+            Err(_) => {
+                tracing::warn!(
+                    probe = name,
+                    "grant probe budget exhausted; keeping the current plan"
+                );
+                T::default()
+            }
+        }
+    }
+}
+
 /// Resolve the transcode plan for `file` and `caps` — the planning half of
 /// [`grant`], shared with the pre-encode worker so a title encoded ahead of
 /// time is planned by the very code that plans it at Play. The caller has
@@ -803,6 +838,32 @@ pub(crate) async fn resolve_plan(
     media_id: i64,
     room: Option<RoomWire>,
 ) -> Result<ResolvedPlan, PlanReject> {
+    resolve_plan_with(
+        sessions,
+        file,
+        caps,
+        PlanOptions {
+            force_transcode,
+            force_reencode: false,
+            probe_deadline: None,
+        },
+        media_kind,
+        media_id,
+        room,
+    )
+    .await
+}
+
+async fn resolve_plan_with(
+    sessions: &SessionManager,
+    file: GrantFile,
+    caps: &ClientCaps,
+    options: PlanOptions,
+    media_kind: &str,
+    media_id: i64,
+    room: Option<RoomWire>,
+) -> Result<ResolvedPlan, PlanReject> {
+    let force_transcode = options.force_transcode;
     let input_path = file.path.clone();
     let mut row = file.into_row();
 
@@ -843,7 +904,14 @@ pub(crate) async fn resolve_plan(
         .as_deref()
         .map(|h| h.trim().is_empty())
         .unwrap_or(true);
-    if is_hevc_src && hdr_unlabeled && probe_dolby_vision(sessions.ffmpeg_bin(), &input_path).await
+    if is_hevc_src
+        && hdr_unlabeled
+        && options
+            .probe(
+                "dolby_vision",
+                probe_dolby_vision(sessions.ffmpeg_bin(), &input_path),
+            )
+            .await
     {
         row.hdr_format = Some("Dolby Vision".to_string());
     }
@@ -870,7 +938,9 @@ pub(crate) async fn resolve_plan(
     // The re-encode codec policy is H.264-only unless the operator opted in
     // (TRANSCODER_REENCODE_CODECS) AND the boot probe proved the encoder.
     let policy = sessions.reencode_policy();
-    let mut plan = if force_transcode || room.is_some() {
+    let mut plan = if options.force_reencode {
+        crate::plan::plan_recovery(&row, caps)
+    } else if force_transcode || room.is_some() {
         plan_transcode_forced_with(&row, caps, policy)
     } else {
         plan_transcode_with(&row, caps, policy)
@@ -878,8 +948,14 @@ pub(crate) async fn resolve_plan(
     // A profile 8 Dolby Vision title goes out untouched instead of as 1080p
     // SDR. Not when forced: that is the app's Retry after the copy failed.
     if !force_transcode
+        && !options.force_reencode
         && may_copy_dolby_vision(&row, caps)
-        && let Some(dv) = crate::dovi::probe_p8(sessions.ffmpeg_bin(), &input_path).await
+        && let Some(dv) = options
+            .probe(
+                "dolby_vision_p8",
+                crate::dovi::probe_p8(sessions.ffmpeg_bin(), &input_path),
+            )
+            .await
     {
         plan.copy_dolby_vision(dv);
     }
@@ -887,7 +963,10 @@ pub(crate) async fn resolve_plan(
         match RoomMatrix::from_wire(&wire) {
             // Without a measured gain (logged there) the original plays.
             Ok(matrix) => {
-                if let Some(gain) = sessions.fir_probe().gain().await {
+                if let Some(gain) = options
+                    .probe("room_gain", sessions.fir_probe().gain())
+                    .await
+                {
                     let room = Arc::new(PlayableRoom::new(matrix, gain));
                     apply_room(&mut plan, &row, caps, &room);
                 }
@@ -903,7 +982,12 @@ pub(crate) async fn resolve_plan(
     // into fMP4 pay for the start-time probe (~50 ms); a failed probe keeps
     // the plan as it was.
     if needs_audio_start_probe(&plan, &row) {
-        let starts = probe_audio_start_secs(sessions.ffmpeg_bin(), &input_path).await;
+        let starts = options
+            .probe(
+                "audio_start",
+                probe_audio_start_secs(sessions.ffmpeg_bin(), &input_path),
+            )
+            .await;
         let changed = reencode_late_packet_configured_audio(&mut plan, &row, &starts);
         if !changed.is_empty() {
             tracing::info!(
@@ -921,9 +1005,18 @@ pub(crate) async fn resolve_plan(
     // only when the header claims a short track; any doubt keeps the plan.
     if matches!(plan, TranscodePlan::Transcode { .. })
         && row.duration_secs.is_some()
-        && let Some(short) =
-            pad_confirmed_short_audio(sessions.ffmpeg_bin(), &input_path, &mut plan, &row, caps)
-                .await
+        && let Some(short) = options
+            .probe(
+                "short_audio",
+                pad_confirmed_short_audio(
+                    sessions.ffmpeg_bin(),
+                    &input_path,
+                    &mut plan,
+                    &row,
+                    caps,
+                ),
+            )
+            .await
     {
         tracing::info!(
             media_kind = %media_kind,
@@ -939,7 +1032,12 @@ pub(crate) async fn resolve_plan(
     // copy never asks, and a failed probe reads as "even", which leaves the
     // ffmpeg argv exactly as it always was.
     let source_odd_size = plan.reencodes_video()
-        && crate::session::probe_odd_picture_size(sessions.ffmpeg_bin(), &input_path).await;
+        && options
+            .probe(
+                "picture_size",
+                crate::session::probe_odd_picture_size(sessions.ffmpeg_bin(), &input_path),
+            )
+            .await;
 
     Ok(ResolvedPlan {
         row,
@@ -973,6 +1071,7 @@ async fn grant(
         sub,
         start_secs,
         force_transcode,
+        force_reencode,
         room,
     } = req;
     let room_requested = room.is_some();
@@ -985,16 +1084,17 @@ async fn grant(
     // Only the pre-encode play log needs the request as sent; `None` (feature
     // off) costs nothing. A play through a room profile is never served from
     // the store, so it must not make the worker encode its title either.
-    let play = (state.sessions.preencode().is_some() && !room_requested).then(|| {
-        crate::preencode::telemetry::PlayRequest::new(
-            &file,
-            &caps,
-            force_transcode,
-            &media_kind,
-            media_id,
-            start_secs,
-        )
-    });
+    let play =
+        (state.sessions.preencode().is_some() && !room_requested && !force_reencode).then(|| {
+            crate::preencode::telemetry::PlayRequest::new(
+                &file,
+                &caps,
+                force_transcode,
+                &media_kind,
+                media_id,
+                start_secs,
+            )
+        });
     let ResolvedPlan {
         row,
         plan,
@@ -1003,11 +1103,15 @@ async fn grant(
         source_odd_size,
         source_avg_kbps,
         client_max_kbps,
-    } = match resolve_plan(
+    } = match resolve_plan_with(
         &state.sessions,
         file,
         &caps,
-        force_transcode,
+        PlanOptions {
+            force_transcode,
+            force_reencode,
+            probe_deadline: Some((requested_at + media_core::playback_budget::GRANT_PROBES).into()),
+        },
         &media_kind,
         media_id,
         room,
@@ -1087,7 +1191,15 @@ async fn grant(
         audio_tracks: row.audio_tracks(),
     };
 
-    match state.sessions.start(opts).await {
+    // Leave time for the response on the wire. A request queued behind a
+    // slow same-title start must not create an unused session later.
+    let until =
+        requested_at + media_core::playback_budget::TRANSCODE_GRANT - Duration::from_millis(500);
+    match state
+        .sessions
+        .start_grant(opts, force_reencode, Some(until.into()))
+        .await
+    {
         Ok(session_id) => {
             state
                 .sessions
@@ -1164,6 +1276,16 @@ async fn grant(
         // Source path outside the configured media root(s) — refuse without
         // echoing the attempted path back to the caller (§ audit 1-3).
         Err(StartError::Forbidden(_)) => source_path_forbidden(),
+        Err(e @ StartError::DolbyVisionUnsupported) => (
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+        Err(e @ StartError::PlanningTimeout) => (
+            StatusCode::GATEWAY_TIMEOUT,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response(),
         Err(e) => (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(json!({ "error": e.to_string() })),
@@ -2929,6 +3051,296 @@ mod tests {
         )
         .await;
         assert_eq!(status, StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test]
+    async fn grant_slow_duration_probe_keeps_the_copy_and_starts_just_one_session() {
+        let tmp = tempfile::tempdir().unwrap();
+        let state = state_confined(&tmp, vec![]);
+        std::fs::write(
+            tmp.path().join("bin/ffprobe"),
+            r#"#!/bin/sh
+case "$*" in
+  *stream=index,codec_type,duration:stream_tags=DURATION*)
+    touch "$(dirname "$0")/duration"
+    exec sleep 6 ;;
+esac
+exit 1
+"#,
+        )
+        .unwrap();
+        let app = router(state.clone());
+        let file = MediaFileRow {
+            video_codec: Some("h264".into()),
+            ..h264_file()
+        };
+        let request = serde_json::from_str(&grant_body(&file)).unwrap();
+        let (status, grant) = tokio::time::timeout(
+            Duration::from_secs(4),
+            post_json(&app, "/api/transcode/grant", request),
+        )
+        .await
+        .expect("a slow duration probe must not consume the five-second handoff");
+        assert!(tmp.path().join("bin/duration").exists());
+        assert_eq!(status, StatusCode::OK, "{grant}");
+        assert_eq!(grant["plan"]["video"], "Copy");
+        let sid = grant["sessionId"].as_str().unwrap();
+        assert_eq!(state.sessions.limiter().active(), (1, 0));
+        let segment = tmp
+            .path()
+            .join("sessions")
+            .join(dir_name(sid))
+            .join("seg_00000.ts");
+        for _ in 0..100 {
+            if stub_wrote(&segment) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let (status, _, body) =
+            get(&app, format!("/api/transcode/session/{sid}/seg_00000.ts")).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body, "seg");
+        state.sessions.stop(sid).await;
+        assert!(state.sessions.is_empty().await);
+        assert_eq!(state.sessions.limiter().active(), (0, 0));
+    }
+
+    #[tokio::test]
+    async fn grant_slow_first_probe_leaves_no_time_for_later_probes() {
+        let tmp = tempfile::tempdir().unwrap();
+        let state = state_confined(&tmp, vec![]);
+        std::fs::write(
+            tmp.path().join("bin/ffprobe"),
+            "#!/bin/sh\necho \"$*\" >> \"$(dirname \"$0\")/probes\"\nexec sleep 6\n",
+        )
+        .unwrap();
+        // An unlabelled HEVC re-encode normally probes for DV, duration and size.
+        let app = router(state.clone());
+        let request = serde_json::from_str(&grant_body(&h264_file())).unwrap();
+        let (status, grant) = tokio::time::timeout(
+            Duration::from_secs(4),
+            post_json(&app, "/api/transcode/grant", request),
+        )
+        .await
+        .expect("the optional probes must all share a deadline");
+        assert_eq!(status, StatusCode::OK, "{grant}");
+        assert!(grant["plan"]["video"]["EncodeH264"].is_object(), "{grant}");
+        let calls = std::fs::read_to_string(tmp.path().join("bin/probes")).unwrap();
+        assert!(calls.contains("-show_frames"));
+        assert_eq!(calls.lines().count(), 1, "{calls}");
+        state
+            .sessions
+            .stop(grant["sessionId"].as_str().unwrap())
+            .await;
+        assert!(state.sessions.is_empty().await);
+    }
+
+    #[tokio::test]
+    async fn grant_recovery_supersedes_a_copy_and_preserves_the_title_position() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut state = state_confined(&tmp, vec![]);
+        state
+            .sessions
+            .set_reencode_policy(crate::plan::ReencodePolicy {
+                codecs: vec![crate::plan::VideoCodec::Hevc],
+            });
+        let app = router(state.clone());
+        let mut request = json!({
+            "file": {
+                "path": "/lib/recovery.mkv",
+                "container": "mkv",
+                "video_codec": "h264",
+                "video_profile": "High",
+                "video_height": 1080,
+                "audio_tracks_json": r#"[{"index":1,"codec":"aac","channels":2}]"#,
+                "duration_secs": 180
+            },
+            "caps": {
+                "containers": ["mp4"], "video_codecs": ["h264", "hevc"],
+                "hls_fmp4_hevc": true
+            },
+            "media_kind": "movie", "media_id": 41,
+            "start_secs": 95, "force_transcode": true,
+        });
+        let first = grant_json(&app, request.clone()).await;
+        assert_eq!(first["plan"]["video"], "Copy");
+        assert_eq!(first["plan"]["audio"], "Copy");
+        request["force_reencode"] = json!(true);
+        let repair = grant_json(&app, request).await;
+        assert_ne!(first["sessionId"], repair["sessionId"]);
+        assert!(
+            repair["plan"]["video"]["EncodeH264"].is_object(),
+            "{repair}"
+        );
+        assert!(repair["plan"]["audio"]["EncodeAac"].is_object(), "{repair}");
+        assert_eq!(repair["startSecs"], 94.0, "actual two-second grid position");
+        assert!(
+            !state
+                .sessions
+                .heartbeat(first["sessionId"].as_str().unwrap())
+                .await
+        );
+        assert_eq!(state.sessions.limiter().active(), (1, 1));
+        state
+            .sessions
+            .stop(repair["sessionId"].as_str().unwrap())
+            .await;
+        assert!(state.sessions.is_empty().await);
+    }
+
+    #[tokio::test]
+    async fn grant_dolby_vision_rejects_a_missing_device_once_but_still_copies_profile_8() {
+        let tmp = tempfile::tempdir().unwrap();
+        let state = state_confined(&tmp, vec![]);
+        let bin = tmp.path().join("bin");
+        std::fs::write(
+            bin.join("ffmpeg"),
+            r#"#!/bin/sh
+dir=$(dirname "$0")
+case "$*" in
+  *-init_hw_device*vulkan*lavfi*libplacebo*apply_dolbyvision*)
+    echo probe >> "$dir/probes"
+    echo 'Unable to open the libvulkan library!' >&2
+    exit 1 ;;
+  *) echo session >> "$dir/started"; exec "$dir/../ffmpeg_stub.sh" "$@" ;;
+esac
+"#,
+        )
+        .unwrap();
+        let app = router(state.clone());
+        let file = MediaFileRow {
+            hdr_format: Some("Dolby Vision P5".into()),
+            ..h264_file()
+        };
+        let mut body: Value = serde_json::from_str(&grant_body(&file)).unwrap();
+        for _ in 0..2 {
+            let (status, reply) = post_json(&app, "/api/transcode/grant", body.clone()).await;
+            assert_eq!(status, StatusCode::UNSUPPORTED_MEDIA_TYPE, "{reply}");
+            assert_eq!(reply, json!({"error": "dolby_vision_unsupported"}));
+        }
+        assert_eq!(
+            std::fs::read_to_string(bin.join("probes")).unwrap(),
+            "probe\n"
+        );
+        assert!(!bin.join("started").exists());
+        assert!(state.sessions.is_empty().await);
+        assert_eq!(state.sessions.limiter().active(), (0, 0));
+
+        // A validated HDR-compatible P8 copy never needs a tone mapper.
+        std::fs::write(
+            bin.join("ffprobe"),
+            r#"#!/bin/sh
+echo '{"streams":[{"side_data_list":[{"dv_profile":8,"dv_level":6,"rpu_present_flag":1,"el_present_flag":0,"bl_present_flag":1,"dv_bl_signal_compatibility_id":1}]}]}'
+"#,
+        )
+        .unwrap();
+        body["file"]["hdr_format"] = json!("Dolby Vision P8");
+        body["caps"]["hdr"] = json!(true);
+        body["caps"]["hls_fmp4_hevc"] = json!(true);
+        let grant = grant_json(&app, body).await;
+        assert_eq!(grant["plan"]["video"]["CopyDolbyVision"]["base"], 1);
+        state
+            .sessions
+            .stop(grant["sessionId"].as_str().unwrap())
+            .await;
+        assert!(state.sessions.is_empty().await);
+    }
+
+    #[tokio::test]
+    async fn grant_dolby_vision_retries_a_timed_out_probe_without_leaking_a_session() {
+        let tmp = tempfile::tempdir().unwrap();
+        let state = state_confined(&tmp, vec![]);
+        std::fs::write(
+            tmp.path().join("bin/ffmpeg"),
+            r#"#!/bin/sh
+dir=$(dirname "$0")
+case "$*" in
+  *lavfi*)
+    if [ ! -e "$dir/checked" ]; then
+      touch "$dir/checked"
+      exec sleep 6
+    fi
+    exit 0 ;;
+  *) exec "$dir/../ffmpeg_stub.sh" "$@" ;;
+esac
+"#,
+        )
+        .unwrap();
+        let app = router(state.clone());
+        let file = MediaFileRow {
+            hdr_format: Some("Dolby Vision P5".into()),
+            ..h264_file()
+        };
+        let body: Value = serde_json::from_str(&grant_body(&file)).unwrap();
+        let (status, reply) = tokio::time::timeout(
+            Duration::from_secs(4),
+            post_json(&app, "/api/transcode/grant", body.clone()),
+        )
+        .await
+        .expect("a stalled device probe must finish inside the handoff");
+        assert_eq!(status, StatusCode::GATEWAY_TIMEOUT);
+        assert_eq!(reply, json!({"error":"transcode_planning_timeout"}));
+        assert!(state.sessions.is_empty().await);
+        assert_eq!(state.sessions.limiter().active(), (0, 0));
+        let grant = grant_json(&app, body).await;
+        assert!(grant["plan"]["video"]["EncodeDolbyVision"].is_object());
+        state
+            .sessions
+            .stop(grant["sessionId"].as_str().unwrap())
+            .await;
+        assert!(state.sessions.is_empty().await);
+    }
+
+    #[tokio::test]
+    async fn grant_dolby_vision_does_not_respawn_when_the_device_disappears() {
+        let tmp = tempfile::tempdir().unwrap();
+        let state = state_confined(&tmp, vec![]);
+        let bin = tmp.path().join("bin");
+        std::fs::write(
+            bin.join("ffmpeg"),
+            r#"#!/bin/sh
+case "$*" in
+  */index.m3u8)
+    echo attempted >> "$(dirname "$0")/starts"
+    echo "Failed to set value 'vulkan' for option 'init_hw_device': Unknown error occurred" >&2
+    exit 171 ;;
+  *) exit 0 ;;
+esac
+"#,
+        )
+        .unwrap();
+        let file = MediaFileRow {
+            hdr_format: Some("Dolby Vision P5".into()),
+            ..h264_file()
+        };
+        let grant = grant_json(
+            &router(state.clone()),
+            serde_json::from_str(&grant_body(&file)).unwrap(),
+        )
+        .await;
+        assert!(grant["plan"]["video"]["EncodeDolbyVision"].is_object());
+        for _ in 0..200 {
+            if state.sessions.is_empty().await {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert!(state.sessions.is_empty().await);
+        assert_eq!(
+            std::fs::read_to_string(bin.join("starts")).unwrap(),
+            "attempted\n"
+        );
+        assert_eq!(state.sessions.limiter().active(), (0, 0));
+        let (status, reply) = post_json(
+            &router(state.clone()),
+            "/api/transcode/grant",
+            serde_json::from_str(&grant_body(&file)).unwrap(),
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNSUPPORTED_MEDIA_TYPE);
+        assert_eq!(reply, json!({"error": "dolby_vision_unsupported"}));
+        assert!(state.sessions.is_empty().await);
     }
 
     #[tokio::test]

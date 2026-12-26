@@ -766,6 +766,10 @@ pub enum StartError {
     Spawn(String),
     #[error("source path is not within an allowed media root: {0}")]
     Forbidden(String),
+    #[error("transcode_planning_timeout")]
+    PlanningTimeout,
+    #[error("dolby_vision_unsupported")]
+    DolbyVisionUnsupported,
 }
 
 /// Lexically normalize a path — resolve `.` and `..` components WITHOUT touching
@@ -949,6 +953,14 @@ struct StderrTail {
     lines: std::sync::atomic::AtomicU64,
     /// Number (1-based) of the last line that named source damage; 0 = none.
     last_damage: std::sync::atomic::AtomicU64,
+    /// FFmpeg could not open the device required for a DV re-encode.
+    missing_vulkan: std::sync::atomic::AtomicBool,
+}
+
+enum ChildFailure {
+    MissingVulkan,
+    Damage,
+    Other,
 }
 
 /// A damage line counts only among a child's LAST lines. ffmpeg prints the
@@ -971,6 +983,15 @@ impl StderrTail {
         let last = self.last_damage.load(Ordering::SeqCst);
         last > 0 && self.lines.load(Ordering::SeqCst) - last < DAMAGE_TAIL_LINES
     }
+}
+
+/// Match the device FFmpeg was asked to initialize, not a reference to
+/// Vulkan in a warning or a media title. The full VAAPI path names it vk.
+fn vulkan_init_failed(line: &str) -> bool {
+    line.starts_with("Failed to set value 'vulkan' for option 'init_hw_device'")
+        || line.starts_with("Failed to set value 'vulkan=vk' for option 'init_hw_device'")
+        || (line.starts_with("[Vulkan @ ")
+            && line.ends_with("Unable to open the libvulkan library!"))
 }
 
 /// The stderr of a session's CURRENT child (see `SessionManager::stderr_watch`).
@@ -1383,6 +1404,8 @@ pub struct SessionManager {
     backfilling: Arc<Mutex<std::collections::HashSet<SessionId>>>,
     /// Measures this ffmpeg's `afir` when a room profile is first played.
     fir_probe: Arc<FirProbe>,
+    /// Shared by the background boot check and live DV conversions.
+    dolby_vision: Arc<crate::encoders::DolbyVisionProbe>,
     /// One nightly subtitle preparation at a time.
     subprep: Arc<tokio::sync::Semaphore>,
     /// One session-less quick subtitle extraction at a time, and the source
@@ -1421,6 +1444,7 @@ impl SessionManager {
             sessions: Arc::new(Mutex::new(HashMap::new())),
             limiter,
             fir_probe: Arc::new(FirProbe::new(ffmpeg_bin.clone())),
+            dolby_vision: Arc::default(),
             ffmpeg_bin,
             tmp_root,
             encoder,
@@ -1452,6 +1476,10 @@ impl SessionManager {
 
     pub fn fir_probe(&self) -> &FirProbe {
         &self.fir_probe
+    }
+
+    pub(crate) async fn dolby_vision_available(&self) -> bool {
+        self.dolby_vision.available(&self.ffmpeg_bin).await
     }
 
     /// Use an answered probe: tests run a stub instead of ffmpeg.
@@ -1758,6 +1786,13 @@ impl SessionManager {
             .map_err(|e| StartError::Spawn(e.to_string()))?;
 
         if let Some(stderr) = child.stderr.take() {
+            let converts_dv = matches!(
+                plan,
+                TranscodePlan::Transcode {
+                    video: crate::plan::VideoOp::EncodeDolbyVision { .. },
+                    ..
+                }
+            );
             let id = session_id.to_string();
             let tail = Arc::new(StderrTail::default());
             let child_tail = tail.clone();
@@ -1768,9 +1803,10 @@ impl SessionManager {
                     let trimmed = line.trim();
                     if !trimmed.is_empty() {
                         tracing::warn!(session = %id, "ffmpeg: {trimmed}");
-                    }
-                    if !trimmed.is_empty() {
                         child_tail.note(trimmed);
+                        if converts_dv && vulkan_init_failed(trimmed) {
+                            child_tail.missing_vulkan.store(true, Ordering::Relaxed);
+                        }
                     }
                 }
             });
@@ -2053,6 +2089,15 @@ impl SessionManager {
     /// playing the same title: both are handed the same id, and a stop from
     /// one must not end playback on the other (see [`release`](Self::release)).
     pub async fn start(&self, opts: StartOpts) -> Result<SessionId, StartError> {
+        self.start_grant(opts, false, None).await
+    }
+
+    pub(crate) async fn start_grant(
+        &self,
+        opts: StartOpts,
+        force_reencode: bool,
+        deadline: Option<tokio::time::Instant>,
+    ) -> Result<SessionId, StartError> {
         // Defense-in-depth path confinement (§ audit 1-3). When media roots are
         // configured, the source path MUST lexically resolve (incl. `..`) under
         // one of them. principal_layer already gates WHO may call grant; this
@@ -2082,7 +2127,15 @@ impl SessionManager {
                 .or_insert_with(|| Arc::new(Mutex::new(())))
                 .clone()
         };
-        let _gate = gate.lock().await;
+        let _gate = match deadline {
+            Some(until) => tokio::time::timeout_at(until, gate.lock())
+                .await
+                .map_err(|_| StartError::PlanningTimeout)?,
+            None => gate.lock().await,
+        };
+        if deadline.is_some_and(|d| tokio::time::Instant::now() >= d) {
+            return Err(StartError::PlanningTimeout);
+        }
 
         match self.find_owner_title_session(&opts).await {
             // Same title, offset and options → duplicate/retry: reuse the live session.
@@ -2125,8 +2178,32 @@ impl SessionManager {
         // this session would run, so serve it — no ffmpeg, and no permit, so a
         // full house can never refuse it. `None` (feature off, or any miss)
         // falls through to the live path below unchanged.
-        if let Some(session_id) = self.try_start_preencoded(&opts).await {
+        // A decode recovery requests new bytes. Its H.264/AAC plan also
+        // supersedes the failed copy in the identity check above.
+        if !force_reencode && let Some(session_id) = self.try_start_preencoded(&opts).await {
             return Ok(session_id);
+        }
+
+        // A stored result or a verified DV copy needs no conversion. Only
+        // the live DV plan requires libplacebo, including on the CPU path.
+        if matches!(
+            opts.plan,
+            TranscodePlan::Transcode {
+                video: crate::plan::VideoOp::EncodeDolbyVision { .. },
+                ..
+            }
+        ) {
+            let limit = tokio::time::Instant::now() + Duration::from_secs(2);
+            let until = deadline.map_or(limit, |d| d.min(limit));
+            if !tokio::time::timeout_at(until, self.dolby_vision_available())
+                .await
+                .map_err(|_| StartError::PlanningTimeout)?
+            {
+                return Err(StartError::DolbyVisionUnsupported);
+            }
+        }
+        if deadline.is_some_and(|d| tokio::time::Instant::now() >= d) {
+            return Err(StartError::PlanningTimeout);
         }
 
         // Charge the stricter CPU cap for every session that does REAL work on
@@ -2609,22 +2686,23 @@ impl SessionManager {
             .push(task.abort_handle());
     }
 
-    /// Whether the child of `id` that just exited closed its stderr with a
-    /// source-damage line. Waits (bounded) for that child's stderr to be read
-    /// to its end first, so the answer is final; if it cannot be read to the
-    /// end in time the answer is `false`. The child's entry is consumed.
-    async fn child_died_of_damage(&self, id: &str) -> bool {
+    /// Wait briefly for this child's stderr reader to finish. Without a
+    /// conclusive diagnosis keep the normal bounded restart behavior.
+    async fn child_failure(&self, id: &str) -> ChildFailure {
         let watch = self
             .stderr_watch
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .remove(id);
         let Some(StderrWatch { reader, tail }) = watch else {
-            return false;
+            return ChildFailure::Other;
         };
         match tokio::time::timeout(STDERR_DRAIN_TIMEOUT, reader).await {
-            Ok(_) => tail.died_of_damage(),
-            Err(_) => false,
+            Ok(Ok(())) if tail.missing_vulkan.load(Ordering::Relaxed) => {
+                ChildFailure::MissingVulkan
+            }
+            Ok(Ok(())) if tail.died_of_damage() => ChildFailure::Damage,
+            _ => ChildFailure::Other,
         }
     }
 
@@ -3865,7 +3943,7 @@ impl SessionManager {
     /// to MPEG-TS segments mid-way); everything else keeps the plain crash
     /// respawn.
     ///
-    /// `damage_line` is [`Self::child_died_of_damage`] for the child that
+    /// `damage_line` is [`Self::child_failure`] for the child that
     /// exited: its own stderr, read to the end, closing with a damage line.
     ///
     /// Called once, when the exit is seen, BEFORE the restart backoff, so a
@@ -4440,7 +4518,18 @@ impl SessionManager {
                                     // reads as damage too, and is retried as
                                     // a copy first (see begin_untimed_retry).
                                     // Like the repair, never on a signal kill.
-                                    let damage_line = this.child_died_of_damage(&id).await;
+                                    let failure = this.child_failure(&id).await;
+                                    if code.is_some() && matches!(failure, ChildFailure::MissingVulkan) {
+                                        tracing::warn!(session = %id, "Vulkan initialization failed; stopping Dolby Vision conversion");
+                                        this.dolby_vision.lost_device();
+                                        this.abort_sidecars(&id);
+                                        let dir = this.sessions.lock().await.remove(&id).map(|session| session.dir);
+                                        if let Some(dir) = dir {
+                                            remove_dir_logged(&dir, &id, "Vulkan unavailable").await;
+                                        }
+                                        return;
+                                    }
+                                    let damage_line = matches!(failure, ChildFailure::Damage);
                                     if !(code.is_some() && this.begin_untimed_retry(&id).await) {
                                         this.begin_damage_repair(&id, code, damage_line).await;
                                     }
@@ -4715,6 +4804,7 @@ mod tests {
         let script = format!(
             "#!/bin/sh\n\
              for a in \"$@\"; do last=\"$a\"; done\n\
+             case \"$*\" in *lavfi*libplacebo*) exit 0;; esac\n\
              [ \"$last\" = - ] && exit 1\n\
              d=$(dirname \"$last\")\n\
              mkdir -p \"$d\"\n\
@@ -4771,6 +4861,46 @@ mod tests {
             audio_tracks: Vec::new(),
             subtitle_tracks: Vec::new(),
         }
+    }
+
+    #[tokio::test]
+    async fn grant_deadline_while_queued_cannot_create_an_orphan_session() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mgr = manager_with_stub(&tmp, write_stub(tmp.path(), "run"));
+        let options = opts("/lib/queued.mkv");
+        let gate = Arc::new(Mutex::new(()));
+        mgr.start_gates
+            .lock()
+            .await
+            .insert(SessionManager::coalesce_key(&options), gate.clone());
+        let lock = gate.lock().await;
+        let until = tokio::time::Instant::now() + Duration::from_millis(50);
+        let outcome = tokio::time::timeout(
+            Duration::from_secs(2),
+            mgr.start_grant(options, false, Some(until)),
+        )
+        .await
+        .expect("the admission queue must observe the grant deadline");
+        assert!(matches!(outcome, Err(StartError::PlanningTimeout)));
+        drop(lock);
+        assert!(mgr.is_empty().await);
+        assert_eq!(mgr.limiter().active(), (0, 0));
+    }
+
+    #[test]
+    fn dolby_vision_device_errors_are_specific_to_vulkan_initialization() {
+        assert!(vulkan_init_failed(
+            "[Vulkan @ 0x0] Unable to open the libvulkan library!"
+        ));
+        assert!(vulkan_init_failed(
+            "Failed to set value 'vulkan=vk' for option 'init_hw_device': invalid argument"
+        ));
+        assert!(!vulkan_init_failed(
+            "Failed to set value 'vaapi' for option 'init_hw_device'"
+        ));
+        assert!(!vulkan_init_failed(
+            "title : Unable to open the libvulkan library!"
+        ));
     }
 
     #[tokio::test]

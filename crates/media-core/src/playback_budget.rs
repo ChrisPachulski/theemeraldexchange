@@ -5,6 +5,13 @@
 
 use std::time::Duration;
 
+/// Media-core's whole request to the transcoder, through reading the grant.
+pub const TRANSCODE_GRANT: Duration = Duration::from_secs(5);
+
+/// Optional inspection shares one budget from receipt of a live grant.
+/// Leave three seconds for session admission, startup and the round trip.
+pub const GRANT_PROBES: Duration = TRANSCODE_GRANT.saturating_sub(Duration::from_secs(3));
+
 /// Longest the transcoder holds a native player's request for an asset that is
 /// still being produced (a frontier segment, `init.mp4`, the sidecar
 /// subtitle) before answering 404.

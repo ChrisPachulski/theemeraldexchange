@@ -455,6 +455,11 @@ pub(crate) fn is_live_media_kind(kind: &str) -> bool {
 /// value. Stream copies cannot be padded and are not covered.
 pub const AUDIO_START_PAD_FILTER: &str = "aresample=first_pts=0";
 
+/// Also used by the one-frame boot probe for the DV tone mapper.
+pub(crate) const DOLBY_VISION_SOFTWARE_FILTER: &str = "format=p010le,hwupload,\
+     libplacebo=apply_dolbyvision=true:colorspace=bt709:color_primaries=bt709:color_trc=bt709:range=tv:format=yuv420p,\
+     hwdownload,format=yuv420p";
+
 /// True for the ffmpeg stderr lines that mean the SOURCE is damaged (as
 /// opposed to a bad argv or a dead disk): the copy-remux child prints one
 /// and exits at the first packet its bitstream filter cannot parse.
@@ -1014,11 +1019,7 @@ pub fn ffmpeg_args_for(spec: &ArgSpec<'_>) -> Vec<String> {
             // to BT.709 SDR) → hwdownload → optional CPU down-scale. p010le feeds
             // libplacebo the 10-bit source; yuv420p is the 8-bit SDR output for
             // libx264. Validated against the deployed ffmpeg on the iGPU.
-            let mut vf = String::from(
-                "format=p010le,hwupload,\
-                 libplacebo=apply_dolbyvision=true:colorspace=bt709:color_primaries=bt709:color_trc=bt709:range=tv:format=yuv420p,\
-                 hwdownload,format=yuv420p",
-            );
+            let mut vf = String::from(DOLBY_VISION_SOFTWARE_FILTER);
             if let Some(h) = scale_to_height {
                 vf.push_str(&format!(",scale=-2:{h}"));
             } else if source_odd_size {

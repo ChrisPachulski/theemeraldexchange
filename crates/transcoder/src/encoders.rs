@@ -12,6 +12,47 @@ use media_core::launch::{self, Tool};
 use crate::args::HwEncoder;
 use crate::plan::{ReencodePolicy, VideoCodec};
 
+/// A CPU encode of Dolby Vision still needs a Vulkan filter to interpret
+/// the RPU. Try one synthetic frame on this FFmpeg installation. A timeout
+/// cancels the probe without caching a negative result for the whole boot.
+#[derive(Default)]
+pub(crate) struct DolbyVisionProbe {
+    usable: tokio::sync::OnceCell<bool>,
+    lost_device: std::sync::atomic::AtomicBool,
+}
+
+impl DolbyVisionProbe {
+    pub(crate) async fn available(&self, ffmpeg_bin: &str) -> bool {
+        if self.lost_device.load(std::sync::atomic::Ordering::Relaxed) {
+            return false;
+        }
+        *self.usable.get_or_init(|| async {
+            let args = [
+                "-hide_banner", "-loglevel", "error", "-nostdin",
+                "-init_hw_device", "vulkan",
+                "-f", "lavfi", "-i", "color=c=black:s=64x64:d=0.1",
+                "-vf", crate::args::DOLBY_VISION_SOFTWARE_FILTER,
+                "-frames:v", "1", "-f", "null", "-",
+            ];
+            let result = match launch::command(Tool::Ffmpeg, ffmpeg_bin, &args) {
+                Ok(mut cmd) => output_retrying_etxtbsy(cmd.kill_on_drop(true)).await,
+                Err(e) => Err(e),
+            };
+            let usable = matches!(result, Ok(out) if out.status.success());
+            if !usable {
+                tracing::warn!("Dolby Vision conversion unavailable: FFmpeg could not run libplacebo on Vulkan");
+            }
+            usable
+        }).await
+    }
+
+    /// The driver can disappear after a successful boot probe.
+    pub(crate) fn lost_device(&self) {
+        self.lost_device
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
 /// The set of H.264 encoders ffmpeg reported.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct AvailableEncoders {
