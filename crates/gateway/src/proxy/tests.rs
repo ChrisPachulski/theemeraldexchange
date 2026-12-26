@@ -698,6 +698,35 @@ async fn repair_grant_requests_video_reencoding_and_keeps_the_requested_position
 }
 
 #[tokio::test]
+async fn the_capability_deadline_reports_a_retryable_timeout_without_details() {
+    let fake = Fake::start(SECRET).await;
+    fake.set_routes(vec![Route::json(
+        "POST",
+        "/mc/api/media/play/movie/7/grant",
+        504,
+        json!({"error":"upstream_timeout","service":"media-core","message":"internal text"}),
+    )]);
+    let dir = tempfile::tempdir().unwrap();
+    let st = state(&fake, &dir, &[]).await;
+    let cookie = member(&st, ADMIN, "admin", "admin").await;
+    let res = send(
+        &crate::router(st),
+        json_req(
+            "POST",
+            "/api/media/playback/movie/7",
+            Some(&cookie),
+            Some(&json!({})),
+        ),
+    )
+    .await;
+    assert_eq!(res.status, 504);
+    assert_eq!(
+        serde_json::from_str::<Value>(&res.body).unwrap(),
+        json!({"error":"transcode_planning_timeout"})
+    );
+}
+
+#[tokio::test]
 async fn planning_errors_preserve_only_the_public_error_code() {
     for (upstream, code, want, public) in [
         (
@@ -712,6 +741,9 @@ async fn planning_errors_preserve_only_the_public_error_code() {
             415,
             "dolby_vision_unsupported",
         ),
+        (504, "upstream_timeout", 504, "transcode_planning_timeout"),
+        (504, "upstream_unreachable", 502, "transcode_start_failed"),
+        (502, "upstream_timeout", 502, "transcode_start_failed"),
         (415, "private_error", 502, "transcode_start_failed"),
         (503, "private_error", 503, "transcoder_unavailable"),
     ] {

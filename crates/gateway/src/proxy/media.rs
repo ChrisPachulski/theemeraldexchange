@@ -666,7 +666,7 @@ async fn playback(State(st): State<AppState>, req: Request) -> Response {
         return err(StatusCode::NOT_FOUND, "not_found");
     }
     if !reply.is_success() {
-        return err(StatusCode::BAD_GATEWAY, "grant_failed");
+        return playback_error(reply.status, &reply.body, "grant_failed");
     }
     let Ok(grant) = serde_json::from_slice::<Value>(&reply.body) else {
         return err(StatusCode::BAD_GATEWAY, "media_core_unreachable");
@@ -719,19 +719,7 @@ async fn playback(State(st): State<AppState>, req: Request) -> Response {
         return err(StatusCode::SERVICE_UNAVAILABLE, "transcoder_unavailable");
     }
     if !reply.is_success() {
-        // Only known status/code pairs are public. Never forward upstream diagnostics.
-        let expected = match reply.status {
-            StatusCode::GATEWAY_TIMEOUT => Some("transcode_planning_timeout"),
-            StatusCode::UNSUPPORTED_MEDIA_TYPE => Some("dolby_vision_unsupported"),
-            _ => None,
-        };
-        if let Some(code) = expected
-            && let Ok(payload) = serde_json::from_slice::<Value>(&reply.body)
-            && text(&payload, "error") == Some(code)
-        {
-            return err(reply.status, code);
-        }
-        return err(StatusCode::BAD_GATEWAY, "transcode_start_failed");
+        return playback_error(reply.status, &reply.body, "transcode_start_failed");
     }
     let Ok(handoff) = serde_json::from_slice::<Value>(&reply.body) else {
         return err(StatusCode::BAD_GATEWAY, "transcoder_unreachable");
@@ -827,6 +815,31 @@ async fn playback(State(st): State<AppState>, req: Request) -> Response {
         answer["videoCopied"] = Value::Bool(true);
     }
     played(&caps, &grant, Some(&handoff), answer)
+}
+
+/// A deadline can expire here or downstream while media-core is waiting
+/// for the transcoder. Keep the same retry guidance in both cases. Never
+/// forward internal messages, service names or unrecognized error bodies.
+fn playback_error(status: StatusCode, body: &[u8], fallback: &str) -> Response {
+    if matches!(
+        status,
+        StatusCode::GATEWAY_TIMEOUT | StatusCode::UNSUPPORTED_MEDIA_TYPE
+    ) && let Ok(payload) = serde_json::from_slice::<Value>(body)
+    {
+        match (status, text(&payload, "error")) {
+            (
+                StatusCode::GATEWAY_TIMEOUT,
+                Some("upstream_timeout" | "transcode_planning_timeout"),
+            ) => {
+                return err(status, "transcode_planning_timeout");
+            }
+            (StatusCode::UNSUPPORTED_MEDIA_TYPE, Some("dolby_vision_unsupported")) => {
+                return err(status, "dolby_vision_unsupported");
+            }
+            _ => {}
+        }
+    }
+    err(StatusCode::BAD_GATEWAY, fallback)
 }
 
 /// The playback answer. A client that named a room profile also learns what
