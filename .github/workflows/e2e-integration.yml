@@ -144,25 +144,22 @@ jobs:
           exit 1
 
       # The gateway's boot gate refuses an ffprobe below 6.0 (the trailer mux
-      # needs it); the runner's apt ships 6.x.
-      # The packages come from the copy ci.yml's rust-test job keeps in the
-      # Actions cache (see there: the mirror is now and then 4 to 5 minutes
-      # slow). Read-only here; apt downloads whatever the copy lacks.
-      - name: Runner image version
-        id: image
-        run: echo "version=${ImageOS:-unknown}-${ImageVersion:-0}" >> "$GITHUB_OUTPUT"
+      # needs it). The services here run the ffmpeg their images ship (7.1,
+      # pinned in the Dockerfile), not the runner's apt one, which was 8.0.1
+      # by 2026-12-25. ci.yml's rust-test job saves the pair in the Actions
+      # cache; here it is read-only, and the image is pulled when it is absent.
+      - name: The ffmpeg the images ship
+        id: ffmpeg
+        run: echo "digest=$(scripts/ci-install-ffmpeg.sh --digest)" >> "$GITHUB_OUTPUT"
 
-      - name: Restore the ffmpeg packages
+      - name: Restore ffmpeg
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: /tmp/apt-ffmpeg/*.deb
-          key: ${{ runner.os }}-apt-ffmpeg-${{ steps.image.outputs.version }}
+          path: ~/.cache/eex-ffmpeg
+          key: ${{ runner.os }}-${{ runner.arch }}-ffmpeg-static-${{ steps.ffmpeg.outputs.digest }}
 
       - name: Install FFmpeg runtime
-        run: |
-          mkdir -p /tmp/apt-ffmpeg
-          sudo apt-get update
-          sudo apt-get install --no-install-recommends --yes -o Dir::Cache::Archives=/tmp/apt-ffmpeg/ ffmpeg
+        run: scripts/ci-install-ffmpeg.sh "$HOME/.cache/eex-ffmpeg"
 
       - name: Playback monitor (loopback services and real FFmpeg)
         run: python3 -B tests/playback_probe_test.py -v

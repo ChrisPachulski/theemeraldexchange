@@ -356,36 +356,34 @@ jobs:
       # Installed on every shard, so every test finds what it found when one
       # runner ran them all.
       #
-      # The 81 packages (66 MB) come from the runner's Ubuntu mirror, which now
-      # and then serves one runner at about 250 kB/s: 4 to 5 minutes instead of
-      # 15 seconds, on 3 of 80 shard runs on 2026-12-25, and `rust` waits for
-      # the slowest shard. So the downloaded packages are kept in the Actions
-      # cache, a new copy with each runner image (about weekly). apt checks
-      # every file against its index and downloads whatever the copy lacks.
-      - name: Runner image version
-        id: image
-        run: echo "version=${ImageOS:-unknown}-${ImageVersion:-0}" >> "$GITHUB_OUTPUT"
+      # It is the ffmpeg the gateway, media-core and emerald images ship: the
+      # script reads the pin from the Dockerfile. The runner's apt ffmpeg is
+      # whatever Ubuntu ships that month (8.0.1 on 2026-12-25, when the images
+      # ran 7.1), and its 81 packages came from a mirror that took 4 to 5
+      # minutes on 3 of 80 installs that day, while `rust` waits for the
+      # slowest shard. The two programs sit in the Actions cache under the
+      # pin's digest, so a runner pulls the image only when the pin changes.
+      - name: The ffmpeg the images ship
+        id: ffmpeg
+        run: echo "digest=$(scripts/ci-install-ffmpeg.sh --digest)" >> "$GITHUB_OUTPUT"
 
-      - name: Restore the ffmpeg packages
-        id: ffmpeg-debs
+      - name: Restore ffmpeg
+        id: ffmpeg-bin
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: /tmp/apt-ffmpeg/*.deb
-          key: ${{ runner.os }}-apt-ffmpeg-${{ steps.image.outputs.version }}
+          path: ~/.cache/eex-ffmpeg
+          key: ${{ runner.os }}-${{ runner.arch }}-ffmpeg-static-${{ steps.ffmpeg.outputs.digest }}
 
       - name: Install ffmpeg (emerald boot smoke test)
-        run: |
-          mkdir -p /tmp/apt-ffmpeg
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends -o Dir::Cache::Archives=/tmp/apt-ffmpeg/ ffmpeg
+        run: scripts/ci-install-ffmpeg.sh "$HOME/.cache/eex-ffmpeg"
 
       # One shard saves: all five hold the same files.
-      - name: Save the ffmpeg packages
-        if: matrix.shard == 'rest' && steps.ffmpeg-debs.outputs.cache-hit != 'true'
+      - name: Save ffmpeg
+        if: matrix.shard == 'rest' && steps.ffmpeg-bin.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: /tmp/apt-ffmpeg/*.deb
-          key: ${{ steps.ffmpeg-debs.outputs.cache-primary-key }}
+          path: ~/.cache/eex-ffmpeg
+          key: ${{ steps.ffmpeg-bin.outputs.cache-primary-key }}
 
       # Vector parity test gate — the Rust crates produce the bytes
       # tests/vectors/*.json pin (stream-token-canonical.json,
@@ -888,6 +886,10 @@ jobs:
 
       - name: Shared compile planning test
         run: scripts/test-ci-build-binaries.sh
+
+      # The script that gives the tests the images' ffmpeg, not the runner's.
+      - name: Pinned ffmpeg install test (docker stubbed)
+        run: scripts/test-ci-install-ffmpeg.sh
 
       # A shard missing from ci.yml's matrix would run no tests and stay green.
       - name: Rust test shard plan test
