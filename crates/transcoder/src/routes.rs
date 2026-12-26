@@ -1063,6 +1063,13 @@ async fn grant(
     // Bind the session to the VERIFIED principal (not the body's free-text
     // `sub`), so per-session ops can enforce owner-or-admin.
     let owner = claims.as_ref().map(|Extension(c)| c.sub.clone());
+    // The device that principal names (a paired device; a browser's cookie
+    // session names none): its grant never joins or supersedes the session
+    // of another device of the same account.
+    let device = claims
+        .as_ref()
+        .and_then(|Extension(c)| c.device_id.clone())
+        .filter(|d| !d.is_empty());
     let GrantRequest {
         file,
         caps,
@@ -1183,6 +1190,7 @@ async fn grant(
         client_max_kbps,
         duration_secs: row.duration_secs,
         owner,
+        device,
         subtitle: sidecar.clone(),
         subtitle_tracks,
         // Source audio tracks (probe order) — the plan's `extra_audio` carries
@@ -4028,6 +4036,139 @@ esac
             .oneshot(builder.body(body).unwrap())
             .await
             .unwrap()
+    }
+
+    /// [`mint`] for a user whose request came from the paired device `device`:
+    /// the gateway puts the device token's id in the principal and media-core
+    /// re-mints it unchanged.
+    fn mint_on_device(sub: &str, device: &str) -> String {
+        let now = chrono_now();
+        let claims = InternalClaims {
+            iss: "eex".into(),
+            sub: sub.into(),
+            role: "user".into(),
+            auth_mode: "plex".into(),
+            server_id: "srv".into(),
+            device_id: Some(device.into()),
+            req_id: "req-test".into(),
+            iat: now,
+            exp: now + 60,
+        };
+        emerald_contracts::internal_principal::encrypt_with_secret(TEST_SECRET.as_bytes(), &claims)
+    }
+
+    /// POST `uri` as `bearer`; a grant asks for the test film from `start_secs`.
+    async fn post_as(
+        state: &AppState,
+        uri: &str,
+        bearer: &str,
+        start_secs: Option<u64>,
+    ) -> (StatusCode, Value) {
+        let body = start_secs.map_or_else(Body::empty, |start_secs| {
+            let mut grant: Value = serde_json::from_str(&grant_body(&h264_file())).unwrap();
+            grant["start_secs"] = json!(start_secs);
+            Body::from(grant.to_string())
+        });
+        let req = HttpRequest::builder()
+            .method("POST")
+            .uri(uri)
+            .header("authorization", format!("Bearer {bearer}"))
+            .header("content-type", "application/json")
+            .body(body)
+            .unwrap();
+        let resp = router(state.clone()).oneshot(req).await.unwrap();
+        let status = resp.status();
+        let bytes = axum::body::to_bytes(resp.into_body(), 64 * 1024)
+            .await
+            .unwrap();
+        (
+            status,
+            serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+        )
+    }
+
+    #[tokio::test]
+    async fn another_device_of_the_account_is_granted_a_session_of_its_own() {
+        // 2026-12-26: a phone granted the film an Apple TV was playing either
+        // shared the TV's session (same offset and caps) or replaced it
+        // (anything else), which ended the film on the TV. The principal
+        // names the paired device, and reuse and supersede stay within it.
+        let tmp = tempfile::tempdir().unwrap();
+        let state = enforce_state(&tmp);
+        let tv = mint_on_device("plex:42", "01TV");
+        let phone = mint_on_device("plex:42", "01PHONE");
+        let grant = "/api/transcode/grant";
+        let sid = |v: &Value| v["sessionId"].as_str().unwrap().to_string();
+        let heartbeat = |sid: &str| format!("/api/transcode/session/{sid}/heartbeat");
+
+        let (status, on_tv) = post_as(&state, grant, &tv, Some(0)).await;
+        assert_eq!(status, StatusCode::OK);
+        let (status, on_phone) = post_as(&state, grant, &phone, Some(0)).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_ne!(
+            sid(&on_phone),
+            sid(&on_tv),
+            "an identical grant is not shared"
+        );
+
+        // The phone resumes elsewhere: that replaces the phone's session only.
+        let (status, resumed) = post_as(&state, grant, &phone, Some(40)).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_ne!(sid(&resumed), sid(&on_tv));
+        assert_eq!(state.sessions.len().await, 2, "one session per device");
+        let (status, _) = post_as(&state, &heartbeat(&sid(&on_tv)), &tv, None).await;
+        assert_eq!(status, StatusCode::OK, "the TV's session plays on");
+        let (status, _) = post_as(&state, &heartbeat(&sid(&on_phone)), &phone, None).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "the phone's old one is gone");
+
+        // The same device asking again is still handed its own session.
+        let (_, again) = post_as(&state, grant, &tv, Some(0)).await;
+        assert_eq!(sid(&again), sid(&on_tv));
+
+        // The phone's stop ends the phone's session and nothing else.
+        let stop = format!("/api/transcode/session/{}/stop", sid(&resumed));
+        let (status, _) = post_as(&state, &stop, &phone, None).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(state.sessions.len().await, 1);
+        let (status, _) = post_as(&state, &heartbeat(&sid(&on_tv)), &tv, None).await;
+        assert_eq!(status, StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn a_second_device_with_no_slot_free_is_told_busy_and_the_first_plays_on() {
+        // One slot in the house. The second device's grant used to take it by
+        // superseding the first device's session; it now gets the ordinary
+        // 503 transcoder_busy and the first device keeps its film.
+        let tmp = tempfile::tempdir().unwrap();
+        let mut state = state_with(
+            &tmp,
+            Caps {
+                max_total: 1,
+                max_cpu: 1,
+            },
+            PrincipalMode::Enforce,
+        );
+        state.internal_principal_secret = Some(Arc::new(TEST_SECRET.into()));
+        let tv = mint_on_device("plex:42", "01TV");
+        let phone = mint_on_device("plex:42", "01PHONE");
+        let grant = "/api/transcode/grant";
+
+        let (status, on_tv) = post_as(&state, grant, &tv, Some(0)).await;
+        assert_eq!(status, StatusCode::OK);
+        let sid = on_tv["sessionId"].as_str().unwrap();
+        let (status, refused) = post_as(&state, grant, &phone, Some(40)).await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(refused["error"], "transcoder_busy");
+        assert_eq!(state.sessions.len().await, 1);
+        let heartbeat = format!("/api/transcode/session/{sid}/heartbeat");
+        let (status, _) = post_as(&state, &heartbeat, &tv, None).await;
+        assert_eq!(status, StatusCode::OK, "the TV's session plays on");
+
+        // The TV itself resuming elsewhere still takes over its own slot.
+        let (status, resumed) = post_as(&state, grant, &tv, Some(40)).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_ne!(resumed["sessionId"], on_tv["sessionId"]);
+        assert_eq!(state.sessions.len().await, 1);
     }
 
     #[tokio::test]
