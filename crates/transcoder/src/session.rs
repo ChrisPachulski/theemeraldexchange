@@ -2938,17 +2938,23 @@ impl SessionManager {
             // CODECS (see [`crate::hdr_master`]). The video's part is read
             // from the source below; the audio's is known here. Without all
             // of it there is no master: the plain media playlist makes no
-            // claim to contradict, and it plays. A Dolby Vision copy stays
-            // without one: what AVPlayer needs declared for it is measured
-            // only on a stream that had the record and no per-frame metadata.
+            // claim to contradict, and it plays. A Dolby Vision copy over
+            // an HDR10 base names its record beside that; one over an HLG
+            // base stays without a master, no real player having shown what
+            // it takes.
             let hdr_copy = if s.source_hdr && !s.plan.reencodes_video() {
-                if !self.hdr_master || s.plan.copied_dolby_vision().is_some() {
+                if !self.hdr_master {
                     return None;
                 }
+                let dolby_vision = match s.plan.copied_dolby_vision() {
+                    Some(dv) => Some(crate::hdr_master::dolby_vision_entry(dv)?),
+                    None => None,
+                };
                 Some((
                     s.hdr_variant.clone(),
                     s.input_path.clone(),
                     crate::codec_string::audio_codecs(&s.plan, &s.audio_tracks)?,
+                    dolby_vision,
                 ))
             } else {
                 None
@@ -2977,7 +2983,7 @@ impl SessionManager {
         // rendition: this path has no thumbnail pass (copy-remux / trick-play off).
         self.vod_manifest(id).await?;
         let master = crate::trickplay::master(bandwidth_bps, None, false, &subtitles, &audio);
-        let Some((variant, input, audio_codecs)) = hdr_copy else {
+        let Some((variant, input, audio_codecs, dolby_vision)) = hdr_copy else {
             return Some(crate::codec_string::with_codecs(master, codecs.as_deref()));
         };
         // One header read per session, by the first master a native client
@@ -2986,7 +2992,7 @@ impl SessionManager {
             .get_or_init(|| crate::hdr_master::probe(&self.ffmpeg_bin, &input))
             .await
             .as_ref()?;
-        Some(variant.declare(master, &audio_codecs))
+        variant.declare(master, &audio_codecs, dolby_vision.as_deref())
     }
 
     /// The subtitle renditions a master may list: those whose file EXISTS at
@@ -8848,22 +8854,102 @@ mod tests {
             mgr.stop(&hdr).await;
         }
 
-        // The video is known, but not a copied audio track's codec; and a
-        // Dolby Vision copy, whose declaration is not settled.
+        // The video is known, but not a copied audio track's codec, for a
+        // plain HDR copy and for a Dolby Vision one; and a Dolby Vision copy
+        // over an HLG base, which no real player has been measured on.
         let tmp = tempfile::tempdir().unwrap();
         let (mgr, src) = manager_with_header_probe(&tmp, HDR10_HEADER).await;
         let mut truehd = subtitled_copy(&src, true, 8);
         truehd.audio_tracks[0].codec = Some("truehd".into());
-        let mut dolby = subtitled_copy(&src, true, 9);
-        if let TranscodePlan::Transcode { video, .. } = &mut dolby.plan {
-            *video = VideoOp::CopyDolbyVision(crate::dovi::DoviP8 { level: 6, base: 1 });
-        }
-        for opts in [truehd, dolby] {
+        let mut dolby_truehd = dolby_vision_copy(&src, 1, 9);
+        dolby_truehd.audio_tracks[0].codec = Some("truehd".into());
+        for opts in [truehd, dolby_truehd, dolby_vision_copy(&src, 4, 10)] {
             let (id, master) = started_master(&mgr, opts).await;
             assert_eq!(master, None);
             assert!(mgr.vod_manifest(&id).await.is_some());
             mgr.stop(&id).await;
         }
+
+        // A record that says HDR10 over a stream whose header says HLG: the
+        // two contradict each other, so neither is declared. The same stream
+        // with no record is an HLG copy and gets its master.
+        let tmp = tempfile::tempdir().unwrap();
+        let hlg = HDR10_HEADER.replace("smpte2084", "arib-std-b67");
+        let (mgr, src) = manager_with_header_probe(&tmp, &hlg).await;
+        let (id, master) = started_master(&mgr, dolby_vision_copy(&src, 1, 8)).await;
+        assert_eq!(master, None);
+        assert!(mgr.vod_manifest(&id).await.is_some());
+        mgr.stop(&id).await;
+        let (id, master) = started_master(&mgr, subtitled_copy(&src, true, 9)).await;
+        assert!(master.is_some_and(|m| m.contains(",VIDEO-RANGE=HLG\n")));
+        mgr.stop(&id).await;
+    }
+
+    /// ffprobe's answer to the header probe for a UHD Dolby Vision profile 8
+    /// title over an HDR10 base: Main 10 at the main tier and level 5.0,
+    /// 23.976 fps.
+    const DOLBY_VISION_HEADER: &str = r#"{"streams": [{"codec_name": "hevc", "color_transfer": "smpte2084", "r_frame_rate": "24000/1001", "avg_frame_rate": "24000/1001", "extradata": "\n00000000: 0102 2000 0000 9000 0000 0000 96f0 00fc  .. .............\n"}]}"#;
+
+    /// `src` as a copied Dolby Vision profile 8 stream (level 6) over `base`,
+    /// with a copied AC-3 track, a copied AAC track beside it, and a text
+    /// subtitle: the tracks of the title the declaration was measured on.
+    fn dolby_vision_copy(src: &str, base: u8, media_id: i64) -> StartOpts {
+        let mut opts = subtitled_copy(src, true, media_id);
+        opts.audio_tracks[0].codec = Some("ac3".into());
+        opts.audio_tracks.push(media_core::models::AudioTrack {
+            index: 2,
+            codec: Some("aac".into()),
+            channels: Some(2),
+            language: None,
+            title: Some("Commentary".into()),
+        });
+        if let TranscodePlan::Transcode {
+            video, extra_audio, ..
+        } = &mut opts.plan
+        {
+            *video = VideoOp::CopyDolbyVision(crate::dovi::DoviP8 { level: 6, base });
+            extra_audio.push((1, AudioOp::Copy));
+        }
+        opts
+    }
+
+    // 2026-12-26: a real profile 8 title over an HDR10 base, its init segment
+    // carrying the `dvvC` record and its segments the per-frame metadata,
+    // played on the real AVPlayer behind exactly this variant line and listed
+    // its subtitles. Until then such a copy got no master, so no subtitles in
+    // the Apple picker.
+    #[tokio::test]
+    async fn dolby_vision_copy_master_declares_its_hdr10_base_and_its_record() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (mgr, src) = manager_with_header_probe(&tmp, DOLBY_VISION_HEADER).await;
+
+        let (dolby, master) = started_master(&mgr, dolby_vision_copy(&src, 1, 8)).await;
+        let master = master.expect("a Dolby Vision copy over an HDR10 base gets a master");
+        // Byte for byte the playlist that player was given.
+        assert_eq!(
+            master,
+            "#EXTM3U\n#EXT-X-VERSION:4\n\
+             #EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID=\"subs\",NAME=\"eng\",LANGUAGE=\"eng\",\
+             AUTOSELECT=YES,DEFAULT=NO,FORCED=NO,URI=\"subs.m3u8\"\n\
+             #EXT-X-STREAM-INF:BANDWIDTH=6000000,SUBTITLES=\"subs\",\
+             CODECS=\"hvc1.2.4.L150.90,ac-3,mp4a.40.2\",\
+             SUPPLEMENTAL-CODECS=\"dvh1.08.06/db1p\",FRAME-RATE=23.976,VIDEO-RANGE=PQ\n\
+             media.m3u8\n"
+        );
+        mgr.stop(&dolby).await;
+
+        // The same stream with no record is the HDR10 copy it always was: the
+        // same master without the attribute.
+        let mut hdr10 = dolby_vision_copy(&src, 1, 9);
+        if let TranscodePlan::Transcode { video, .. } = &mut hdr10.plan {
+            *video = VideoOp::Copy;
+        }
+        let (hdr10, hdr10_master) = started_master(&mgr, hdr10).await;
+        assert_eq!(
+            hdr10_master,
+            Some(master.replace(",SUPPLEMENTAL-CODECS=\"dvh1.08.06/db1p\"", ""))
+        );
+        mgr.stop(&hdr10).await;
     }
 
     #[tokio::test]
@@ -8876,6 +8962,11 @@ mod tests {
         assert_eq!(master, None);
         assert!(mgr.vod_manifest(&hdr).await.is_some());
         mgr.stop(&hdr).await;
+        // A Dolby Vision copy is an HDR copy: the same switch covers it.
+        let (dolby, master) = started_master(&mgr, dolby_vision_copy(&src, 1, 9)).await;
+        assert_eq!(master, None);
+        assert!(mgr.vod_manifest(&dolby).await.is_some());
+        mgr.stop(&dolby).await;
     }
 
     #[tokio::test]

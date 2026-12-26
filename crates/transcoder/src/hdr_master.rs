@@ -8,6 +8,19 @@
 //! frame rate and the codecs declared it plays and lists the subtitle group.
 //! All measured 2026-12-26 on a real AVPlayer against a UHD HDR10 copy.
 //!
+//! A Dolby Vision profile 8 copy over an HDR10 base is that same declaration
+//! plus `SUPPLEMENTAL-CODECS="dvh1.08.<level>/db1p"`, the form Apple's HLS
+//! authoring specification gives for it. `CODECS` goes on naming the `hvc1`
+//! sample entry the init segment has, so a player that does not read the
+//! attribute is left with the HDR10 line above. Measured the same day on a
+//! real profile 8 copy (`dvvC` record and per-frame metadata): it plays and
+//! lists the subtitle group with the attribute and without it, with either
+//! or both of its audio codecs named, and fails in the same two ways without
+//! `VIDEO-RANGE` or `FRAME-RATE`. `CODECS="dvh1..."` plays too, on a Mac
+//! that shows Dolby Vision, but names a sample entry the stream does not have
+//! and leaves a player without Dolby Vision nothing to fall back to. An HLG
+//! base (`db4h`) is not measured and gets no master.
+//!
 //! The probe row has no frame rate, tier or level, so the stream's own header
 //! is read once per session, when a native client first asks for the master.
 //! Anything that header does not settle leaves the session without a master,
@@ -17,6 +30,8 @@
 use std::time::Duration;
 
 use media_core::launch::{self, Tool};
+
+use crate::dovi::DoviP8;
 
 /// The facts an HDR copy's variant declares.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -30,20 +45,41 @@ pub(crate) struct HdrVariant {
 }
 
 impl HdrVariant {
-    /// `master` with its variant declared as this video plus `audio_codecs`.
-    pub(crate) fn declare(&self, master: String, audio_codecs: &[&str]) -> String {
+    /// `master` with its variant declared as this video plus `audio_codecs`,
+    /// and as Dolby Vision over it when `dolby_vision` is the stream's entry
+    /// ([`dolby_vision_entry`]). `None` when that entry's HDR10 base is not
+    /// the range the stream itself states: the two must agree.
+    pub(crate) fn declare(
+        &self,
+        master: String,
+        audio_codecs: &[&str],
+        dolby_vision: Option<&str>,
+    ) -> Option<String> {
+        if dolby_vision.is_some() && self.video_range != "PQ" {
+            return None;
+        }
         let codecs = std::iter::once(self.video_codec.as_str())
             .chain(audio_codecs.iter().copied())
             .collect::<Vec<_>>()
             .join(",");
-        crate::codec_string::with_variant_attrs(
+        let supplemental = dolby_vision
+            .map(|entry| format!(",SUPPLEMENTAL-CODECS=\"{entry}\""))
+            .unwrap_or_default();
+        Some(crate::codec_string::with_variant_attrs(
             master,
             &format!(
-                ",CODECS=\"{codecs}\",FRAME-RATE={},VIDEO-RANGE={}",
+                ",CODECS=\"{codecs}\"{supplemental},FRAME-RATE={},VIDEO-RANGE={}",
                 self.frame_rate, self.video_range
             ),
-        )
+        ))
     }
+}
+
+/// The `SUPPLEMENTAL-CODECS` entry of a copied Dolby Vision profile 8 stream:
+/// its profile and level, then the brand of its base picture. `None` for
+/// any base but HDR10, the only one measured on a real player.
+pub(crate) fn dolby_vision_entry(dv: DoviP8) -> Option<String> {
+    (dv.base == 1).then(|| format!("dvh1.08.{:02}/db1p", dv.level))
 }
 
 /// Whether an HDR copy may get a master at all. Reads `TRANSCODER_HDR_MASTER`;
@@ -260,11 +296,65 @@ mod tests {
             #EXT-X-STREAM-INF:BANDWIDTH=9606000,SUBTITLES=\"subs\"\nmedia.m3u8\n";
         // The line the real AVPlayer played (2026-12-26).
         assert_eq!(
-            lego().declare(master.to_string(), &["mp4a.40.2"]),
+            lego()
+                .declare(master.to_string(), &["mp4a.40.2"], None)
+                .unwrap(),
             "#EXTM3U\n#EXT-X-VERSION:4\n\
              #EXT-X-STREAM-INF:BANDWIDTH=9606000,SUBTITLES=\"subs\",\
              CODECS=\"hvc1.2.4.H153.90,mp4a.40.2\",FRAME-RATE=23.976,VIDEO-RANGE=PQ\nmedia.m3u8\n"
         );
+    }
+
+    /// ffprobe's answer for a UHD Dolby Vision profile 8 title over an HDR10
+    /// base (Main 10, main tier, level 5.0), cut to the first line of its
+    /// `extradata` dump.
+    const DOLBY: &str = r#"{"streams": [{
+        "codec_name": "hevc",
+        "color_transfer": "smpte2084",
+        "r_frame_rate": "24000/1001",
+        "avg_frame_rate": "24000/1001",
+        "extradata": "\n00000000: 0102 2000 0000 9000 0000 0000 96f0 00fc  .. .............\n"
+    }]}"#;
+
+    #[test]
+    fn dolby_vision_over_hdr10_names_its_record_beside_the_base_codec() {
+        let master = "#EXTM3U\n#EXT-X-VERSION:4\n\
+            #EXT-X-STREAM-INF:BANDWIDTH=6000000,SUBTITLES=\"subs\"\nmedia.m3u8\n";
+        let video = parse(DOLBY.as_bytes()).unwrap();
+        assert_eq!(video.video_codec, "hvc1.2.4.L150.90");
+        let entry = dolby_vision_entry(DoviP8 { level: 6, base: 1 });
+        assert_eq!(entry.as_deref(), Some("dvh1.08.06/db1p"));
+        // The line the real AVPlayer played for that title (2026-12-26), its
+        // init segment carrying the record and its segments the metadata.
+        assert_eq!(
+            video
+                .declare(master.to_string(), &["ac-3", "mp4a.40.2"], entry.as_deref())
+                .unwrap(),
+            "#EXTM3U\n#EXT-X-VERSION:4\n\
+             #EXT-X-STREAM-INF:BANDWIDTH=6000000,SUBTITLES=\"subs\",\
+             CODECS=\"hvc1.2.4.L150.90,ac-3,mp4a.40.2\",\
+             SUPPLEMENTAL-CODECS=\"dvh1.08.06/db1p\",FRAME-RATE=23.976,VIDEO-RANGE=PQ\nmedia.m3u8\n"
+        );
+        // Levels are two digits.
+        assert_eq!(
+            dolby_vision_entry(DoviP8 { level: 10, base: 1 }).as_deref(),
+            Some("dvh1.08.10/db1p")
+        );
+    }
+
+    #[test]
+    fn dolby_vision_that_is_not_a_measured_kind_is_not_declared() {
+        // An HLG base, and a base no profile 8 stream has.
+        for base in [4, 0, 2] {
+            assert_eq!(dolby_vision_entry(DoviP8 { level: 6, base }), None);
+        }
+        // A record that says HDR10 over a stream that says HLG.
+        let hlg = parse(DOLBY.replace("smpte2084", "arib-std-b67").as_bytes()).unwrap();
+        assert_eq!(
+            hlg.declare(String::new(), &["ac-3"], Some("dvh1.08.06/db1p")),
+            None
+        );
+        assert!(hlg.declare(String::new(), &["ac-3"], None).is_some());
     }
 
     #[test]
