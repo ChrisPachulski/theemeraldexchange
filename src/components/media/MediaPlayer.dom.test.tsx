@@ -31,6 +31,7 @@ const { playbackMock, heartbeatMock, stopMock, flushWatchMock, markersMock, chap
   engineProps: {
     current: null as null | {
       grant: { url: string; delivery: string }
+      onVideoElement?: (video: HTMLVideoElement | null) => void
       onPositionUpdate?: (positionSecs: number, durationSecs: number | null) => void
       onEnded?: () => void
       onDeliveryStruggling?: () => void
@@ -233,6 +234,87 @@ describe('MediaPlayer (mounted) — grant flow', () => {
     expect(screen.queryByTestId('player-engine')).not.toBeInTheDocument()
     // A grant failure is not a reaped session — no "Play again" re-grant offer.
     expect(screen.queryByRole('button', { name: 'Play again' })).not.toBeInTheDocument()
+  })
+})
+
+describe('MediaPlayer (mounted) — damaged copied HLS', () => {
+  const repairButton = () => screen.queryByRole('button', { name: 'Try video conversion' })
+  function mediaError(code: number, seconds: number) {
+    const video = document.createElement('video')
+    video.currentTime = seconds
+    act(() => engineProps.current?.onVideoElement?.(video))
+    Object.defineProperty(video, 'error', { value: { code } })
+    fireEvent.error(video)
+    return video
+  }
+
+  it('offers one conversion from the failed title time and stops if that also fails', async () => {
+    const copied = hlsGrant({ startSecs: 92.7, videoCopied: true })
+    playbackMock.mockResolvedValueOnce(copied).mockResolvedValueOnce(hlsGrant({ startSecs: 96 }))
+    render(<MediaPlayer kind="movie" id={9} title="Film" startPositionSecs={95} autoResume onClose={() => {}} />)
+    await flush()
+    expect(repairButton()).toBeNull()
+    const failed = mediaError(3, 3.65)
+    expect(screen.getByRole('alert')).toHaveTextContent(/decode/i)
+    expect(repairButton()).toHaveFocus()
+    expect(stopMock).toHaveBeenCalledExactlyOnceWith(copied.stopUrl)
+    expect(screen.queryByTestId('player-engine')).toBeNull()
+    expect(playbackMock).toHaveBeenCalledTimes(1)
+    act(() => engineProps.current?.onVideoElement?.(null))
+    fireEvent.click(screen.getByRole('button', { name: 'Try video conversion' }))
+    await flush()
+    // The session actually started at 92.7. Floor 92.7 + 3.65, not 95 + 3.65.
+    expect(playbackMock).toHaveBeenLastCalledWith('movie', 9, undefined, 96, 'reencode')
+    expect(screen.getByTestId('player-engine')).toBeInTheDocument()
+    expect(screen.getByRole('dialog')).toHaveFocus()
+    fireEvent.error(failed)
+    expect(screen.queryByRole('alert')).toBeNull()
+    mediaError(3, 3.8)
+    await flush()
+    expect(screen.getByRole('alert')).toHaveTextContent(/decode/i)
+    expect(repairButton()).toBeNull()
+    expect(playbackMock).toHaveBeenCalledTimes(2)
+  })
+
+  it.each([
+    ['a network failure', hlsGrant({ videoCopied: true }), 2],
+    ['a rejected format', hlsGrant({ videoCopied: true }), 4],
+    ['a progressive file', { ...progressiveGrant(), videoCopied: true }, 3],
+    ['an unconfirmed copy', hlsGrant(), 3],
+    ['an encode', hlsGrant({ videoCopied: false }), 3],
+  ] as const)('leaves %s to the existing engine', async (_reason, grant, code) => {
+    playbackMock.mockResolvedValue(grant)
+    render(<MediaPlayer kind="movie" id={9} title="Film" onClose={() => {}} />)
+    await flush()
+    mediaError(code, 5)
+    expect(screen.getByTestId('player-engine')).toBeInTheDocument()
+    expect(repairButton()).toBeNull()
+    expect(stopMock).not.toHaveBeenCalled()
+    expect(playbackMock).toHaveBeenCalledTimes(1)
+  })
+
+  it('does not force conversion on a later retry or the next episode', async () => {
+    vi.useFakeTimers()
+    playbackMock.mockResolvedValueOnce(hlsGrant({ videoCopied: true })).mockResolvedValue(hlsGrant())
+    heartbeatMock.mockResolvedValue(404)
+    const episode = (id: number) => <MediaPlayer kind="episode" id={id} title="Episode" onClose={() => {}} />
+    const { rerender } = render(episode(1))
+    await flush()
+    mediaError(3, 5)
+    act(() => engineProps.current?.onVideoElement?.(null))
+    fireEvent.click(screen.getByRole('button', { name: 'Try video conversion' }))
+    await flush()
+    expect(playbackMock).toHaveBeenLastCalledWith('episode', 1, undefined, 5, 'reencode')
+    await act(() => vi.advanceTimersByTimeAsync(HEARTBEAT_INTERVAL_MS))
+    fireEvent.click(screen.getByRole('button', { name: 'Play again' }))
+    await flush()
+    expect(playbackMock).toHaveBeenLastCalledWith('episode', 1, undefined, 5, false)
+    playbackMock.mockResolvedValue(hlsGrant({ videoCopied: true }))
+    rerender(episode(2))
+    await flush()
+    expect(playbackMock).toHaveBeenLastCalledWith('episode', 2, undefined, undefined, false)
+    mediaError(3, 30)
+    expect(repairButton()).toBeInTheDocument()
   })
 })
 

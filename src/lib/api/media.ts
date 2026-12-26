@@ -258,6 +258,9 @@ export type PlaybackCaps = {
   alt_audio?: boolean
 }
 
+/** True requests buffering. Only an explicit repair also asks for new encoded bytes. */
+export type ForceHls = boolean | 'reencode'
+
 type PlaybackRequest = PlaybackCaps & {
   /** Optional resume offset. The backend forwards this to the HLS transcoder. */
   start_secs?: number
@@ -265,6 +268,8 @@ type PlaybackRequest = PlaybackCaps & {
    *  The transcoder resolves these to a lossless copy-remux session; sent by
    *  the player's stall-escalation path. */
   force_hls?: boolean
+  /** A viewer requested conversion after the original video failed to decode. */
+  force_reencode?: boolean
   /** The viewer's Quality cap (bits/s); omitted for Original. */
   max_bitrate?: number
 }
@@ -311,6 +316,8 @@ export type PlaybackSubtitleTrack = {
 
 export type PlaybackGrant = {
   delivery: 'progressive' | 'hls'
+  /** Only true when the server confirmed it copied the video into HLS. */
+  videoCopied?: boolean
   /** Absolute, token-bearing stream/manifest URL. */
   url: string
   durationSecs: number | null
@@ -788,6 +795,7 @@ function normList<R, T>(
 
 type RawPlaybackGrant = {
   delivery: 'progressive' | 'hls'
+  videoCopied?: boolean
   url: string
   durationSecs: number | null
   heartbeatUrl?: string | null
@@ -845,6 +853,7 @@ export function absolutizeSubtitleTracks(
 function absolutizeGrant(g: RawPlaybackGrant): PlaybackGrant {
   return {
     delivery: g.delivery,
+    ...(g.delivery === 'hls' && g.videoCopied === true && { videoCopied: true }),
     url: g.url.startsWith('/') ? apiUrl(g.url) : g.url,
     durationSecs: g.durationSecs ?? null,
     heartbeatUrl: g.heartbeatUrl
@@ -1041,13 +1050,14 @@ export const mediaApi = {
     id: number,
     caps?: PlaybackCaps,
     startPositionSecs?: number,
-    forceHls?: boolean,
+    forceHls?: ForceHls,
   ) => {
     const body: PlaybackRequest = { ...(caps ?? (await probedCaps())) }
     if (startPositionSecs != null && Number.isFinite(startPositionSecs) && startPositionSecs > 0) {
       body.start_secs = Math.floor(startPositionSecs)
     }
     if (forceHls) body.force_hls = true
+    if (forceHls === 'reencode') body.force_reencode = true
     const { maxBitrate } = getPlaybackPrefs()
     if (maxBitrate > 0) body.max_bitrate = maxBitrate
     return post<RawPlaybackGrant, PlaybackRequest>(`/playback/${kind}/${id}`, body).then(absolutizeGrant)

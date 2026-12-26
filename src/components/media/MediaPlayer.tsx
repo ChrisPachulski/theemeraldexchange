@@ -94,6 +94,7 @@ export type MediaPlayerViewProps = {
   onCast?: () => void
   onClose: () => void
   onRetry: () => void
+  onRepair?: () => void
   onResume?: () => void
   onStartOver?: () => void
   /** A scrub below the session's -ss floor — re-grant at the target. */
@@ -170,6 +171,7 @@ export function MediaPlayerView({
   onCast,
   onClose,
   onRetry,
+  onRepair,
   onResume,
   onStartOver,
   onSeekBeforeStart,
@@ -235,11 +237,11 @@ export function MediaPlayerView({
         </p>
       )}
       {error && (
-        <div className="iptv-tab__status iptv-tab__status--error">
+        <div className="iptv-tab__status iptv-tab__status--error" role="alert">
           <p>{error}</p>
-          {sessionLost && (
-            <button className="iptv-tab__retry" type="button" onClick={onRetry}>
-              Play again
+          {(sessionLost || onRepair) && (
+            <button className="iptv-tab__retry" type="button" autoFocus={!!onRepair} onClick={onRepair ?? onRetry}>
+              {onRepair ? 'Try video conversion' : 'Play again'}
             </button>
           )}
         </div>
@@ -382,6 +384,10 @@ export function MediaPlayer({
   const [sessionLost, setSessionLost] = useState(false)
   // Bumped by "Play again" after a session-lost 404 to re-run the grant flow.
   const [sessionKey, setSessionKey] = useState(0)
+  // Offer at most one repair per title. Bind the conversion to that one
+  // grant so later seeks, quality changes and retries use the normal plan.
+  const [repair, setRepair] = useState<{ at: number } | { sessionKey: number } | null>(null)
+  const repairing = repair != null && 'sessionKey' in repair && repair.sessionKey === sessionKey
   const saveWatch = useReportWatch(kind, id)
   const report = reviewing ? noWatchReport : saveWatch
   // Where the CURRENT session starts in title time. null = a saved resume
@@ -438,6 +444,7 @@ export function MediaPlayer({
   const [shownId, setShownId] = useState(id)
   if (shownId !== id) {
     setShownId(id)
+    setRepair(null)
     setGrant(null)
     setError(null)
     setSessionLost(false)
@@ -515,7 +522,7 @@ export function MediaPlayer({
       // 0 (fresh start / start-over) goes as "no offset" so the grant wire
       // shape stays identical to a non-resumable title.
       startPositionSecs: effectiveStartSecs > 0 ? effectiveStartSecs : undefined,
-      forceHls: forceHlsRef.current,
+      forceHls: repairing ? 'reencode' : forceHlsRef.current,
       api: mediaApi,
       handlers: {
         onGrant: setGrant,
@@ -534,7 +541,7 @@ export function MediaPlayer({
       sessionRef.current = null
       session.dispose()
     }
-  }, [kind, id, effectiveStartSecs, sessionKey])
+  }, [kind, id, effectiveStartSecs, sessionKey, repairing])
 
   // Skip Intro / Skip Credits windows, once per title. Missing markers (or an
   // older media-core without the route) just mean no Skip button.
@@ -926,6 +933,27 @@ export function MediaPlayer({
   const sessionOffsetSecs =
     grant?.delivery === 'hls' ? Math.max(0, grant.startSecs ?? effectiveStartSecs ?? 0) : 0
 
+  // A corrupt packet can stop the decoder with a full buffer and no fatal
+  // hls.js event. Retrying the copied segment would serve the same bytes.
+  useEffect(() => {
+    if (!videoEl || grant?.delivery !== 'hls' || (!grant.videoCopied && !repairing)) return
+    const onDecodeError = () => {
+      if (videoEl.error?.code !== 3 || activeIdRef.current !== id) return // MEDIA_ERR_DECODE
+      const at = Math.floor(sessionOffsetSecs + videoEl.currentTime)
+      void sessionRef.current?.stop()
+      setGrant(null)
+      setUpNextSecs(null)
+      if (repair == null) {
+        setRepair({ at })
+        setError('This section couldn’t be decoded. The server can try converting the video from here.')
+      } else {
+        setError('Playback stopped. This section still couldn’t be decoded.')
+      }
+    }
+    videoEl.addEventListener('error', onDecodeError)
+    return () => videoEl.removeEventListener('error', onDecodeError)
+  }, [grant, videoEl, sessionOffsetSecs, id, repair, repairing])
+
   const { menu: subtitles, subtitle, onAudioLanguage } = useSubtitles({
     grant,
     titleKey: `${kind}-${id}`,
@@ -954,6 +982,13 @@ export function MediaPlayer({
       ) : undefined}
       onClose={onClose}
       onRetry={retry}
+      onRepair={repair && 'at' in repair ? () => {
+        // The button unmounts during the new grant. Keep Escape in the dialog.
+        modalRef.current?.focus()
+        setError(null)
+        setRepair({ sessionKey: sessionKey + 1 })
+        onSeekBeforeStart(repair.at)
+      } : undefined}
       onResume={onResume}
       onStartOver={onStartOver}
       onSeekBeforeStart={onSeekBeforeStart}
