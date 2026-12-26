@@ -134,7 +134,7 @@ test('a screen reached from another: the pressed button stops being the highligh
   const sent = writes(page)
   await page.goto('/?tv=1#/home')
   await expect(page.getByRole('region', { name: 'Continue watching' }).getByRole('button').first()).toBeFocused()
-  await new Remote(page).goTo(page.getByRole('main').getByRole('button', { name: 'Downloader', exact: true }))
+  await new Remote(page).goTo(page.getByRole('main').getByRole('button', { name: 'Downloads', exact: true }))
   await delayAnswers(page, 1500)
   await resetHighlights(page)
   await page.keyboard.press('Enter')
@@ -144,7 +144,7 @@ test('a screen reached from another: the pressed button stops being the highligh
     await page.keyboard.press('Enter')
   }
   await page.waitForTimeout(3500)
-  const seen = (await highlights(page)).filter((n) => !/Downloader/.test(n))
+  const seen = (await highlights(page)).filter((n) => !/Downloads/.test(n))
   expect(seen.length, seen.join(' -> ')).toBe(1)
   expect(sent).toEqual([])
   await expect(page).toHaveURL(/#\/downloads$/)
