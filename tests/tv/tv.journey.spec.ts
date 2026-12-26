@@ -93,8 +93,27 @@ test('pair by link code: a signed-out TV shows a large code, polls, and stores t
   await expect.poll(() => polls.length).toBeGreaterThan(0)
   expect(polls[0]).toEqual({ code: 'WMKS7CYZ', device_id: starts[0].device_id })
 
+  // Pairing replaces the screen without a hash change. Hold the lazy chunk
+  // past the normal settling window, before a shelf can issue even one API call.
+  let release!: () => void
+  const held = new Promise<void>((resolve) => { release = resolve })
+  await page.route('**/src/components/home/HomeShelves.tsx*', async (r) => {
+    await held
+    await r.fallback()
+  })
   claimed = true // a member approves the code on their phone
-  await expect(page.getByRole('region', { name: 'Continue watching' })).toBeVisible({ timeout: 15_000 })
+  const first = page.getByRole('region', { name: 'Continue watching' }).getByRole('button').first()
+  try {
+    await expect(page.getByRole('navigation', { name: 'Sections' })).toBeVisible({ timeout: 15_000 })
+    await page.waitForTimeout(1800)
+    await expect(first).toHaveCount(0)
+    await page.keyboard.press('Enter')
+    expect(await page.evaluate(() => document.activeElement === document.body)).toBe(true)
+  } finally {
+    release()
+  }
+  await expect(first).toBeFocused()
+  expect(await route(page)).toBe('')
   expect(await page.evaluate(() => window.localStorage.getItem('eex.deviceToken'))).toBe('device-token-1')
   expect(authorized.at(-1)).toBe('Bearer device-token-1')
 

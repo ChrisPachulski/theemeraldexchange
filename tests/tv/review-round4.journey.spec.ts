@@ -102,6 +102,29 @@ test('Home: after the bounded wait the highlight settles on what is there and st
   await expect(first).not.toBeFocused()
 })
 
+test('Live: OK cannot open the toolbar while the first channel is still loading', async ({ page }) => {
+  await installTvMocks(page)
+  await watchHighlight(page)
+  let release!: () => void
+  const held = new Promise<void>((resolve) => { release = resolve })
+  await page.route('**/api/iptv/epg/grid**', async (r) => {
+    await held
+    await r.fallback()
+  })
+  await page.goto('/?tv=1#/live')
+  try {
+    await expect(page.getByText('Loading guide…')).toBeVisible()
+    await page.waitForTimeout(1800)
+    await page.keyboard.press('Enter')
+    expect(await highlights(page)).toEqual([])
+  } finally {
+    release()
+  }
+  await expect(page.locator('.epg-guide__chan-play').first()).toBeFocused()
+  await expect(page).toHaveURL(/#\/live$/)
+  await expect(page.getByRole('dialog')).toHaveCount(0)
+})
+
 test('every screen: with late answers the highlight appears once, and OK before that does nothing', async ({ page }) => {
   test.setTimeout(180_000)
   await installTvMocks(page)

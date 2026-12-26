@@ -48,7 +48,7 @@ export function HomeTab() {
 
   return (
     <section className="home" aria-label="Emerald Exchange home">
-      <Suspense fallback={null}>
+      <Suspense fallback={<p className="home-shelf__notice" role="status">Loading your library…</p>}>
         <HomeShelves />
       </Suspense>
       <section className="home__about" aria-label="About the Exchange">
