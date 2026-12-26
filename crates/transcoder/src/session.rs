@@ -2014,6 +2014,14 @@ impl SessionManager {
     /// its slot frees) before starting fresh. This is what turns a re-tap of a
     /// still-draining CPU-capped title from a 503 into instant playback.
     pub async fn start(&self, opts: StartOpts) -> Result<SessionId, StartError> {
+        self.start_grant(opts, false).await
+    }
+
+    pub(crate) async fn start_grant(
+        &self,
+        opts: StartOpts,
+        force_reencode: bool,
+    ) -> Result<SessionId, StartError> {
         // Defense-in-depth path confinement (§ audit 1-3). When media roots are
         // configured, the source path MUST lexically resolve (incl. `..`) under
         // one of them. principal_layer already gates WHO may call grant; this
@@ -2081,7 +2089,9 @@ impl SessionManager {
         // this session would run, so serve it — no ffmpeg, and no permit, so a
         // full house can never refuse it. `None` (feature off, or any miss)
         // falls through to the live path below unchanged.
-        if let Some(session_id) = self.try_start_preencoded(&opts).await {
+        // A decode recovery requests new bytes. Its H.264/AAC plan also
+        // supersedes the failed copy in the identity check above.
+        if !force_reencode && let Some(session_id) = self.try_start_preencoded(&opts).await {
             return Ok(session_id);
         }
 

@@ -659,6 +659,24 @@ pub fn plan_transcode_forced(file: &MediaFileRow, caps: &ClientCaps) -> Transcod
     plan_transcode_forced_with(file, caps, &ReencodePolicy::h264_only())
 }
 
+/// Decoder recovery for a copied stream. Reject every copy candidate, keeping
+/// the requested limits and track selection. The normal planner still handles
+/// downscaling, HDR to SDR and Dolby Vision correctly for H.264 output.
+pub(crate) fn plan_recovery(file: &MediaFileRow, caps: &ClientCaps) -> TranscodePlan {
+    let recovery = ClientCaps {
+        video_codecs: Vec::new(),
+        audio_codecs: Vec::new(),
+        hdr: false,
+        ..caps.clone()
+    };
+    plan_transcode_ops_policy(
+        file,
+        &recovery,
+        "client could not decode copied video".into(),
+        &ReencodePolicy::h264_only(),
+    )
+}
+
 /// [`plan_transcode_forced`] with an explicit [`ReencodePolicy`] (see
 /// [`plan_transcode_with`]).
 pub fn plan_transcode_forced_with(

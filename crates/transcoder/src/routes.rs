@@ -379,6 +379,9 @@ pub struct GrantRequest {
     /// `ClientCaps` — it's a per-grant mode, not a capability.
     #[serde(default)]
     pub force_transcode: bool,
+    /// Explicit recovery after the player could not decode a stream copy.
+    #[serde(default)]
+    pub force_reencode: bool,
     /// Room-correction filters to play the audio through; they need a session
     /// even for a file that could direct-play. Absent = the original sound.
     #[serde(default)]
@@ -791,6 +794,7 @@ pub(crate) enum PlanReject {
 
 struct PlanOptions {
     force_transcode: bool,
+    force_reencode: bool,
     /// One cutoff for the whole live grant, including compound probes.
     /// The overnight worker keeps the individual probes' longer limits.
     probe_deadline: Option<tokio::time::Instant>,
@@ -840,6 +844,7 @@ pub(crate) async fn resolve_plan(
         caps,
         PlanOptions {
             force_transcode,
+            force_reencode: false,
             probe_deadline: None,
         },
         media_kind,
@@ -933,7 +938,9 @@ async fn resolve_plan_with(
     // The re-encode codec policy is H.264-only unless the operator opted in
     // (TRANSCODER_REENCODE_CODECS) AND the boot probe proved the encoder.
     let policy = sessions.reencode_policy();
-    let mut plan = if force_transcode || room.is_some() {
+    let mut plan = if options.force_reencode {
+        crate::plan::plan_recovery(&row, caps)
+    } else if force_transcode || room.is_some() {
         plan_transcode_forced_with(&row, caps, policy)
     } else {
         plan_transcode_with(&row, caps, policy)
@@ -941,6 +948,7 @@ async fn resolve_plan_with(
     // A profile 8 Dolby Vision title goes out untouched instead of as 1080p
     // SDR. Not when forced: that is the app's Retry after the copy failed.
     if !force_transcode
+        && !options.force_reencode
         && may_copy_dolby_vision(&row, caps)
         && let Some(dv) = options
             .probe(
@@ -1063,6 +1071,7 @@ async fn grant(
         sub,
         start_secs,
         force_transcode,
+        force_reencode,
         room,
     } = req;
     let room_requested = room.is_some();
@@ -1075,16 +1084,17 @@ async fn grant(
     // Only the pre-encode play log needs the request as sent; `None` (feature
     // off) costs nothing. A play through a room profile is never served from
     // the store, so it must not make the worker encode its title either.
-    let play = (state.sessions.preencode().is_some() && !room_requested).then(|| {
-        crate::preencode::telemetry::PlayRequest::new(
-            &file,
-            &caps,
-            force_transcode,
-            &media_kind,
-            media_id,
-            start_secs,
-        )
-    });
+    let play =
+        (state.sessions.preencode().is_some() && !room_requested && !force_reencode).then(|| {
+            crate::preencode::telemetry::PlayRequest::new(
+                &file,
+                &caps,
+                force_transcode,
+                &media_kind,
+                media_id,
+                start_secs,
+            )
+        });
     let ResolvedPlan {
         row,
         plan,
@@ -1099,6 +1109,7 @@ async fn grant(
         &caps,
         PlanOptions {
             force_transcode,
+            force_reencode,
             probe_deadline: Some((requested_at + media_core::playback_budget::GRANT_PROBES).into()),
         },
         &media_kind,
@@ -1180,7 +1191,7 @@ async fn grant(
         audio_tracks: row.audio_tracks(),
     };
 
-    match state.sessions.start(opts).await {
+    match state.sessions.start_grant(opts, force_reencode).await {
         Ok(session_id) => {
             state
                 .sessions
@@ -3093,6 +3104,59 @@ exit 1
         state
             .sessions
             .stop(grant["sessionId"].as_str().unwrap())
+            .await;
+        assert!(state.sessions.is_empty().await);
+    }
+
+    #[tokio::test]
+    async fn grant_recovery_supersedes_a_copy_and_preserves_the_title_position() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut state = state_confined(&tmp, vec![]);
+        state
+            .sessions
+            .set_reencode_policy(crate::plan::ReencodePolicy {
+                codecs: vec![crate::plan::VideoCodec::Hevc],
+            });
+        let app = router(state.clone());
+        let mut request = json!({
+            "file": {
+                "path": "/lib/recovery.mkv",
+                "container": "mkv",
+                "video_codec": "h264",
+                "video_profile": "High",
+                "video_height": 1080,
+                "audio_tracks_json": r#"[{"index":1,"codec":"aac","channels":2}]"#,
+                "duration_secs": 180
+            },
+            "caps": {
+                "containers": ["mp4"], "video_codecs": ["h264", "hevc"],
+                "hls_fmp4_hevc": true
+            },
+            "media_kind": "movie", "media_id": 41,
+            "start_secs": 95, "force_transcode": true,
+        });
+        let first = grant_json(&app, request.clone()).await;
+        assert_eq!(first["plan"]["video"], "Copy");
+        assert_eq!(first["plan"]["audio"], "Copy");
+        request["force_reencode"] = json!(true);
+        let repair = grant_json(&app, request).await;
+        assert_ne!(first["sessionId"], repair["sessionId"]);
+        assert!(
+            repair["plan"]["video"]["EncodeH264"].is_object(),
+            "{repair}"
+        );
+        assert!(repair["plan"]["audio"]["EncodeAac"].is_object(), "{repair}");
+        assert_eq!(repair["startSecs"], 94.0, "actual two-second grid position");
+        assert!(
+            !state
+                .sessions
+                .heartbeat(first["sessionId"].as_str().unwrap())
+                .await
+        );
+        assert_eq!(state.sessions.limiter().active(), (1, 1));
+        state
+            .sessions
+            .stop(repair["sessionId"].as_str().unwrap())
             .await;
         assert!(state.sessions.is_empty().await);
     }

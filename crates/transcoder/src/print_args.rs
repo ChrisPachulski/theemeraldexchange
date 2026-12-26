@@ -48,6 +48,8 @@ pub struct PrintArgsRequest {
     pub start_secs: u64,
     #[serde(default)]
     pub force_transcode: bool,
+    #[serde(default)]
+    pub force_reencode: bool,
     /// Encoder family (`cpu`, `vaapi`, `qsv`, `nvenc`, `videotoolbox`). Absent:
     /// the service's own env (`TRANSCODER_HW_ENCODER` / `TRANSCODER_FORCE_CPU`).
     #[serde(default)]
@@ -104,6 +106,7 @@ pub fn print_args(req: PrintArgsRequest) -> Value {
         media_kind,
         start_secs,
         force_transcode,
+        force_reencode,
         encoder,
         vaapi_hw_decode,
         session_dir,
@@ -133,7 +136,9 @@ pub fn print_args(req: PrintArgsRequest) -> Value {
     let policy = ReencodePolicy {
         codecs: ReencodePolicy::parse_requested(&reencode_codecs),
     };
-    let plan = if force_transcode {
+    let plan = if force_reencode {
+        crate::plan::plan_recovery(&row, &caps)
+    } else if force_transcode {
         plan_transcode_forced_with(&row, &caps, &policy)
     } else {
         plan_transcode_with(&row, &caps, &policy)
@@ -245,6 +250,24 @@ mod tests {
             "encoder": encoder,
             "session_dir": "/tmp/s"
         })
+    }
+
+    #[test]
+    fn recovery_reencodes_copied_hdr_video_and_audio_to_h264_sdr_and_aac() {
+        let mut doc = hdr_request("cpu");
+        doc["caps"] = json!({
+            "containers": ["mp4"], "video_codecs": ["hevc"], "hdr": true,
+            "hls_fmp4_hevc": true, "max_height": 2160
+        });
+        doc["reencode_codecs"] = json!("hevc");
+        let original = argv(&run(doc.clone()));
+        assert_eq!(value_after(&original, "-c:v"), "copy");
+        assert_eq!(value_after(&original, "-c:a"), "copy");
+        doc["force_reencode"] = json!(true);
+        let repaired = argv(&run(doc));
+        assert_eq!(value_after(&repaired, "-c:v"), "libx264");
+        assert_eq!(value_after(&repaired, "-c:a"), "aac");
+        assert!(value_after(&repaired, "-vf").contains("tonemap=hable"));
     }
 
     #[test]

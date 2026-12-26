@@ -206,6 +206,9 @@ pub(super) struct StreamCapsQuery {
     /// direct-play-eligible file to a lossless copy-remux session.
     #[serde(default)]
     force_transcode: bool,
+    /// The player could not decode a copied stream and requested a fresh encode.
+    #[serde(default)]
+    force_reencode: bool,
     /// Play through this room-correction profile (see `room::playable_room`
     /// for when it is ignored).
     room_profile: Option<String>,
@@ -224,6 +227,7 @@ impl StreamCapsQuery {
             || self.hls_fmp4_hevc
             || self.dolby_vision
             || self.force_transcode
+            || self.force_reencode
     }
 
     fn to_caps(&self) -> ClientCaps {
@@ -309,6 +313,7 @@ pub(super) struct TranscodeHandoff<'a> {
     /// Forward the client's explicit buffered-delivery request so the
     /// transcoder skips its own DirectPlay short-circuit.
     force_transcode: bool,
+    force_reencode: bool,
     /// Room-correction filters to play the sound through, or why the profile
     /// the client named is not applied. `None` when it named none.
     room: Option<Result<RoomWire, RoomStatus>>,
@@ -367,6 +372,9 @@ impl TranscodeHandoff<'_> {
             "start_secs": self.start_secs,
             "force_transcode": self.force_transcode,
         });
+        if self.force_reencode {
+            body["force_reencode"] = json!(true);
+        }
         if let Some(Ok(room)) = &self.room {
             body["room"] = json!(room);
         }
@@ -470,6 +478,11 @@ pub(super) async fn handoff_to_transcoder(
             "startSecs": start_secs,
             "reason": reason,
         });
+        // Only an ordinary stream copy is eligible for the player's decode
+        // recovery. Older transcoders may omit the plan entirely.
+        if payload["plan"]["video"] == "Copy" {
+            answer["videoCopied"] = json!(true);
+        }
         if let Some(room) = &handoff.room {
             // The transcoder has the last word on what it plays.
             let status = match room {
@@ -687,9 +700,12 @@ pub(super) async fn stream_file(
         // `force_transcode` bypasses the decision: decide() WILL say
         // direct_play for these files, but the client has asked for buffered
         // (HLS) delivery, so the handoff must be explicit.
-        if caps_q.force_transcode || corrected || !decision.direct_play {
+        let force_transcode = caps_q.force_transcode || caps_q.force_reencode;
+        if force_transcode || corrected || !decision.direct_play {
             let reason = if corrected {
                 ROOM_REASON.to_string()
+            } else if caps_q.force_reencode {
+                "client could not decode copied video".to_string()
             } else if caps_q.force_transcode {
                 "client requested buffered delivery".to_string()
             } else {
@@ -707,7 +723,8 @@ pub(super) async fn stream_file(
                         claims: &claims,
                         start_secs: caps_q.start_secs.unwrap_or(0),
                         reason: &reason,
-                        force_transcode: caps_q.force_transcode,
+                        force_transcode,
+                        force_reencode: caps_q.force_reencode,
                         room,
                     };
                     return handoff_to_transcoder(&state, transcoder_url, &handoff).await;
@@ -1331,6 +1348,36 @@ mod tests {
         assert_eq!(body["force_transcode"], true);
         assert_eq!(body["start_secs"], 42);
         handle.abort();
+    }
+
+    #[tokio::test]
+    async fn stream_handoff_recovery_requests_a_reencode_and_only_marks_actual_copies() {
+        for (query, video, copied) in [
+            ("force_transcode=true", json!("Copy"), true),
+            ("force_reencode=true", json!({"EncodeH264": {}}), false),
+        ] {
+            let grant = json!({"sessionId": "hls", "plan": {"video": video}});
+            let seen = Arc::new(tokio::sync::Mutex::new(None));
+            let (base, handle) =
+                spawn_mock_transcoder_capture(grant, StatusCode::OK, seen.clone()).await;
+            let state = test_state_with_transcoder(&base).await;
+            let file = seed_media_file(&state, "/lib/copy.mp4").await;
+            let movie = seed_movie_for_file(&state, file).await;
+            let resp = crate::build_router(state)
+                .oneshot(req("GET", format!(
+                    "/api/media/stream/movie/{movie}?containers=mp4&video_codecs=h264&start_secs=95&{query}"
+                )))
+                .await
+                .unwrap();
+            assert_eq!(resp.status(), StatusCode::OK);
+            let answer = body_json(resp).await;
+            assert_eq!(answer["videoCopied"] == true, copied, "{query}");
+            let sent = seen.lock().await.clone().unwrap();
+            assert_eq!(sent["force_transcode"], true);
+            assert_eq!(sent["force_reencode"] == true, !copied, "{query}");
+            assert_eq!(sent["start_secs"], 95);
+            handle.abort();
+        }
     }
 
     #[tokio::test]
