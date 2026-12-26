@@ -58,8 +58,8 @@ afterEach(async () => {
 async function open(html: string) {
   place(html)
   window.location.hash = `#/screen${++screen}`
-  window.dispatchEvent(new HashChangeEvent('hashchange'))
-  await Promise.resolve()
+  // Deliver the browser's queued navigation once, before early viewer input.
+  await tick(0)
 }
 const HOME = `
   <nav><a id="brand" href="#/home" data-box="40,20,200,40">Brand</a><button id="search" data-box="250,20,120,40">Search</button></nav>
@@ -119,11 +119,67 @@ describe('the opening highlight', () => {
   it('waits for a row that says it is loading, though nothing is in flight', async () => {
     await open(`<main><p id="wait" class="home-shelf__notice" role="status">Loading Continue watching…</p>
       <button id="guide" data-box="900,500,200,40">Channel guide</button></main>`)
-    await tick(900)
+    await tick(2200)
     expect(active()).toBe('BODY')
     el('wait').outerHTML = '<button id="card" data-box="40,200,200,120">Severance</button>'
     await tick(400)
     expect(active()).toBe('card')
+  })
+
+  it('gives a late lazy shelf time to fetch its first catalog before falling back', async () => {
+    await open(`<main><p id="wait" class="home-shelf__notice" role="status">Loading library…</p>
+      <button id="search" style="position:fixed" data-box="300,20,100,40">Search</button></main>`)
+    await tick(2200)
+    // A catalog without media-core has no Continue watching loading row.
+    el('wait').remove()
+    void window.fetch('/api/radarr/api/v3/movie')
+    await tick(800)
+    expect(active()).toBe('BODY')
+    el('search').insertAdjacentHTML('beforebegin', '<button id="card" data-box="40,200,200,120">Arrival</button>')
+    answer.shift()?.(new Response('[]'))
+    await tick(600)
+    expect(active()).toBe('card')
+  })
+
+  it('starts a new wait when pairing becomes Home without a route change', async () => {
+    await open('<main class="tv-pair"><button id="pair" data-box="40,200,200,60">New code</button></main>')
+    await tick(600)
+    expect(active()).toBe('pair')
+    place(`<main><p id="wait" class="home-shelf__notice" role="status">Loading library…</p>
+      <button id="search" data-box="300,20,100,40">Search</button></main>`)
+    await tick(600)
+    expect(active()).toBe('BODY')
+    expect(key('Enter').defaultPrevented).toBe(true)
+    el('wait').outerHTML = '<button id="card" data-box="40,20,200,120">Severance</button>'
+    await tick(400)
+    expect(active()).toBe('card')
+  })
+
+  it('falls back to Retry on a failed shelf, and to navigation on an empty one', async () => {
+    for (const failed of [true, false]) {
+      await open(`<main><p id="wait" class="home-shelf__notice" role="status">Loading…</p>
+        <button id="search" style="position:fixed" data-box="300,20,100,40">Search</button></main>`)
+      await tick(600)
+      el('wait').outerHTML = failed
+        ? '<p class="home-shelf__notice" role="alert"><button id="retry" data-box="40,200,200,60">Retry</button></p>'
+        : '<p>Nothing to jump back into yet</p>'
+      await tick(1800)
+      expect(active()).toBe(failed ? 'retry' : 'search')
+    }
+  })
+
+  it.each(['arrow', 'pointer'])('a viewer’s early %s choice survives late shelves', async (input) => {
+    await open(`<main><p id="wait" class="home-shelf__notice" role="status">Loading…</p>
+      <button id="search" data-box="300,20,100,40">Search</button></main>`)
+    if (input === 'arrow') key('ArrowDown')
+    else {
+      el('search').dispatchEvent(new MouseEvent('mousedown', { bubbles: true }))
+      el('search').focus()
+    }
+    expect(active()).toBe('search')
+    el('wait').outerHTML = '<button id="card" data-tv-autofocus data-box="40,20,200,120">Severance</button>'
+    await tick(5500)
+    expect(active()).toBe('search')
   })
 
   it('settles on what is there after the bounded wait, then stays', async () => {

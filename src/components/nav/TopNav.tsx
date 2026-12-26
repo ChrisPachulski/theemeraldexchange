@@ -1,60 +1,11 @@
 import { useRef } from 'react'
 import type { Route } from '../../lib/router'
 import { useNavTransition } from '../../lib/navTransition'
-import { useAuth } from '../../lib/auth'
-import { useLimits } from '../../lib/hooks/useLimits'
-import { useRatingGate, useSectionAccess } from '../../lib/hooks/usePolicy'
+import { ROUTE_LABEL, useRouteAccess, type NavRoute } from './useRouteAccess'
 import { UserMenu } from '../auth/UserMenu'
-import { PLEX_URL, isPlexUser } from '../../lib/hooks/usePlexLinks'
+import { PLEX_URL } from '../../lib/hooks/usePlexLinks'
 import { EmeraldMark } from '../atmosphere/EmeraldMark'
 import './TopNav.css'
-
-type NavRoute = Exclude<Route, 'home'>
-
-type Tab = {
-  route: NavRoute
-  label: string
-  adminOnly?: boolean
-  iptv?: boolean
-  /** Limits key gating this tab (plan 006 Phase 3): tab hides when the
-   *  matching integration is unconfigured on this install. */
-  needs?: 'sonarrEnabled' | 'radarrEnabled' | 'sabEnabled'
-  /** Policy section gating this tab: hides when the member's policy denies it. */
-  section?: 'live' | 'downloads'
-  /** Default-off Limits key: the tab shows only when the server reports
-   *  that library (an older backend without the field has none). */
-  library?: 'youtubeEnabled' | 'musicEnabled'
-  /** Unrated catalog: hidden from rating-capped profiles (Apple MainView). */
-  unrated?: boolean
-}
-
-const TABS: Tab[] = [
-  { route: 'search', label: 'Search' },
-  { route: 'tv', label: 'TV Shows', needs: 'sonarrEnabled' },
-  { route: 'movies', label: 'Movies', needs: 'radarrEnabled' },
-  { route: 'youtube', label: 'YouTube', library: 'youtubeEnabled', unrated: true },
-  { route: 'music', label: 'Music', library: 'musicEnabled' },
-  // `iptv: true` hides the tab when the server boots with IPTV_DISABLED=1
-  // (contract §13.3 reviewer-insurance gate).
-  { route: 'live', label: 'Live', iptv: true, section: 'live' },
-  { route: 'downloads', label: 'Downloads', needs: 'sabEnabled', section: 'downloads' },
-  // Admin-only, and only on a Plex-backed session: the list reads plex.tv
-  // with the session's Plex token.
-  { route: 'users', label: 'Users', adminOnly: true },
-]
-
-const ROUTE_LABEL: Record<NavRoute, string> = {
-  search: 'Search',
-  tv: 'TV Shows',
-  movies: 'Movies',
-  youtube: 'YouTube',
-  music: 'Music',
-  live: 'Live',
-  downloads: 'Downloads',
-  users: 'Users',
-  review: 'Filter review',
-}
-
 
 type Props = {
   active: Route
@@ -62,39 +13,9 @@ type Props = {
 
 export function TopNav({ active }: Props) {
   const { transitionTo, navigate } = useNavTransition()
-  const { isAdmin, user } = useAuth()
-  const plexUser = isPlexUser(user)
-  const plexAdmin = isAdmin && plexUser
-  const limits = useLimits()
-  const sections = useSectionAccess()
-  const ratingGate = useRatingGate()
-  const iptvEnabled = limits.data?.iptvEnabled !== false // default true on older backends
-  const tabRefs = useRef<Record<NavRoute, HTMLButtonElement | null>>({
-    search: null,
-    tv: null,
-    movies: null,
-    youtube: null,
-    music: null,
-    live: null,
-    downloads: null,
-    users: null,
-    review: null,
-  })
-  const visibleTabs = TABS.filter(
-    (t) =>
-      (!t.adminOnly || plexAdmin) &&
-      (!t.iptv || iptvEnabled) &&
-      (!t.section || sections[t.section]) &&
-      (!t.unrated || !ratingGate.capped) &&
-      // Optional integrations (plan 006 Phase 3): default true so older
-      // backends without the flags keep every tab.
-      (!t.needs ||
-        limits.data?.[t.needs] !== false ||
-        // The media folder fills these two without Sonarr / Radarr.
-        (t.needs !== 'sabEnabled' && limits.data?.mediaEnabled !== false)) &&
-      (!t.library || limits.data?.[t.library] === true) &&
-      t.route !== active,
-  )
+  const { tabs, plexUser } = useRouteAccess()
+  const tabRefs = useRef<Partial<Record<NavRoute, HTMLButtonElement | null>>>({})
+  const visibleTabs = tabs.filter((route) => route !== active)
 
   return (
     <>
@@ -113,7 +34,7 @@ export function TopNav({ active }: Props) {
             removed without losing wayfinding. Sits under EXCHANGE so it
             doesn't compete with the centered nav. */}
         {active !== 'home' && (
-          <span className="top-nav__here">{ROUTE_LABEL[active as NavRoute]}</span>
+          <span className="top-nav__here">{ROUTE_LABEL[active]}</span>
         )}
       </div>
 
@@ -121,30 +42,29 @@ export function TopNav({ active }: Props) {
         {/* Hide the current tab — sitting on TV Shows means the only
             navigation actions are Movies / Downloads / (Users for admins).
             The pill for the page you're already on is wasted space. */}
-        {visibleTabs.map((t) => (
+        {visibleTabs.map((route, i) => (
           <button
-            key={t.route}
+            key={route}
             ref={(node) => {
-              tabRefs.current[t.route] = node
+              tabRefs.current[route] = node
             }}
             type="button"
             role="tab"
             tabIndex={0}
             className="top-nav__tab"
-            onClick={() => transitionTo(t.route)}
+            onClick={() => transitionTo(route)}
             onKeyDown={(e) => {
               if (e.key !== 'ArrowRight' && e.key !== 'ArrowLeft') return
               if (visibleTabs.length < 2) return
               e.preventDefault()
-              const i = visibleTabs.findIndex((x) => x.route === t.route)
               const next =
                 e.key === 'ArrowRight'
                   ? visibleTabs[(i + 1) % visibleTabs.length]
                   : visibleTabs[(i - 1 + visibleTabs.length) % visibleTabs.length]
-              tabRefs.current[next.route]?.focus()
+              tabRefs.current[next]?.focus()
             }}
           >
-            {t.label}
+            {ROUTE_LABEL[route]}
           </button>
         ))}
       </nav>
@@ -156,7 +76,7 @@ export function TopNav({ active }: Props) {
             target="_blank"
             rel="noopener noreferrer"
             className="top-nav__watch"
-            aria-label="Open Plex in a new tab"
+            aria-label="Watch in Plex (opens in a new tab)"
           >
             <EmeraldMark width={18} variant="single" className="top-nav__watch-glyph" />
             <span className="top-nav__watch-label">Watch</span>

@@ -345,7 +345,14 @@ export function InvitesPanel() {
                     <button
                       type="button"
                       className="invites-panel__btn invites-panel__btn--danger"
-                      onClick={() => revokeInv.mutate(inv.code_hash_prefix)}
+                      onClick={() =>
+                        confirm({
+                          title: 'Revoke invite?',
+                          body: `The invite link for “${inv.label || inv.code_hash_prefix}” will stop working immediately. This cannot be undone.`,
+                          confirmLabel: 'Revoke',
+                          onConfirm: () => revokeInv.mutateAsync(inv.code_hash_prefix),
+                        })
+                      }
                       disabled={revokeInv.isPending}
                     >
                       Revoke

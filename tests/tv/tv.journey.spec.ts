@@ -3,7 +3,7 @@ import path from 'path'
 import { pathToFileURL } from 'url'
 import { test, expect, type Page } from '@playwright/test'
 import { REGULAR_USER } from '../e2e/helpers/mockApi'
-import { installTvMocks, json } from './fixtures'
+import { EMPTY_TONIGHT, installTvMocks, json, liveFavorites } from './fixtures'
 import { pickSubtitle, Remote } from './remote'
 
 // Remote-only journeys through TV mode (`?tv=1`) at 1920x1080 against the
@@ -93,8 +93,27 @@ test('pair by link code: a signed-out TV shows a large code, polls, and stores t
   await expect.poll(() => polls.length).toBeGreaterThan(0)
   expect(polls[0]).toEqual({ code: 'WMKS7CYZ', device_id: starts[0].device_id })
 
+  // Pairing replaces the screen without a hash change. Hold the lazy chunk
+  // past the normal settling window, before a shelf can issue even one API call.
+  let release!: () => void
+  const held = new Promise<void>((resolve) => { release = resolve })
+  await page.route('**/src/components/home/HomeShelves.tsx*', async (r) => {
+    await held
+    await r.fallback()
+  })
   claimed = true // a member approves the code on their phone
-  await expect(page.getByRole('region', { name: 'Continue watching' })).toBeVisible({ timeout: 15_000 })
+  const first = page.getByRole('region', { name: 'Continue watching' }).getByRole('button').first()
+  try {
+    await expect(page.getByRole('navigation', { name: 'Sections' })).toBeVisible({ timeout: 15_000 })
+    await page.waitForTimeout(1800)
+    await expect(first).toHaveCount(0)
+    await page.keyboard.press('Enter')
+    expect(await page.evaluate(() => document.activeElement === document.body)).toBe(true)
+  } finally {
+    release()
+  }
+  await expect(first).toBeFocused()
+  expect(await route(page)).toBe('')
   expect(await page.evaluate(() => window.localStorage.getItem('eex.deviceToken'))).toBe('device-token-1')
   expect(authorized.at(-1)).toBe('Bearer device-token-1')
 
@@ -329,6 +348,8 @@ test('the TV build boots from file:// and pairs against a server it is not same-
       return reply(claimed ? { status: 'authorized', token: 'packaged-token', server_id: 's', user: REGULAR_USER } : { status: 'pending' })
     }
     if (p === '/api/limits') return reply({ maxMovieGb: 10, maxSeasonGb: 25 })
+    if (p === '/api/iptv/favorites') return reply(liveFavorites([]))
+    if (p === '/api/tonight') return reply(EMPTY_TONIGHT)
     if (p.endsWith('/queue')) return reply({ page: 1, pageSize: 200, totalRecords: 0, records: [] })
     if (p.includes('/api/v3/')) return reply([])
     return reply({ items: [] })
@@ -346,6 +367,10 @@ test('the TV build boots from file:// and pairs against a server it is not same-
   // Paired: the packaged client reloads itself with the token in place.
   await expect(page.getByLabel(/^Link code/)).toHaveCount(0, { timeout: 15_000 })
   await expect(page.getByRole('button', { name: /^Account/ })).toBeVisible()
+  // The header appears before the lazy shelves. Wait for the responses to
+  // render so a malformed Tonight or favorites reply cannot escape this test.
+  await expect(page.getByText('Nothing to jump back into yet')).toBeVisible()
+  await expect(page.getByRole('region', { name: 'On now' }).getByRole('button', { name: 'Channel guide' })).toBeFocused()
   expect(await page.evaluate(() => window.localStorage.getItem('eex.deviceToken'))).toBe('packaged-token')
   // The bundle is the legacy (SystemJS, non-module) one and its colours are static.
   expect(await page.evaluate(() => document.querySelectorAll('script[type=module]').length)).toBe(0)

@@ -744,13 +744,19 @@ const promptsSeen = new WeakSet<Element>()
 // sheet opens, focus is parked on a neutral place (nothing focused on a
 // screen, the sheet's own box in a sheet: no ring, OK does nothing, arrows
 // work) until its content has arrived: no API call in flight and a short
-// quiet after the last one. Then, or after SETTLE_MS at the latest, the
-// highlight is placed once. From then on only the viewer moves it; if the
+// quiet after the last one. Explicit loading states get a longer bound than
+// background traffic, so a slow first row can arrive before the highlight
+// is placed once. From then on only the viewer moves it; if the
 // control it is on goes away, the nearest sensible control takes over.
 const SETTLE_MS = 1500
+const LOADING_LIMIT_MS = 5000
 const HOLD_MS = 200
-const ROW_LOADING_SEL = 'main .home-shelf__notice[role="status"]'
-type Pending = { key: string; since: number; choice: HTMLElement | null; seen: boolean }
+const ROW_LOADING_SEL = [
+  'main > .loading-pulse[role="status"]',
+  'main .home-shelf__notice[role="status"]',
+  'main p.iptv-tab__status[role="status"]',
+].join(',')
+type Pending = { key: string; since: number; lastLoading?: number; choice: HTMLElement | null; seen: boolean }
 let pending: Pending | null = null
 let scopeKey = ''
 let routePending = false
@@ -816,7 +822,12 @@ function resolvePending(scope: HTMLElement | null): boolean {
   // A page that says one of its rows is still loading is not quiet, however
   // long the gap between two requests: the row on its way may be the first.
   const loading = !scope && !!document.querySelector(ROW_LOADING_SEL)
-  const ready = waited >= SETTLE_MS || (waited >= HOLD_MS && !loading && apiQuiet(now, 250, pending.since))
+  // A late chunk can start its first requests as its placeholder disappears.
+  // Give those reads the normal settling window within the screen's hard limit.
+  if (loading) pending.lastLoading = now
+  const settled = now - (pending.lastLoading ?? pending.since) >= SETTLE_MS
+  const ready = waited >= LOADING_LIMIT_MS ||
+    (!loading && (settled || (waited >= HOLD_MS && apiQuiet(now, 250, pending.since))))
   let target: HTMLElement | null
   if (scope) {
     if (!ready) return false
@@ -895,7 +906,7 @@ function settleFocus() {
     else if (!resolvePending(scope)) {
       // Not ready: look again shortly (an answer landing changes nothing in
       // the DOM by itself), until the bounded wait is over.
-      if (!pending.seen || Date.now() - pending.since < SETTLE_MS + 400) pollTimer = window.setTimeout(settleFocus, 100)
+      if (!pending.seen || Date.now() - pending.since < LOADING_LIMIT_MS + 400) pollTimer = window.setTimeout(settleFocus, 100)
       return
     } else return
   }
@@ -977,8 +988,23 @@ export function installRemote() {
     },
     true,
   )
-  for (const type of ['pointerdown', 'mousedown']) document.addEventListener(type, () => (pending = null), true)
+  const onPointer = () => {
+    pending = null
+    if (!topOverlay()) routePending = false
+  }
+  for (const type of ['pointerdown', 'mousedown']) document.addEventListener(type, onPointer, true)
+  let screen = document.querySelector('main')
   new MutationObserver(() => {
+    // Hosted pairing replaces the whole screen without changing the hash.
+    // Give the new screen its own wait, even if pairing already had focus.
+    if (!screen?.isConnected) {
+      const next = document.querySelector('main')
+      if (screen && next) {
+        routePending = true
+        userActed = false
+      }
+      if (next) screen = next
+    }
     // A sheet appearing or going is acted on at once, not after the debounce.
     if (document.querySelectorAll(OVERLAY_SEL).length !== overlayCount) settleFocus()
     else scheduleEnsure()

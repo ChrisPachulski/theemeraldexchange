@@ -11,9 +11,7 @@ import { ReplayButton } from './components/nav/ReplayButton'
 import { LinkDeviceModal } from './components/auth/LinkDeviceModal'
 import { clearPendingLinkCode, readPendingLinkCode } from './lib/linkFragment'
 import { AuthProvider, useAuth, useSetupStatus } from './lib/auth'
-import { isPlexUser } from './lib/hooks/usePlexLinks'
-import { useLimits } from './lib/hooks/useLimits'
-import { useRatingGate, useSectionAccess } from './lib/hooks/usePolicy'
+import { useRouteAccess } from './components/nav/useRouteAccess'
 import { apiBaseConfigured } from './lib/api/base'
 import { isTvMode } from './tv/mode'
 import { packagedSignedOut } from './tv/packaged'
@@ -102,50 +100,11 @@ function Shell() {
   // in sessionStorage; open the claim modal once the member is signed in.
   const [linkCode, setLinkCode] = useState<string | null>(() => readPendingLinkCode())
   const { isAdmin, user } = useAuth()
-  const limits = useLimits()
-  const sections = useSectionAccess()
-  const ratingGate = useRatingGate()
-  // The Users tab is admin-only. Non-admins who land on /users via a
-  // stale link get bounced home rather than seeing an error page.
-  // The family-filter review (#/review) is admin-only the same way.
-  // The Live tab is gated by IPTV_DISABLED — bounce on stale links too
-  // (the route still exists in the enum so old bookmarks don't 404 the
-  // SPA itself; they just round-trip to home).
-  // Optional integrations (plan 006 Phase 3): a tab whose backing service
-  // is unconfigured bounces home, same as the IPTV gate.
-  // A member's policy can also deny Live or Downloads (those calls 403),
-  // and the Users list reads plex.tv with the session's Plex token, so
-  // only a Plex-backed admin session can load it.
-  const usersOk = isAdmin && isPlexUser(user)
-  const liveOk = limits.data?.iptvEnabled !== false && sections.live
-  const sonarrEnabled = limits.data?.sonarrEnabled !== false
-  const radarrEnabled = limits.data?.radarrEnabled !== false
-  const mediaEnabled = limits.data?.mediaEnabled !== false
-  const downloadsOk = limits.data?.sabEnabled !== false && sections.downloads
-  // Library tabs default OFF, so wait for the real /api/limits before
-  // bouncing a deep link (the placeholder would always say "off"). YouTube is
-  // an unrated catalog, so a rating-capped profile never gets it (Apple MainView).
-  const youtubeOff = ratingGate.capped || (!limits.isPlaceholderData && limits.data?.youtubeEnabled !== true)
-  const musicOff = !limits.isPlaceholderData && limits.data?.musicEnabled !== true
+  const { access, sonarrEnabled, radarrEnabled } = useRouteAccess()
+  const blocked = access[route] === false
   useEffect(() => {
-    if (route === 'users' && !usersOk) navigate('home')
-    if (route === 'review' && !isAdmin) navigate('home')
-    if (route === 'live' && !liveOk) navigate('home')
-    if (route === 'tv' && !sonarrEnabled && !mediaEnabled) navigate('home')
-    if (route === 'movies' && !radarrEnabled && !mediaEnabled) navigate('home')
-    if (route === 'downloads' && !downloadsOk) navigate('home')
-    if (route === 'youtube' && youtubeOff) navigate('home')
-    if (route === 'music' && musicOff) navigate('home')
-  }, [route, isAdmin, usersOk, liveOk, sonarrEnabled, radarrEnabled, mediaEnabled, downloadsOk, youtubeOff, musicOff, navigate])
-  const blocked =
-    (route === 'users' && !usersOk) ||
-    (route === 'review' && !isAdmin) ||
-    (route === 'live' && !liveOk) ||
-    (route === 'tv' && !sonarrEnabled && !mediaEnabled) ||
-    (route === 'movies' && !radarrEnabled && !mediaEnabled) ||
-    (route === 'downloads' && !downloadsOk) ||
-    (route === 'youtube' && youtubeOff) ||
-    (route === 'music' && musicOff)
+    if (blocked) navigate('home')
+  }, [blocked, navigate])
   const effectiveRoute: Route = blocked ? 'home' : route
   // "/" opens Search from anywhere but a text field (Plex web's shortcut).
   const openSearch = useEffectEvent(() => navigate('search'))

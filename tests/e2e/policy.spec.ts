@@ -54,9 +54,11 @@ test('a restricted member loses denied sections and their routes', async ({ page
   const sections = page.getByRole('navigation', { name: 'Sections' })
   await expect(sections.getByRole('button', { name: 'Movies' })).toBeVisible()
   await expect(sections.getByRole('button', { name: 'Live' })).toHaveCount(0)
-  await expect(sections.getByRole('button', { name: 'Downloader' })).toHaveCount(0)
+  await expect(sections.getByRole('button', { name: 'Downloads' })).toHaveCount(0)
 
   await page.goto('/#/live')
+  await expect(page).toHaveURL(/#\/home$/)
+  await page.goto('/#/downloads')
   await expect(page).toHaveURL(/#\/home$/)
 
   await page.goto('/#/movies')
@@ -64,6 +66,56 @@ test('a restricted member loses denied sections and their routes', async ({ page
   await expect(page.getByRole('tab', { name: 'TV Shows' })).toBeVisible()
   await expect(page.getByRole('tab', { name: 'Live' })).toHaveCount(0)
   await expect(page.getByRole('tab', { name: 'Downloads' })).toHaveCount(0)
+})
+
+test('media-only navigation keeps local libraries and hides disabled services everywhere', async ({ page }) => {
+  await setup(page, { ...REGULAR_USER, sub: 'local:viewer' }, OPEN)
+  await page.route('**/api/limits', (route) => route.fulfill(json({
+    ...LIMITS, mediaEnabled: true, sonarrEnabled: false, radarrEnabled: false, iptvEnabled: false, sabEnabled: false,
+  })))
+  await page.route('**/api/media/**', (route) => route.fulfill(json({ items: [], total: 0 })))
+  await page.goto('/#/home')
+  const sections = page.getByRole('navigation', { name: 'Sections' })
+  await expect(sections.getByRole('button')).toHaveText(['Search', 'TV Shows', 'Movies'])
+
+  await sections.getByRole('button', { name: 'Movies' }).click()
+  await expect(page.getByText('No movies in your media folder yet.')).toBeVisible()
+  const primary = page.getByRole('tablist', { name: 'Primary' })
+  await expect(primary.getByRole('tab')).toHaveText(['Search', 'TV Shows'])
+  await primary.getByRole('tab', { name: 'TV Shows' }).click()
+  await expect(page.getByText('No shows in your media folder yet.')).toBeVisible()
+  for (const route of ['live', 'downloads']) {
+    await page.goto('/#/' + route)
+    await expect(page).toHaveURL(/#\/home$/)
+  }
+})
+
+test('without a local library only the configured catalog is offered', async ({ page }) => {
+  await setup(page, REGULAR_USER, OPEN)
+  await page.route('**/api/limits', (route) => route.fulfill(json({
+    ...LIMITS, mediaEnabled: false, sonarrEnabled: false, sabEnabled: false,
+  })))
+  await page.goto('/#/home')
+  const sections = page.getByRole('navigation', { name: 'Sections' })
+  await expect(sections.getByRole('button')).toHaveText(['Search', 'Movies', 'Live'])
+  await page.goto('/#/tv')
+  await expect(page).toHaveURL(/#\/home$/)
+})
+
+test('admin preview drops admin-only destinations and keeps the configured member tabs', async ({ page }) => {
+  await setup(page, ADMIN_USER, OPEN)
+  await page.route('**/api/limits', (route) => route.fulfill(json({ ...LIMITS, musicEnabled: true, youtubeEnabled: true })))
+  await page.goto('/#/home')
+  const sections = page.getByRole('navigation', { name: 'Sections' })
+  const labels = ['TV Shows', 'Movies', 'YouTube', 'Music', 'Live', 'Downloads']
+  await expect(sections.getByRole('button')).toHaveText(['Search', ...labels, 'Users'])
+  await page.getByRole('button', { name: ADMIN_USER.username, exact: true }).click()
+  await page.getByRole('switch', { name: 'View as user' }).click()
+  await expect(sections.getByRole('button')).toHaveText(['Search', ...labels])
+  await page.goto('/#/users')
+  await expect(page).toHaveURL(/#\/home$/)
+  await page.goto('/#/search')
+  await expect(page.getByRole('tablist', { name: 'Primary' }).getByRole('tab')).toHaveText(labels)
 })
 
 test('a rating cap filters search and library, withholds the strip, and arr deny drops Add', async ({ page }) => {

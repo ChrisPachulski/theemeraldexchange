@@ -28,6 +28,10 @@ async function setup(page: Page, user: MockUser) {
 
 test('a Plex member gets a Play in Plex deep link and the Watch link', async ({ page }) => {
   await setup(page, REGULAR_USER)
+  const watch = page.getByRole('link', { name: /^Watch.*Plex.*new tab/ })
+  await page.goto('/#/home')
+  await expect(watch).toHaveAttribute('href', 'https://app.plex.tv/desktop')
+  await expect(watch).toHaveAttribute('target', '_blank')
   await page.goto('/#/movies/7')
 
   const play = page.getByRole('dialog', { name: 'The Matrix' }).getByRole('link', { name: 'Play in Plex ->' })
@@ -36,10 +40,7 @@ test('a Plex member gets a Play in Plex deep link and the Watch link', async ({ 
     'https://app.plex.tv/desktop/index.html#!/server/srv-1/details?key=%2Flibrary%2Fmetadata%2F42',
   )
   await expect(play).toHaveAttribute('target', '_blank')
-  await expect(page.getByRole('link', { name: 'Open Plex in a new tab' })).toHaveAttribute(
-    'href',
-    'https://app.plex.tv/desktop',
-  )
+  await expect(watch).toHaveAttribute('href', 'https://app.plex.tv/desktop')
 })
 
 test('a member who signed in another way sees no Plex affordance', async ({ page }) => {
@@ -52,6 +53,6 @@ test('a member who signed in another way sees no Plex affordance', async ({ page
 
   await expect(page.getByRole('dialog', { name: 'The Matrix' })).toBeVisible()
   await expect(page.getByRole('link', { name: 'Play in Plex ->' })).toHaveCount(0)
-  await expect(page.getByRole('link', { name: 'Open Plex in a new tab' })).toHaveCount(0)
+  await expect(page.getByRole('link', { name: /Plex/ })).toHaveCount(0)
   expect(plexCalls).toEqual([])
 })
