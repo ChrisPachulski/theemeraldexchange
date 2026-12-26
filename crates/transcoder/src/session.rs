@@ -396,6 +396,18 @@ struct Session {
     /// with the exact seek (`ArgSpec::keyframe_secs`); `None` for every other
     /// spawn. A damage repair counts on from here.
     keyframe_secs: Option<f64>,
+    /// `-hls_time` of the CURRENT child when it is not the default: a copy
+    /// that cuts at every keyframe to write the playlist's segments (see
+    /// [`SessionManager::grid_start`]).
+    hls_secs: Option<f64>,
+    /// The resume offset the whole-title copy playlist a client holds was made
+    /// for. The playlist is not read again, so it is made for this offset
+    /// every time and a backfill starts on ITS segments, wherever the encoder
+    /// has been restarted since. Cleared by a seek the client asks for.
+    playlist_start_secs: Option<u64>,
+    /// The playlist segment a backfill wants the next restart to start with;
+    /// taken (cleared) by that restart.
+    backfill_segment: Option<u64>,
     /// First segment number (`-start_number`) of the CURRENT ffmpeg child.
     /// 0 for the initial spawn; each respawn advances it past the furthest
     /// segment already written so numbering stays monotonic for the session's
@@ -1289,6 +1301,14 @@ struct GridStart {
     /// Copy-remux resume only: the source time of the keyframe that segment
     /// starts on, which the copied video must start on too.
     keyframe_secs: Option<f64>,
+    /// Copy-remux only: `-hls_time` when the default would not write the
+    /// playlist's segments from here on.
+    hls_secs: Option<f64>,
+}
+
+/// `Some` for a copy that must not cut with the default `-hls_time`.
+fn off_default_hls_secs(hls_secs: f64) -> Option<f64> {
+    (hls_secs != f64::from(crate::args::HLS_SEGMENT_SECS)).then_some(hls_secs)
 }
 
 /// Shared, cheap-to-clone manager (Arc'd map + config).
@@ -1681,6 +1701,7 @@ impl SessionManager {
         client_max_kbps: Option<u32>,
         media_kind: &str,
         start_number: u64,
+        hls_secs: Option<f64>,
     ) -> Result<Child, StartError> {
         let dir_str = dir.to_string_lossy();
         // Full-hardware VAAPI decode is gated on: the resolved encoder being
@@ -1692,7 +1713,7 @@ impl SessionManager {
         // shared helper is also what the CPU-cap accounting keys on, so they
         // cannot drift.
         let hw_decode = self.uses_full_hw_pipeline(plan, source_codec, source_profile);
-        let args = ffmpeg_args_for(&ArgSpec {
+        let mut args = ffmpeg_args_for(&ArgSpec {
             plan,
             input: opts_input,
             session_dir: &dir_str,
@@ -1709,6 +1730,9 @@ impl SessionManager {
             source_odd_size,
             start_millis,
         });
+        if let Some(hls_secs) = hls_secs {
+            crate::args::set_hls_time(&mut args, hls_secs);
+        }
         let mut cmd = match launch::command(Tool::Ffmpeg, &self.ffmpeg_bin, &args) {
             Ok(cmd) => cmd,
             Err(e) => {
@@ -2192,9 +2216,9 @@ impl SessionManager {
                 opts.start_secs,
             )
             .await;
-        let (eff_start, eff_start_number, keyframe_secs) =
-            grid.as_ref().map_or((opts.start_secs, 0, None), |g| {
-                (g.secs, g.number, g.keyframe_secs)
+        let (eff_start, eff_start_number, keyframe_secs, hls_secs) =
+            grid.as_ref().map_or((opts.start_secs, 0, None, None), |g| {
+                (g.secs, g.number, g.keyframe_secs, g.hls_secs)
             });
 
         let child = self
@@ -2214,6 +2238,7 @@ impl SessionManager {
                 opts.client_max_kbps,
                 &opts.media_kind,
                 eff_start_number,
+                hls_secs,
             )
             .await
             .inspect_err(|_| self.abort_sidecars(&session_id))?;
@@ -2254,6 +2279,9 @@ impl SessionManager {
             repair_resume_secs: None,
             start_millis: 0,
             keyframe_secs,
+            hls_secs,
+            playlist_start_secs: None,
+            backfill_segment: None,
             on_grid: grid.is_some(),
             start_number: eff_start_number,
             fill_missing_ts: false,
@@ -2337,10 +2365,11 @@ impl SessionManager {
     /// most one segment early — imperceptible.
     ///
     /// COPY-remux: segments are cut at the source's RAGGED keyframes. The same
-    /// `vod_manifest::copy_resume_base` the manifest uses maps the offset to
+    /// `vod_manifest::copy_grid` the manifest uses maps the offset to
     /// (start_idx, base) on the full-title cut grid; we spawn `-ss base` +
     /// `-start_number start_idx` so the suffix segments land at their absolute
-    /// slots. `base` is a fractional keyframe PTS; stored truncated it would
+    /// slots, with the `-hls_time` that makes them the segments the manifest
+    /// lists. `base` is a fractional keyframe PTS; stored truncated it would
     /// re-derive a SMALLER index (the helper picks the largest bound <= start),
     /// so the session keeps its CEIL — it sits in [base, next_bound) and
     /// round-trips to the same start_idx. ffmpeg is NOT given that: `-ss` with
@@ -2363,6 +2392,7 @@ impl SessionManager {
                 secs: 0,
                 number: 0,
                 keyframe_secs: None,
+                hls_secs: None,
             });
         }
         if plan.reencodes_video() {
@@ -2371,23 +2401,60 @@ impl SessionManager {
                 secs: n * u64::from(crate::args::HLS_SEGMENT_SECS),
                 number: n,
                 keyframe_secs: None,
+                hls_secs: None,
             });
         }
         let total = duration_secs.filter(|d| *d > 0)? as f64;
         let kf = crate::keyframes::load(&self.cache_root, std::path::Path::new(input))
             .await
             .filter(|kf| !kf.is_empty())?;
-        let (start_idx, base) = crate::vod_manifest::copy_resume_base(&kf, total, start_secs);
+        let grid = crate::vod_manifest::copy_grid(&kf, total, start_secs);
+        let base = grid.starts[grid.first as usize];
+        Some(
+            self.copy_grid_start(input, grid.first, base, grid.hls_secs)
+                .await,
+        )
+    }
+
+    /// A copy that starts with segment `number`, on the keyframe at `base`.
+    async fn copy_grid_start(
+        &self,
+        input: &str,
+        number: u64,
+        base: f64,
+        hls_secs: f64,
+    ) -> GridStart {
         // Segment 0 starts with the file, not on a keyframe to seek to; and a
         // file stamped before zero keeps the whole-second seek.
-        let exact = start_idx > 0
+        let exact = number > 0
             && crate::keyframes::exact_seek_trusted(&self.cache_root, std::path::Path::new(input))
                 .await;
-        Some(GridStart {
+        GridStart {
             secs: base.ceil() as u64,
-            number: start_idx,
+            number,
             keyframe_secs: exact.then_some(base),
-        })
+            hls_secs: off_default_hls_secs(hls_secs),
+        }
+    }
+
+    /// Where a copy-remux restarts to write segment `index` of the playlist
+    /// made for `playlist_start` (a backfill). Not [`grid_start`](Self::grid_start)
+    /// from the segment's whole second: two segments can start within one
+    /// second, and after the resume point the playlist's segments need not be
+    /// the full-title ones (see `vod_manifest::copy_grid`). `None` without the
+    /// keyframe map or the duration, or past the last segment.
+    async fn backfill_start(
+        &self,
+        input: &str,
+        duration_secs: Option<i64>,
+        playlist_start: u64,
+        index: u64,
+    ) -> Option<GridStart> {
+        let total = duration_secs.filter(|d| *d > 0)? as f64;
+        let kf = crate::keyframes::load(&self.cache_root, std::path::Path::new(input)).await?;
+        let (base, hls_secs) =
+            crate::vod_manifest::copy_segment_root(&kf, total, playlist_start, index)?;
+        Some(self.copy_grid_start(input, index, base, hls_secs).await)
     }
 
     /// Title time, in seconds, of the first frame a session plays. A resume
@@ -2412,10 +2479,10 @@ impl SessionManager {
     /// Produce a segment a native client asks for that the running encoder will
     /// never write: one before its first segment (a scrub back past the resume
     /// point) or far past its frontier (a jump ahead). The synthesized manifest
-    /// lists the whole title, so these are legitimate requests; re-encode from
-    /// that segment via [`seek`](Self::seek). Returns whether a backfill started.
+    /// lists the whole title, so these are legitimate requests; restart the
+    /// encoder on that segment. Returns whether a backfill started.
     pub async fn backfill(&self, id: &str, index: u64) -> bool {
-        let Some((dir, first, plan, input, duration)) =
+        let Some((dir, first, plan, input, duration, playlist_start)) =
             self.sessions.lock().await.get(id).and_then(|s| {
                 s.on_grid.then(|| {
                     (
@@ -2424,6 +2491,7 @@ impl SessionManager {
                         s.plan.clone(),
                         s.input_path.clone(),
                         s.duration_secs,
+                        s.playlist_start_secs.unwrap_or(s.start_secs),
                     )
                 })
             })
@@ -2436,30 +2504,28 @@ impl SessionManager {
         if index >= first && index <= frontier + BACKFILL_AHEAD_SEGMENTS {
             return false;
         }
-        let secs = if plan.reencodes_video() {
-            index * u64::from(crate::args::HLS_SEGMENT_SECS)
-        } else {
-            let total = match duration.filter(|d| *d > 0) {
-                Some(d) => d as f64,
-                None => return false,
-            };
-            let Some(kf) =
-                crate::keyframes::load(&self.cache_root, std::path::Path::new(&input)).await
-            else {
-                return false;
-            };
-            // Floor: grid_start maps it to this segment's bound or the one
-            // before, so the requested segment is produced either way.
-            match crate::vod_manifest::copy_segment_start(&kf, total, index) {
-                Some(start) => start as u64,
-                None => return false,
-            }
-        };
+        // A copy-remux restarts on the keyframe the CLIENT's playlist starts
+        // the segment on (see backfill_start); the lookup here only refuses a
+        // segment that playlist does not have.
+        let copy = !plan.reencodes_video();
+        if copy
+            && self
+                .backfill_start(&input, duration, playlist_start, index)
+                .await
+                .is_none()
+        {
+            return false;
+        }
         if !self.backfilling.lock().await.insert(id.to_string()) {
             return false; // another request's backfill is already re-encoding
         }
-        tracing::info!(session = %id, segment = index, secs, "backfilling a segment off the encoder's range");
-        let started = self.seek(id, secs).await;
+        tracing::info!(session = %id, segment = index, "backfilling a segment off the encoder's range");
+        let started = if copy {
+            self.restart(id, |s| s.backfill_segment = Some(index)).await
+        } else {
+            self.seek(id, index * u64::from(crate::args::HLS_SEGMENT_SECS))
+                .await
+        };
         self.backfilling.lock().await.remove(id);
         started
     }
@@ -2468,12 +2534,24 @@ impl SessionManager {
         if let Some(done) = self.preencoded_seek(id, to_secs).await {
             return done;
         }
+        self.restart(id, |s| {
+            s.start_secs = to_secs;
+            // The client asked for another timeline and reads its playlist again.
+            s.playlist_start_secs = None;
+            s.backfill_segment = None;
+        })
+        .await
+    }
+
+    /// Have the supervisor restart the session's ffmpeg once `change` has said
+    /// where (see [`respawn`](Self::respawn)); whether the new child started.
+    async fn restart(&self, id: &str, change: impl FnOnce(&mut Session)) -> bool {
         let ctl = {
             let mut guard = self.sessions.lock().await;
             let Some(s) = guard.get_mut(id) else {
                 return false;
             };
-            s.start_secs = to_secs;
+            change(s);
             s.last_seen = now_secs();
             s.ctl.clone()
         };
@@ -2638,7 +2716,9 @@ impl SessionManager {
                 s.plan.reencodes_video(),
                 fmp4,
                 s.duration_secs.filter(|d| *d > 0),
-                s.start_secs,
+                // A playlist already handed out is made for the same offset
+                // again, whatever a backfill has done to the encoder since.
+                s.playlist_start_secs.unwrap_or(s.start_secs),
                 s.input_path.clone(),
                 s.crash_junctions.clone(),
                 s.on_grid,
@@ -2675,6 +2755,7 @@ impl SessionManager {
                     && let Some(s) = self.sessions.lock().await.get_mut(id)
                 {
                     s.whole_title_playlist_served = true;
+                    s.playlist_start_secs.get_or_insert(start_secs);
                 }
                 list
             }
@@ -4069,9 +4150,11 @@ impl SessionManager {
             fill_missing_ts,
             retry_untimed,
             start_millis,
+            prev_hls_secs,
+            backfill,
         ) = {
-            let guard = self.sessions.lock().await;
-            let Some(s) = guard.get(id) else {
+            let mut guard = self.sessions.lock().await;
+            let Some(s) = guard.get_mut(id) else {
                 return Respawn::Gone;
             };
             (
@@ -4092,14 +4175,35 @@ impl SessionManager {
                 // Decided when the exit was seen (begin_untimed_retry).
                 s.restart_refused,
                 s.start_millis,
+                s.hls_secs,
+                // A backfill names the playlist segment to start with; only
+                // the restart it asked for may take it.
+                match mode {
+                    RespawnMode::Seek => s
+                        .backfill_segment
+                        .take()
+                        .map(|index| (s.playlist_start_secs.unwrap_or(s.start_secs), index)),
+                    RespawnMode::Crash => None,
+                },
             )
         };
         let crash = matches!(mode, RespawnMode::Crash);
         let retry_untimed = crash && retry_untimed;
         let mut keyframe_secs = None;
+        let mut hls_secs = None;
+        let grid = if crash {
+            None
+        } else if let Some((playlist_start, index)) = backfill {
+            self.backfill_start(&input, duration_secs, playlist_start, index)
+                .await
+        } else {
+            self.grid_start(&plan, &input, duration_secs, start_secs)
+                .await
+        };
         let (start_arg, next_number, spawn_secs, on_grid) = if retry_untimed {
             // Nothing was written, so there is no position to resume from:
-            // the same stretch again, numbered as it was.
+            // the same stretch again, numbered and cut as it was.
+            hls_secs = prev_hls_secs;
             (prev_number, prev_number, start_secs, None)
         } else if crash {
             let (start_arg, next) = crash_resume(&dir, prev_number, id).await;
@@ -4114,12 +4218,10 @@ impl SessionManager {
                 ),
                 None,
             )
-        } else if let Some(g) = self
-            .grid_start(&plan, &input, duration_secs, start_secs)
-            .await
-        {
+        } else if let Some(g) = grid {
             // A seek lands on the same absolute grid the native manifest lists.
             keyframe_secs = g.keyframe_secs;
+            hls_secs = g.hls_secs;
             (g.number, g.number, g.secs, Some(true))
         } else {
             // No grid (copy-remux without a keyframe map): number past
@@ -4145,6 +4247,7 @@ impl SessionManager {
             s.start_secs = spawn_secs;
             s.start_millis = start_millis;
             s.keyframe_secs = keyframe_secs;
+            s.hls_secs = hls_secs;
             s.start_number = next_number;
             s.repair_resume_secs = None;
             s.restart_refused = false;
@@ -4194,6 +4297,7 @@ impl SessionManager {
                 client_max_kbps,
                 &media_kind,
                 start_arg,
+                hls_secs,
             )
             .await
         {
@@ -6993,11 +7097,11 @@ mod tests {
         let began = mgr.sessions.lock().await[&id].keyframe_secs;
         assert_eq!(began.map(|k| (k * 1000.0).round() as i64), Some(4021));
         // The native manifest is on the same timeline: 12 s from 0, six
-        // segments, resuming in the third.
+        // segments, resuming in the third, [4.021, 6.021).
         let manifest = mgr.vod_manifest(&id).await.expect("a finite manifest");
         assert_eq!(manifest.matches("#EXTINF:").count(), 6, "{manifest}");
         assert!(
-            manifest.contains("#EXT-X-START:TIME-OFFSET=4.021"),
+            manifest.contains("#EXT-X-START:TIME-OFFSET=5.021"),
             "{manifest}"
         );
         mgr.stop(&id).await;
@@ -7497,6 +7601,185 @@ mod tests {
             "30",
             "{args:?}"
         );
+        mgr.stop(&id).await;
+    }
+
+    // 2026-12-26: a UHD copy resumed at 3964 s. The player asked for a segment
+    // before the resume point, the restart went to the whole second below its
+    // start (3929.30 s gave 3929 s, inside the segment BEFORE), and from there
+    // on every file held the stretch the playlist gives the next number.
+    #[tokio::test]
+    async fn a_copy_backfill_starts_on_the_segment_the_clients_playlist_lists() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mgr = manager_with_stub(&tmp, write_stub(tmp.path(), "run"));
+        let input = tmp.path().join("ragged.mkv");
+        std::fs::write(&input, b"x").unwrap();
+        // Seconds apart, some closer together than one segment: from 0 every
+        // keyframe after the first starts a segment.
+        crate::keyframes::seed_for_test(
+            &mgr.cache_root,
+            &input,
+            vec![0.0, 10.0, 12.0, 13.2, 18.0, 26.0, 27.5, 30.0],
+        )
+        .await;
+        let id = mgr
+            .start(StartOpts {
+                start_secs: 27,
+                duration_secs: Some(32),
+                ..opts(input.to_str().unwrap())
+            })
+            .await
+            .unwrap();
+        let dir = mgr.manifest_path(&id).await.unwrap();
+        let dir = dir.parent().unwrap();
+        let args = wait_for_args(&dir.join("args.txt"), |_| true).await;
+        // Segment 5 starts at 26 s and ends at the keyframe at 27.5 s, which a
+        // copy started at 26 s only cuts at when it cuts at every keyframe.
+        assert_eq!(arg_after(&args, "-ss"), Some("25.998"), "{args:?}");
+        assert_eq!(arg_after(&args, "-start_number"), Some("5"), "{args:?}");
+        assert_eq!(arg_after(&args, "-hls_time"), Some("0.001"), "{args:?}");
+        let playlist = mgr.vod_manifest(&id).await.expect("a whole-title playlist");
+        let listed: Vec<&str> = playlist
+            .lines()
+            .filter_map(|l| l.strip_prefix("#EXTINF:"))
+            .collect();
+        assert_eq!(
+            listed,
+            [
+                "10.000000,",
+                "2.000000,",
+                "1.200000,",
+                "4.800000,",
+                "8.000000,",
+                "1.500000,",
+                "2.500000,",
+                "2.000000,"
+            ],
+            "the segments a play from the start lists"
+        );
+
+        // Segment 3 is [13.2, 18): the copy restarts on that keyframe, under
+        // that number, and cuts at 18, 26, 27.5 and 30 s as the list says.
+        std::fs::remove_file(dir.join("args.txt")).unwrap();
+        assert!(mgr.backfill(&id, 3).await);
+        let args = wait_for_args(&dir.join("args.txt"), |_| true).await;
+        assert_eq!(arg_after(&args, "-ss"), Some("13.198"), "{args:?}");
+        assert_eq!(arg_after(&args, "-start_number"), Some("3"), "{args:?}");
+        assert_eq!(arg_after(&args, "-hls_time"), Some("2"), "{args:?}");
+
+        // Segment 2 is [12, 13.2), shorter than the default segment length.
+        std::fs::remove_file(dir.join("args.txt")).unwrap();
+        assert!(mgr.backfill(&id, 2).await);
+        let args = wait_for_args(&dir.join("args.txt"), |_| true).await;
+        assert_eq!(arg_after(&args, "-ss"), Some("11.998"), "{args:?}");
+        assert_eq!(arg_after(&args, "-start_number"), Some("2"), "{args:?}");
+        assert_eq!(arg_after(&args, "-hls_time"), Some("0.001"), "{args:?}");
+
+        // The client does not read its playlist again, so it must not change.
+        assert_eq!(mgr.vod_manifest(&id).await, Some(playlist));
+        mgr.stop(&id).await;
+    }
+
+    // The same against real media, by what is in the files: the number of
+    // video frames under each segment number is the length the playlist gives
+    // that number, at the resume and after each backfill.
+    #[cfg(feature = "requires-ffmpeg")]
+    #[tokio::test]
+    async fn real_ffmpeg_a_copy_backfill_writes_the_segments_the_playlist_lists() {
+        let Some(ffmpeg) = real_ffmpeg() else { return };
+        let tmp = tempfile::tempdir().unwrap();
+        let src = tmp.path().join("ragged.mkv");
+        // 20 s at 24 fps, keyframes at 0, 5, 6.25, 7, 11, 12.5 and 16 s.
+        let made = std::process::Command::new(&ffmpeg)
+            .args(["-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi"])
+            .args(["-i", "testsrc=size=320x240:rate=24:duration=20"])
+            .args(["-f", "lavfi", "-i", "sine=frequency=440:duration=20"])
+            .args(["-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt"])
+            .args(["yuv420p", "-bf", "2", "-g", "480", "-keyint_min", "480"])
+            .args(["-sc_threshold", "0", "-force_key_frames"])
+            .args(["5,6.25,7,11,12.5,16", "-c:a", "aac"])
+            .arg(&src)
+            .status()
+            .expect("spawn ffmpeg to build the fixture");
+        assert!(made.success(), "ffmpeg failed to build the fixture");
+        let mgr = SessionManager::new(
+            Limiter::new(Caps {
+                max_total: 4,
+                max_cpu: 4,
+            }),
+            ffmpeg.clone(),
+            tmp.path().join("sessions"),
+            HwEncoder::Cpu,
+        );
+        let kf = crate::keyframes::ensure(&mgr.cache_root, &ffmpeg, &src)
+            .await
+            .expect("keyframe probe");
+        assert_eq!(
+            kf.iter()
+                .map(|k| (k * 4.0).round() / 4.0)
+                .collect::<Vec<_>>(),
+            [0.0, 5.0, 6.25, 7.0, 11.0, 12.5, 16.0],
+            "the fixture's keyframes: {kf:?}"
+        );
+        // Resumed at 12 s: in segment 4, which starts at 11 s and is 1.5 s long.
+        let id = mgr
+            .start(StartOpts {
+                start_secs: 12,
+                duration_secs: Some(20),
+                ..opts(src.to_str().unwrap())
+            })
+            .await
+            .unwrap();
+        let manifest = mgr.manifest_path(&id).await.unwrap();
+        let playlist = mgr.vod_manifest(&id).await.expect("a whole-title playlist");
+        // The frames from each keyframe to the next. The playlist lists those
+        // lengths (to a frame: the title's clock starts with its audio).
+        const FRAMES: [usize; 7] = [120, 30, 18, 96, 36, 84, 96];
+        let listed: Vec<usize> = playlist
+            .lines()
+            .filter_map(|l| l.strip_prefix("#EXTINF:"))
+            .map(|d| (d.trim_end_matches(',').parse::<f64>().unwrap() * 24.0).round() as usize)
+            .collect();
+        assert!(
+            listed.len() == FRAMES.len()
+                && listed.iter().zip(FRAMES).all(|(l, f)| l.abs_diff(f) <= 1),
+            "{playlist}"
+        );
+
+        // Once the copy that starts with segment `first` has finished: the
+        // video frames in each file it wrote, by segment number.
+        let written = async |first: u64| {
+            let on_disk = || std::fs::read_to_string(&manifest).unwrap_or_default();
+            wait_for(|| {
+                let text = on_disk();
+                text.contains("#EXT-X-ENDLIST")
+                    && text.lines().find_map(segment_index) == Some(first)
+            })
+            .await;
+            on_disk()
+                .lines()
+                .filter_map(|l| segment_index(l).map(|i| (i, l.to_string())))
+                .map(|(i, name)| {
+                    let file = manifest.parent().unwrap().join(name);
+                    (i as usize, packet_times(&ffmpeg, &file, "v:0").len())
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(written(4).await, [(4, 36), (5, 84), (6, 96)]);
+        // The player asks for the segment before the resume point, then for
+        // one further back that is shorter than the default segment length.
+        for first in [3, 1] {
+            assert!(mgr.backfill(&id, first).await, "segment {first}");
+            let files = written(first).await;
+            assert_eq!(
+                files,
+                (first as usize..7)
+                    .map(|i| (i, FRAMES[i]))
+                    .collect::<Vec<_>>(),
+                "after a backfill of segment {first}"
+            );
+        }
+        assert_eq!(mgr.vod_manifest(&id).await, Some(playlist));
         mgr.stop(&id).await;
     }
 
