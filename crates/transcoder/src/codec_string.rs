@@ -1,7 +1,8 @@
 //! RFC 6381 `CODECS` strings for the master playlists of an opt-in HEVC/AV1
 //! re-encode session (see [`crate::plan::VideoOp::Encode`]).
 //!
-//! H.264 sessions (and every copy-remux) keep their masters exactly as they
+//! H.264 sessions (and every copy-remux but an HDR one, which
+//! [`crate::hdr_master`] declares) keep their masters exactly as they
 //! were, with no `CODECS` attribute: those are the byte-for-byte playlists the
 //! shipped players are proven on. A master whose variant is HEVC or AV1 says
 //! so, because a player choosing a decoder from the master (AVPlayer always,
@@ -73,10 +74,6 @@ fn audio_entry(op: &AudioOp, track: Option<&AudioTrack>) -> Option<&'static str>
 pub(crate) fn variant_codecs(plan: &TranscodePlan, tracks: &[AudioTrack]) -> Option<String> {
     let TranscodePlan::Transcode {
         video: video @ VideoOp::Encode { .. },
-        audio,
-        audio_index,
-        extra_audio,
-        alt_audio,
         ..
     } = plan
     else {
@@ -88,6 +85,28 @@ pub(crate) fn variant_codecs(plan: &TranscodePlan, tracks: &[AudioTrack]) -> Opt
         VideoCodec::Av1 => av1_main(re.output_height()),
         VideoCodec::H264 => return None,
     }];
+    out.extend(audio_codecs(plan, tracks)?.into_iter().map(String::from));
+    Some(out.join(","))
+}
+
+/// Each distinct audio codec the variant or its audio group delivers, in the
+/// plan's order. `None` for direct play and when any copied track's codec is
+/// unknown.
+pub(crate) fn audio_codecs(
+    plan: &TranscodePlan,
+    tracks: &[AudioTrack],
+) -> Option<Vec<&'static str>> {
+    let TranscodePlan::Transcode {
+        audio,
+        audio_index,
+        extra_audio,
+        alt_audio,
+        ..
+    } = plan
+    else {
+        return None;
+    };
+    let mut out = Vec::new();
     // A file with no audio maps nothing (`-map 0:a:N?`): video-only variant.
     if !tracks.is_empty() {
         let slots = std::iter::once((*audio_index, audio))
@@ -95,27 +114,34 @@ pub(crate) fn variant_codecs(plan: &TranscodePlan, tracks: &[AudioTrack]) -> Opt
             .chain(alt_audio.iter().map(|(i, op)| (*i, op)));
         for (i, op) in slots {
             let entry = audio_entry(op, tracks.get(i))?;
-            if !out.iter().any(|c| c == entry) {
-                out.push(entry.to_string());
+            if !out.contains(&entry) {
+                out.push(entry);
             }
         }
     }
-    Some(out.join(","))
+    Some(out)
 }
 
 /// Add `CODECS="<codecs>"` to the master's `#EXT-X-STREAM-INF` line. `None`
 /// returns the master untouched, so an H.264 session's master stays
 /// byte-identical.
 pub(crate) fn with_codecs(master: String, codecs: Option<&str>) -> String {
-    let Some(codecs) = codecs else {
-        return master;
-    };
-    let mut out = String::with_capacity(master.len() + codecs.len() + 12);
+    match codecs {
+        Some(codecs) => with_variant_attrs(master, &format!(",CODECS=\"{codecs}\"")),
+        None => master,
+    }
+}
+
+/// Append `attrs` (each with its leading comma) to the master's
+/// `#EXT-X-STREAM-INF` line.
+pub(crate) fn with_variant_attrs(master: String, attrs: &str) -> String {
+    let mut out = String::with_capacity(master.len() + attrs.len());
     for line in master.split_inclusive('\n') {
         match line.strip_suffix('\n') {
             Some(body) if body.starts_with("#EXT-X-STREAM-INF:") => {
                 out.push_str(body);
-                out.push_str(&format!(",CODECS=\"{codecs}\"\n"));
+                out.push_str(attrs);
+                out.push('\n');
             }
             _ => out.push_str(line),
         }
