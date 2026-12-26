@@ -237,6 +237,27 @@ describe('mediaApi playback + watch', () => {
     expect(body.start_secs).toBe(95)
   })
 
+  it('distinguishes copied video and only requests conversion for an explicit repair', async () => {
+    const hls = { delivery: 'hls', url: '/api/transcode/sid/index.m3u8?t=TOK', durationSecs: 1200 }
+    fetchMock.mockResolvedValueOnce(jsonRes({ ...hls, videoCopied: true }))
+      .mockResolvedValueOnce(jsonRes(hls))
+      .mockResolvedValueOnce(jsonRes({ ...hls, videoCopied: 'false' }))
+
+    const copy = await mediaApi.playback('movie', 7, browserCaps())
+    expect(copy.videoCopied).toBe(true)
+    expect(JSON.parse(fetchMock.mock.calls[0][1].body)).not.toHaveProperty('force_reencode')
+
+    const repaired = await mediaApi.playback('movie', 7, browserCaps(), 95, 'reencode')
+    expect(repaired.videoCopied).not.toBe(true)
+    expect(JSON.parse(fetchMock.mock.calls[1][1].body)).toMatchObject({
+      start_secs: 95, force_hls: true, force_reencode: true,
+    })
+    // A progressive stall can force buffered playback without demanding a re-encode.
+    const buffered = await mediaApi.playback('movie', 7, browserCaps(), 100, true)
+    expect(buffered.videoCopied).not.toBe(true)
+    expect(JSON.parse(fetchMock.mock.calls[2][1].body)).not.toHaveProperty('force_reencode')
+  })
+
   it('playback() sends the Quality cap only when one is picked', async () => {
     const grant = { delivery: 'progressive', url: '/api/media/stream/movie/7?t=TOK', durationSecs: 1200 }
     fetchMock.mockResolvedValueOnce(jsonRes(grant)).mockResolvedValueOnce(jsonRes(grant))

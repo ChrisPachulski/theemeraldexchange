@@ -3,7 +3,7 @@
 // api-client boundary, so the node vitest environment (no DOM — component
 // effects can't be mounted) can drive every branch directly.
 
-import type { PlayableKind, PlaybackCaps, PlaybackGrant } from '../../lib/api/media'
+import type { ForceHls, PlayableKind, PlaybackCaps, PlaybackGrant } from '../../lib/api/media'
 
 export const HEARTBEAT_INTERVAL_MS = 10_000
 
@@ -25,7 +25,7 @@ export type PlaybackSessionApi = {
     id: number,
     caps?: PlaybackCaps,
     startPositionSecs?: number,
-    forceHls?: boolean,
+    forceHls?: ForceHls,
   ) => Promise<PlaybackGrant>
   /** Resolves to the HTTP status, or undefined on network failure. */
   heartbeat: (url: string) => Promise<number | undefined>
@@ -55,8 +55,8 @@ export function startPlaybackSession(args: {
   kind: PlayableKind
   id: number
   startPositionSecs?: number
-  /** Demand buffered (HLS) delivery — the stall-escalation re-grant path. */
-  forceHls?: boolean
+  /** Buffer after progressive stalls, or re-encode on an explicit repair. */
+  forceHls?: ForceHls
   api: PlaybackSessionApi
   handlers: PlaybackSessionHandlers
   heartbeatIntervalMs?: number
