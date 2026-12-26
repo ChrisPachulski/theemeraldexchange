@@ -34,8 +34,9 @@ path = "src/lib.rs"
 # OFF by default so `cargo test` stays hermetic (no ffmpeg required). When
 # enabled, the `tests/real_ffmpeg.rs` suite invokes a REAL ffmpeg/ffprobe to
 # prove the argv we assemble actually produces playable HLS — the coverage gap
-# the state-machine stub tests cannot close. CI runs the gated job inside the
-# mwader/static-ffmpeg image already pinned in the Dockerfile:
+# the state-machine stub tests cannot close. CI runs the gated job
+# (.github/workflows/transcoder-ffmpeg.yml) in the transcoder image's own base,
+# against the Debian ffmpeg that image ships:
 #   cargo test -p transcoder --features requires-ffmpeg
 requires-ffmpeg = []
 
