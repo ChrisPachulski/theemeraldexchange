@@ -14,6 +14,8 @@ use serde::Deserialize;
 use serde_json::Value;
 use tokio::sync::Semaphore;
 
+use crate::testutil::in_flight;
+
 #[derive(Clone, Debug, Deserialize)]
 pub struct Route {
     pub method: String,
@@ -194,10 +196,17 @@ impl Fake {
             .count()
     }
 
-    /// Wait out fire-and-forget mirrors (no new call for 100 ms).
+    /// Wait out fire-and-forget mirrors: every one sent to this fake's
+    /// recommender has finished, and no new call came for 100 ms after that.
+    /// The quiet spell alone ended early on a busy machine, where a mirror
+    /// can take longer than that to arrive; it then landed in a later step.
     pub async fn quiet(&self) {
+        let recommender = format!("{}/rec", self.url);
         let mut seen = usize::MAX;
         loop {
+            while in_flight::count(&recommender) > 0 {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
             let n = self.calls.lock().unwrap().len();
             if n == seen {
                 return;
