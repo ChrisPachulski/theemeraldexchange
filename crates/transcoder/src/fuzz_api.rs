@@ -183,6 +183,10 @@ pub fn launch_sites(v: &str) -> Vec<Site> {
             session::copy_start_args(&input, 7, 250),
         ));
         out.push(ffprobe(
+            "transcoder hdr variant probe",
+            crate::hdr_master::probe_args(&input),
+        ));
+        out.push(ffprobe(
             "transcoder dolby vision record probe",
             crate::dovi::probe_args(&input),
         ));

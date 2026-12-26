@@ -87,6 +87,7 @@ const FLAGS: &[&str] = &[
     "show_streams",
     "show_chapters",
     "show_frames",
+    "show_data",
     "copyts",
     "start_at_zero",
     "copyinkf",

@@ -449,6 +449,9 @@ struct Session {
     source_odd_size: bool,
     /// HDR source, carried for the native master (see `StartOpts::source_hdr`).
     source_hdr: bool,
+    /// What the native master declares for an HDR copy, read from the source
+    /// once (see [`crate::hdr_master`]). `None` inside = not known.
+    hdr_variant: Arc<tokio::sync::OnceCell<Option<crate::hdr_master::HdrVariant>>>,
     /// Source average bitrate (kbps), carried for respawn arg parity.
     source_avg_kbps: Option<u32>,
     /// Client bitrate cap (kbps), carried for respawn arg parity.
@@ -1343,6 +1346,9 @@ pub struct SessionManager {
     /// proved the selected family's encoder for each one; the grant route
     /// hands it to the planner. See [`crate::plan::ReencodePolicy`].
     reencode_policy: Arc<crate::plan::ReencodePolicy>,
+    /// Whether an HDR copy may get a native master (`TRANSCODER_HDR_MASTER`,
+    /// read at boot; see [`crate::hdr_master`]).
+    hdr_master: bool,
     /// Per-identity async gates that serialize same-title `start` calls so a
     /// duplicate / rapid-retry grant coalesces onto one session instead of each
     /// racing for a slot. Keyed by [`SessionManager::coalesce_key`]; entries are
@@ -1427,6 +1433,7 @@ impl SessionManager {
             media_roots: Vec::new(),
             vaapi_hw_decode: false,
             reencode_policy: Arc::default(),
+            hdr_master: crate::hdr_master::enabled(),
             start_gates: Arc::new(Mutex::new(HashMap::new())),
             cache_root,
             warming: Arc::new(Mutex::new(std::collections::HashSet::new())),
@@ -1490,6 +1497,14 @@ impl SessionManager {
 
     pub fn with_media_roots(mut self, roots: Vec<PathBuf>) -> Self {
         self.media_roots = roots;
+        self
+    }
+
+    /// Set the `TRANSCODER_HDR_MASTER` switch without touching the process
+    /// environment other tests read.
+    #[cfg(test)]
+    pub(crate) fn with_hdr_master(mut self, on: bool) -> Self {
+        self.hdr_master = on;
         self
     }
 
@@ -2317,6 +2332,7 @@ impl SessionManager {
             source_profile: opts.source_profile,
             source_odd_size: opts.source_odd_size,
             source_hdr: opts.source_hdr,
+            hdr_variant: Arc::default(),
             source_avg_kbps: opts.source_avg_kbps,
             client_max_kbps: opts.client_max_kbps,
             duration_secs: opts.duration_secs,
@@ -2878,9 +2894,10 @@ impl SessionManager {
     /// neither a sidecar subtitle nor any advertised audio rendition, or when the
     /// finite VOD `media.m3u8` won't resolve (copy-remux without a keyframe
     /// cache) — the caller then falls through to the plain media playlist.
+    /// So it does for an HDR copy whose video cannot be declared in full.
     /// Served to NATIVE clients only; web keeps the EVENT playlist + `<track>`.
     pub async fn native_master(&self, id: &str) -> Option<String> {
-        let (subtitle, audio, bandwidth_bps, codecs) = {
+        let (subtitle, audio, bandwidth_bps, codecs, hdr_copy) = {
             let guard = self.sessions.lock().await;
             let s = guard.get(id)?;
             let has_subtitles =
@@ -2891,15 +2908,28 @@ impl SessionManager {
             if !has_subtitles && audio.is_empty() {
                 return None;
             }
-            // An HDR copy gets no master. AVPlayer takes a variant with no
-            // VIDEO-RANGE for SDR and fails the item once the init segment
-            // says PQ (CoreMediaErrorDomain -12927); it accepts the variant
-            // only with VIDEO-RANGE, FRAME-RATE and CODECS together, and the
-            // probe row has no frame rate to declare. The plain media
-            // playlist makes no claim to contradict, and it plays.
-            if s.source_hdr && !s.plan.reencodes_video() {
-                return None;
-            }
+            // An HDR copy gets a master only with its video declared.
+            // AVPlayer takes a variant with no VIDEO-RANGE for SDR and fails
+            // the item once the init segment says PQ (CoreMediaErrorDomain
+            // -12927); it plays the variant with VIDEO-RANGE, FRAME-RATE and
+            // CODECS (see [`crate::hdr_master`]). The video's part is read
+            // from the source below; the audio's is known here. Without all
+            // of it there is no master: the plain media playlist makes no
+            // claim to contradict, and it plays. A Dolby Vision copy stays
+            // without one: what AVPlayer needs declared for it is measured
+            // only on a stream that had the record and no per-frame metadata.
+            let hdr_copy = if s.source_hdr && !s.plan.reencodes_video() {
+                if !self.hdr_master || s.plan.copied_dolby_vision().is_some() {
+                    return None;
+                }
+                Some((
+                    s.hdr_variant.clone(),
+                    s.input_path.clone(),
+                    crate::codec_string::audio_codecs(&s.plan, &s.audio_tracks)?,
+                ))
+            } else {
+                None
+            };
             let bandwidth_bps = s
                 .source_avg_kbps
                 .map(|kbps| kbps.saturating_mul(1000))
@@ -2910,6 +2940,7 @@ impl SessionManager {
                 audio,
                 bandwidth_bps,
                 codecs,
+                hdr_copy,
             )
         };
         let subtitles = Self::advertisable_subtitles(subtitle).await;
@@ -2922,10 +2953,17 @@ impl SessionManager {
         // only advertise the master when that will actually resolve. No I-frame
         // rendition: this path has no thumbnail pass (copy-remux / trick-play off).
         self.vod_manifest(id).await?;
-        Some(crate::codec_string::with_codecs(
-            crate::trickplay::master(bandwidth_bps, None, false, &subtitles, &audio),
-            codecs.as_deref(),
-        ))
+        let master = crate::trickplay::master(bandwidth_bps, None, false, &subtitles, &audio);
+        let Some((variant, input, audio_codecs)) = hdr_copy else {
+            return Some(crate::codec_string::with_codecs(master, codecs.as_deref()));
+        };
+        // One header read per session, by the first master a native client
+        // asks for; a failed one is not retried.
+        let variant = variant
+            .get_or_init(|| crate::hdr_master::probe(&self.ffmpeg_bin, &input))
+            .await
+            .as_ref()?;
+        Some(variant.declare(master, &audio_codecs))
     }
 
     /// The subtitle renditions a master may list: those whose file EXISTS at
@@ -8214,34 +8252,68 @@ mod tests {
         assert!(m.trim_end().ends_with("#EXT-X-ENDLIST"));
     }
 
-    // 2026-12-26: The Lego Movie (UHD HDR10 remux, two SubRip tracks) played
-    // its first session on the Apple TV and failed every later one. By then
-    // its subtitles were cached, so those sessions got a master, and the
-    // master's variant carried no VIDEO-RANGE: AVPlayer failed the item with
-    // CoreMediaErrorDomain -12927 as soon as it had read the init segment.
-    #[tokio::test]
-    async fn hdr_copy_is_served_without_a_native_master() {
-        let tmp = tempfile::tempdir().unwrap();
+    /// ffprobe's answer to the header probe for The Lego Movie: UHD HDR10,
+    /// Main 10 at the high tier and level 5.1, 23.976 fps.
+    const HDR10_HEADER: &str = r#"{"streams": [{"codec_name": "hevc", "color_transfer": "smpte2084", "r_frame_rate": "24000/1001", "avg_frame_rate": "24000/1001", "extradata": "\n00000000: 0122 2000 0000 9000 0000 0000 99f0 00fc  .\" .............\n"}]}"#;
+
+    /// A manager whose ffmpeg stub has an `ffprobe` beside it that answers the
+    /// header probe with `header` (an empty one fails it), and the path of a
+    /// source file with a warm keyframe cache.
+    async fn manager_with_header_probe(
+        tmp: &tempfile::TempDir,
+        header: &str,
+    ) -> (SessionManager, String) {
+        let bin = tmp.path().join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        // `ffprobe_bin` looks beside a binary that is named `ffmpeg`.
+        let ffmpeg = bin.join("ffmpeg");
+        std::fs::rename(write_stub(&bin, "run"), &ffmpeg).unwrap();
+        let ffprobe = bin.join("ffprobe");
+        let answer = match header {
+            "" => String::new(),
+            header => format!(
+                "case \" $* \" in *\" -show_data \"*) cat <<'EOF'\n{header}\nEOF\nexit 0;; esac\n"
+            ),
+        };
+        std::fs::write(&ffprobe, format!("#!/bin/sh\n{answer}exit 1\n")).unwrap();
+        std::fs::set_permissions(&ffprobe, std::fs::Permissions::from_mode(0o755)).unwrap();
+        // Linux: a thread forking while the stub was open for writing makes
+        // exec fail ETXTBSY until that child execs. One clean exec settles it.
+        for _ in 0..100 {
+            match std::process::Command::new(&ffprobe).status() {
+                Err(e) if e.raw_os_error() == Some(26) => {
+                    std::thread::sleep(Duration::from_millis(10))
+                }
+                r => {
+                    r.unwrap();
+                    break;
+                }
+            }
+        }
         let tmp_root = tmp.path().join("s");
         let mgr = SessionManager::new(
             Limiter::new(Caps {
                 max_total: 4,
                 max_cpu: 4,
             }),
-            write_stub(tmp.path(), "run").to_string_lossy().into_owned(),
+            ffmpeg.to_string_lossy().into_owned(),
             tmp_root.clone(),
             HwEncoder::Cpu,
         );
         let src = tmp.path().join("movie.mkv");
         std::fs::write(&src, b"an identity anchor for the keyframe cache").unwrap();
-        let src_str = src.to_string_lossy().into_owned();
         crate::keyframes::seed_for_test(
             &tmp_root.join(crate::keyframes::KFCACHE_DIRNAME),
             &src,
             vec![0.0, 1.084, 11.511, 13.347, 23.774, 25.943],
         )
         .await;
-        let copy = |source_hdr: bool, media_id: i64| StartOpts {
+        (mgr, src.to_string_lossy().into_owned())
+    }
+
+    /// `src` as a video copy with one copied E-AC-3 track and a text subtitle.
+    fn subtitled_copy(src: &str, source_hdr: bool, media_id: i64) -> StartOpts {
+        StartOpts {
             duration_secs: Some(30),
             source_hdr,
             subtitle: Some(SidecarSubtitle {
@@ -8249,6 +8321,13 @@ mod tests {
                 language: Some("eng".into()),
                 forced: false,
             }),
+            audio_tracks: vec![media_core::models::AudioTrack {
+                index: 1,
+                codec: Some("eac3".into()),
+                channels: Some(6),
+                language: Some("eng".into()),
+                title: None,
+            }],
             plan: TranscodePlan::Transcode {
                 video: VideoOp::Copy,
                 audio: AudioOp::Copy,
@@ -8259,29 +8338,94 @@ mod tests {
                 alt_audio: Vec::new(),
                 reason: "hevc copy".into(),
             },
-            ..remux_opts_id(&src_str, media_id)
-        };
+            ..remux_opts_id(src, media_id)
+        }
+    }
 
-        // The same file as SDR: its extracted subtitle is advertised.
-        let sdr = mgr.start(copy(false, 7)).await.unwrap();
-        let dir = mgr.sessions.lock().await[&sdr].dir.clone();
+    /// Start `opts`, put its extracted subtitle on disk, and ask for the
+    /// native master.
+    async fn started_master(mgr: &SessionManager, opts: StartOpts) -> (SessionId, Option<String>) {
+        let id = mgr.start(opts).await.unwrap();
+        let dir = mgr.sessions.lock().await[&id].dir.clone();
         std::fs::write(dir.join(SIDECAR_SUBTITLE_NAME), "WEBVTT\n\n").unwrap();
-        let master = mgr
-            .native_master(&sdr)
-            .await
-            .expect("an SDR copy with a subtitle on disk gets a master");
-        assert!(master.contains("SUBTITLES=\"subs\""), "{master}");
+        let master = mgr.native_master(&id).await;
+        (id, master)
+    }
+
+    // 2026-12-26: The Lego Movie (UHD HDR10 remux, two SubRip tracks) played
+    // its first session on the Apple TV and failed every later one. By then
+    // its subtitles were cached, so those sessions got a master, and the
+    // master's variant carried no VIDEO-RANGE: AVPlayer failed the item with
+    // CoreMediaErrorDomain -12927 as soon as it had read the init segment.
+    // Declared as below, the real AVPlayer played it and listed its subtitles.
+    #[tokio::test]
+    async fn hdr_copy_master_declares_range_frame_rate_and_codecs() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (mgr, src) = manager_with_header_probe(&tmp, HDR10_HEADER).await;
+
+        // The same file as SDR: the master it always had, nothing declared.
+        let (sdr, sdr_master) = started_master(&mgr, subtitled_copy(&src, false, 7)).await;
+        let sdr_master = sdr_master.expect("an SDR copy with a subtitle on disk gets a master");
+        let variant = "#EXT-X-STREAM-INF:BANDWIDTH=6000000,SUBTITLES=\"subs\"\n";
+        assert!(sdr_master.contains(variant), "{sdr_master}");
         mgr.stop(&sdr).await;
 
-        // As HDR: no master, and the plain whole-title playlist still resolves.
-        let hdr = mgr.start(copy(true, 8)).await.unwrap();
-        let dir = mgr.sessions.lock().await[&hdr].dir.clone();
-        std::fs::write(dir.join(SIDECAR_SUBTITLE_NAME), "WEBVTT\n\n").unwrap();
+        // As HDR: the same master, with the variant saying what the video is.
+        let (hdr, hdr_master) = started_master(&mgr, subtitled_copy(&src, true, 8)).await;
         assert_eq!(
-            mgr.native_master(&hdr).await,
-            None,
-            "a master with no VIDEO-RANGE fails an HDR item in AVPlayer"
+            hdr_master.expect("an HDR copy whose stream facts are known gets a master"),
+            sdr_master.replace(
+                variant,
+                "#EXT-X-STREAM-INF:BANDWIDTH=6000000,SUBTITLES=\"subs\",\
+                 CODECS=\"hvc1.2.4.H153.90,ec-3\",FRAME-RATE=23.976,VIDEO-RANGE=PQ\n"
+            )
         );
+        mgr.stop(&hdr).await;
+    }
+
+    #[tokio::test]
+    async fn hdr_copy_is_served_without_a_native_master_when_a_fact_is_unknown() {
+        // ffprobe gives no answer; then one whose transfer is not an HDR one.
+        let untagged = HDR10_HEADER.replace("smpte2084", "unknown");
+        for header in ["", untagged.as_str()] {
+            let tmp = tempfile::tempdir().unwrap();
+            let (mgr, src) = manager_with_header_probe(&tmp, header).await;
+            let (hdr, master) = started_master(&mgr, subtitled_copy(&src, true, 8)).await;
+            assert_eq!(
+                master, None,
+                "a master with no VIDEO-RANGE fails an HDR item in AVPlayer"
+            );
+            // The plain whole-title playlist still resolves.
+            assert!(mgr.vod_manifest(&hdr).await.is_some());
+            mgr.stop(&hdr).await;
+        }
+
+        // The video is known, but not a copied audio track's codec; and a
+        // Dolby Vision copy, whose declaration is not settled.
+        let tmp = tempfile::tempdir().unwrap();
+        let (mgr, src) = manager_with_header_probe(&tmp, HDR10_HEADER).await;
+        let mut truehd = subtitled_copy(&src, true, 8);
+        truehd.audio_tracks[0].codec = Some("truehd".into());
+        let mut dolby = subtitled_copy(&src, true, 9);
+        if let TranscodePlan::Transcode { video, .. } = &mut dolby.plan {
+            *video = VideoOp::CopyDolbyVision(crate::dovi::DoviP8 { level: 6, base: 1 });
+        }
+        for opts in [truehd, dolby] {
+            let (id, master) = started_master(&mgr, opts).await;
+            assert_eq!(master, None);
+            assert!(mgr.vod_manifest(&id).await.is_some());
+            mgr.stop(&id).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn hdr_master_switched_off_serves_an_hdr_copy_without_a_master() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (mgr, src) = manager_with_header_probe(&tmp, HDR10_HEADER).await;
+        // TRANSCODER_HDR_MASTER=0.
+        let mgr = mgr.with_hdr_master(false);
+        let (hdr, master) = started_master(&mgr, subtitled_copy(&src, true, 8)).await;
+        assert_eq!(master, None);
         assert!(mgr.vod_manifest(&hdr).await.is_some());
         mgr.stop(&hdr).await;
     }

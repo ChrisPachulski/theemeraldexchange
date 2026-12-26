@@ -948,6 +948,150 @@ async fn call(
     (status, String::from_utf8_lossy(&bytes).into_owned())
 }
 
+/// A copy of an HDR10 film reaches AVPlayer under a master that says what the
+/// video is, every fact read by the real ffprobe from a real stream: the
+/// range, the frame rate, and the codec string of the very init segment the
+/// player fetches next. Played until the keyframe map and the subtitle are
+/// cached, which is when a session gets a master at all.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_hdr_copy_gets_a_master_that_declares_its_video() {
+    if !runnable(&ffmpeg_bin()) || !runnable(&ffprobe_bin()) {
+        eprintln!("SKIP an_hdr_copy_gets_a_master_that_declares_its_video: no ffmpeg/ffprobe");
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let film = tmp.path().join("film.mkv");
+    let srt = tmp.path().join("a.srt");
+    std::fs::write(&srt, "1\n00:00:00,500 --> 00:00:03,000\nHello.\n").unwrap();
+    // 10-bit PQ HEVC at 23.976 fps, a keyframe a second, AAC, one SubRip track.
+    let built = Command::new(ffmpeg_bin())
+        .args(["-v", "error", "-y", "-f", "lavfi", "-i"])
+        .arg("testsrc2=size=320x240:rate=24000/1001:duration=6")
+        .args(["-f", "lavfi", "-i", "sine=frequency=440:duration=6", "-i"])
+        .arg(&srt)
+        .args(["-vf", "format=yuv420p10le,setparams=color_primaries=bt2020:color_trc=smpte2084:colorspace=bt2020nc"])
+        .args(["-c:v", "libx265", "-preset", "ultrafast", "-x265-params"])
+        .arg("colorprim=bt2020:transfer=smpte2084:colormatrix=bt2020nc:keyint=24:min-keyint=24:log-level=error")
+        .args(["-color_primaries", "bt2020", "-color_trc", "smpte2084"])
+        .args(["-colorspace", "bt2020nc", "-c:a", "aac", "-c:s", "srt"])
+        .arg(&film)
+        .status()
+        .unwrap();
+    if !built.success() {
+        eprintln!("SKIP: this ffmpeg has no 10-bit libx265");
+        return;
+    }
+
+    let scratch = tmp.path().join("scratch");
+    let app = build_router(AppState {
+        sessions: SessionManager::new(
+            Limiter::new(Caps {
+                max_total: 2,
+                max_cpu: 2,
+            }),
+            ffmpeg_bin(),
+            scratch.clone(),
+            HwEncoder::Cpu,
+        ),
+        principal_mode: media_core::config::PrincipalMode::Off,
+        internal_principal_secret: None,
+        langid: transcoder::langid::LangId::default(),
+        subtext: transcoder::subtext::Subtext::new(&ffmpeg_bin(), f64::INFINITY),
+        subtitle_tools: Default::default(),
+    });
+    let grant = json!({
+        "file": {
+            "path": film,
+            "container": "mkv",
+            "size_bytes": std::fs::metadata(&film).unwrap().len(),
+            "duration_secs": 6,
+            "video_codec": "hevc",
+            "video_height": 240,
+            "video_profile": "Main 10",
+            "hdr_format": "HDR10",
+            "audio_tracks_json": "[{\"index\":1,\"codec\":\"aac\",\"channels\":1}]",
+            "subtitle_tracks_json":
+                "[{\"index\":2,\"codec\":\"subrip\",\"language\":\"eng\",\"forced\":false}]",
+        },
+        "caps": {
+            "containers": ["mp4"], "video_codecs": ["hevc", "h264"], "audio_codecs": ["aac"],
+            "hdr": true, "hls_fmp4_hevc": true,
+        },
+        "media_kind": "movie",
+        "media_id": 1,
+        "sub": "t",
+    });
+    let warm = json!({ "path": film });
+    let (status, text) = call(&app, "POST", "/api/transcode/warm", Some(warm)).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{text}");
+
+    let deadline = Instant::now() + Duration::from_secs(90);
+    let (session, master) = loop {
+        let (status, text) = call(&app, "POST", "/api/transcode/grant", Some(grant.clone())).await;
+        assert_eq!(status, StatusCode::OK, "{text}");
+        let v: Value = serde_json::from_str(&text).unwrap();
+        let session = format!(
+            "/api/transcode/session/{}",
+            v["sessionId"].as_str().unwrap()
+        );
+        let asked = Request::builder()
+            .uri(format!("{session}/index.m3u8"))
+            .header("user-agent", "AppleCoreMedia/1.0.0 (Apple TV)")
+            .body(Body::empty())
+            .unwrap();
+        let res = app.clone().oneshot(asked).await.unwrap();
+        let bytes = axum::body::to_bytes(res.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let text = String::from_utf8_lossy(&bytes).into_owned();
+        if text.contains("#EXT-X-STREAM-INF:") {
+            break (session, text);
+        }
+        call(&app, "DELETE", &session, None).await;
+        assert!(Instant::now() < deadline, "never a master: {text}");
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    };
+
+    // What the player reads next: the configuration record in init.mp4.
+    let init = loop {
+        let found = std::fs::read_dir(&scratch)
+            .unwrap()
+            .filter_map(|e| std::fs::read(e.unwrap().path().join("init.mp4")).ok())
+            .find(|init| init.windows(4).any(|w| w == b"hvcC"));
+        if let Some(init) = found {
+            break init;
+        }
+        assert!(Instant::now() < deadline, "the copy wrote no init.mp4");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    };
+    let at = init.windows(4).position(|w| w == b"hvcC").unwrap() + 4;
+    let record = &init[at..at + 13];
+    let tier = if record[1] & 0x20 == 0 { 'L' } else { 'H' };
+    let flags = u32::from_be_bytes(record[2..6].try_into().unwrap()).reverse_bits();
+    let mut video = format!("hvc1.{}.{flags:X}.{tier}{}", record[1] & 0x1f, record[12]);
+    let used = record[6..12]
+        .iter()
+        .rposition(|b| *b != 0)
+        .map_or(0, |i| i + 1);
+    for byte in &record[6..6 + used] {
+        video.push_str(&format!(".{byte:X}"));
+    }
+    assert!(video.starts_with("hvc1.2.4."), "a Main 10 stream: {video}");
+
+    let variant = master
+        .lines()
+        .find(|l| l.starts_with("#EXT-X-STREAM-INF:"))
+        .unwrap();
+    assert!(variant.contains(",SUBTITLES=\"subs\","), "{master}");
+    assert!(
+        variant.ends_with(&format!(
+            ",CODECS=\"{video},mp4a.40.2\",FRAME-RATE=23.976,VIDEO-RANGE=PQ"
+        )),
+        "{master}\nwanted {video}"
+    );
+    call(&app, "DELETE", &session, None).await;
+}
+
 /// The moments index's copy (`transcoder::subtext`) with real muxers: SRT, ASS
 /// and WebVTT tracks in Matroska and mov_text in MP4 all come back as text
 /// `media_core::moments` reads, with their times and ASS styles.

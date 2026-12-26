@@ -20,6 +20,7 @@ pub mod dovi;
 pub mod encoders;
 #[doc(hidden)]
 pub mod fuzz_api;
+mod hdr_master;
 pub mod keyframes;
 pub mod langid;
 pub mod plan;
