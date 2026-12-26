@@ -1116,6 +1116,43 @@ async fn idle_reaping_a_preencoded_session_never_touches_the_store() {
 }
 
 #[tokio::test]
+async fn a_stop_from_one_of_two_devices_keeps_a_preencoded_session_for_the_other() {
+    // Identical grants share a pre-encoded session like a live one, so one
+    // device's stop must not take its scratch dir and lease from the other.
+    let fx = Fx::gpu();
+    let file = fx.source("a.mkv");
+    pre_encode(&fx, &file).await;
+    let app = router(fx.state());
+    let grant = || {
+        post(
+            &app,
+            "/api/transcode/grant",
+            grant_body(&file, caps_json(), 0),
+        )
+    };
+    let (_, tv) = grant().await;
+    let (_, phone) = grant().await;
+    assert_eq!(tv["preencoded"], true);
+    assert_eq!(phone["sessionId"], tv["sessionId"]);
+    let base = format!(
+        "/api/transcode/session/{}",
+        tv["sessionId"].as_str().unwrap()
+    );
+
+    let (status, _) = post(&app, &format!("{base}/stop"), String::new()).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(fx.sessions.len().await, 1, "the other device still plays");
+    assert_eq!(fx.store.stats().leased, 1, "so the entry stays leased");
+    let (status, _) = get(&app, &format!("{base}/seg_00000.ts")).await;
+    assert_eq!(status, StatusCode::OK);
+
+    let (status, _) = post(&app, &format!("{base}/stop"), String::new()).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(fx.sessions.is_empty().await);
+    assert_eq!(fx.store.stats().leased, 0, "the last stop ends the lease");
+}
+
+#[tokio::test]
 async fn a_miss_falls_through_to_exactly_the_live_path() {
     let fx = Fx::new(
         HwEncoder::VideoToolbox,
