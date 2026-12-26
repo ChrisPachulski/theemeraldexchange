@@ -498,6 +498,11 @@ pub(super) async fn handoff_to_transcoder(
     if status == StatusCode::GATEWAY_TIMEOUT && payload["error"] == "transcode_planning_timeout" {
         return Err(AppError::TranscodePlanningTimeout);
     }
+    if status == StatusCode::UNSUPPORTED_MEDIA_TYPE
+        && payload["error"] == "dolby_vision_unsupported"
+    {
+        return Err(AppError::DolbyVisionUnsupported);
+    }
     // Surface a genuine "all transcode slots busy" as a 503 the client can
     // back off on. Never forward arbitrary upstream error bodies.
     if payload.get("error").and_then(Value::as_str) == Some("transcoder_busy") {
@@ -1509,6 +1514,36 @@ mod tests {
         let v = body_json(resp).await;
         assert_eq!(v["error"], "transcoder_busy");
         handle.abort();
+    }
+
+    #[tokio::test]
+    async fn stream_handoff_preserves_known_grant_errors_without_backend_details() {
+        for (status, code) in [
+            (StatusCode::GATEWAY_TIMEOUT, "transcode_planning_timeout"),
+            (
+                StatusCode::UNSUPPORTED_MEDIA_TYPE,
+                "dolby_vision_unsupported",
+            ),
+        ] {
+            let (base, handle) = spawn_mock_transcoder(
+                json!({"error": code, "debug": "private upstream detail"}),
+                status,
+            )
+            .await;
+            let state = test_state_with_transcoder(&base).await;
+            let file = seed_media_file(&state, "/lib/format.mkv").await;
+            let movie = seed_movie_for_file(&state, file).await;
+            let resp = crate::build_router(state)
+                .oneshot(req(
+                    "GET",
+                    format!("/api/media/stream/movie/{movie}?force_transcode=true"),
+                ))
+                .await
+                .unwrap();
+            assert_eq!(resp.status(), status);
+            assert_eq!(body_json(resp).await, json!({"error": code}));
+            handle.abort();
+        }
     }
 
     #[tokio::test]

@@ -63,6 +63,21 @@ pub async fn serve(
         e
     })?;
 
+    // Do not hold startup or ordinary playback on driver initialization. A
+    // concurrent DV grant joins the same probe under its own shorter cutoff.
+    let sessions = state.sessions.clone();
+    tokio::spawn(async move {
+        if tokio::time::timeout(
+            std::time::Duration::from_secs(8),
+            sessions.dolby_vision_available(),
+        )
+        .await
+        .is_err()
+        {
+            tracing::warn!("Dolby Vision capability check timed out; will retry on demand");
+        }
+    });
+
     // Full-hardware VAAPI pipeline (GPU decode + tonemap_vaapi/scale_vaapi +
     // h264_vaapi, no CPU<->GPU round-trip). Only meaningful when the resolved
     // encoder is VAAPI; probe the VPP+encode chain at boot so a GPU without

@@ -21,6 +21,8 @@ pub enum AppError {
     TranscoderRequired,
     #[error("transcode_planning_timeout")]
     TranscodePlanningTimeout,
+    #[error("dolby_vision_unsupported")]
+    DolbyVisionUnsupported,
     /// All direct-play stream slots are in use (§7-2 concurrency cap). Kept
     /// distinct from [`AppError::TranscoderRequired`] so clients/ops can tell
     /// "back off and retry, the server is at capacity" from "this file needs
@@ -60,6 +62,9 @@ impl IntoResponse for AppError {
                 "transcoder required (M4 offline)".to_string(),
             ),
             AppError::TranscodePlanningTimeout => (StatusCode::GATEWAY_TIMEOUT, self.to_string()),
+            AppError::DolbyVisionUnsupported => {
+                (StatusCode::UNSUPPORTED_MEDIA_TYPE, self.to_string())
+            }
             // Distinct machine-readable code (verified unmatched by the Hono
             // proxy/SPA, which pass 503 bodies through opaquely) so capacity
             // exhaustion is distinguishable from a transcoder outage in logs

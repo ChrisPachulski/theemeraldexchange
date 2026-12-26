@@ -1191,7 +1191,15 @@ async fn grant(
         audio_tracks: row.audio_tracks(),
     };
 
-    match state.sessions.start_grant(opts, force_reencode).await {
+    // Leave time for the response on the wire. A request queued behind a
+    // slow same-title start must not create an unused session later.
+    let until =
+        requested_at + media_core::playback_budget::TRANSCODE_GRANT - Duration::from_millis(500);
+    match state
+        .sessions
+        .start_grant(opts, force_reencode, Some(until.into()))
+        .await
+    {
         Ok(session_id) => {
             state
                 .sessions
@@ -1268,6 +1276,16 @@ async fn grant(
         // Source path outside the configured media root(s) — refuse without
         // echoing the attempted path back to the caller (§ audit 1-3).
         Err(StartError::Forbidden(_)) => source_path_forbidden(),
+        Err(e @ StartError::DolbyVisionUnsupported) => (
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+        Err(e @ StartError::PlanningTimeout) => (
+            StatusCode::GATEWAY_TIMEOUT,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response(),
         Err(e) => (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(json!({ "error": e.to_string() })),
@@ -3158,6 +3176,160 @@ exit 1
             .sessions
             .stop(repair["sessionId"].as_str().unwrap())
             .await;
+        assert!(state.sessions.is_empty().await);
+    }
+
+    #[tokio::test]
+    async fn grant_dolby_vision_rejects_a_missing_device_once_but_still_copies_profile_8() {
+        let tmp = tempfile::tempdir().unwrap();
+        let state = state_confined(&tmp, vec![]);
+        let bin = tmp.path().join("bin");
+        std::fs::write(
+            bin.join("ffmpeg"),
+            r#"#!/bin/sh
+dir=$(dirname "$0")
+case "$*" in
+  *-init_hw_device*vulkan*lavfi*libplacebo*apply_dolbyvision*)
+    echo probe >> "$dir/probes"
+    echo 'Unable to open the libvulkan library!' >&2
+    exit 1 ;;
+  *) echo session >> "$dir/started"; exec "$dir/../ffmpeg_stub.sh" "$@" ;;
+esac
+"#,
+        )
+        .unwrap();
+        let app = router(state.clone());
+        let file = MediaFileRow {
+            hdr_format: Some("Dolby Vision P5".into()),
+            ..h264_file()
+        };
+        let mut body: Value = serde_json::from_str(&grant_body(&file)).unwrap();
+        for _ in 0..2 {
+            let (status, reply) = post_json(&app, "/api/transcode/grant", body.clone()).await;
+            assert_eq!(status, StatusCode::UNSUPPORTED_MEDIA_TYPE, "{reply}");
+            assert_eq!(reply, json!({"error": "dolby_vision_unsupported"}));
+        }
+        assert_eq!(
+            std::fs::read_to_string(bin.join("probes")).unwrap(),
+            "probe\n"
+        );
+        assert!(!bin.join("started").exists());
+        assert!(state.sessions.is_empty().await);
+        assert_eq!(state.sessions.limiter().active(), (0, 0));
+
+        // A validated HDR-compatible P8 copy never needs a tone mapper.
+        std::fs::write(
+            bin.join("ffprobe"),
+            r#"#!/bin/sh
+echo '{"streams":[{"side_data_list":[{"dv_profile":8,"dv_level":6,"rpu_present_flag":1,"el_present_flag":0,"bl_present_flag":1,"dv_bl_signal_compatibility_id":1}]}]}'
+"#,
+        )
+        .unwrap();
+        body["file"]["hdr_format"] = json!("Dolby Vision P8");
+        body["caps"]["hdr"] = json!(true);
+        body["caps"]["hls_fmp4_hevc"] = json!(true);
+        let grant = grant_json(&app, body).await;
+        assert_eq!(grant["plan"]["video"]["CopyDolbyVision"]["base"], 1);
+        state
+            .sessions
+            .stop(grant["sessionId"].as_str().unwrap())
+            .await;
+        assert!(state.sessions.is_empty().await);
+    }
+
+    #[tokio::test]
+    async fn grant_dolby_vision_retries_a_timed_out_probe_without_leaking_a_session() {
+        let tmp = tempfile::tempdir().unwrap();
+        let state = state_confined(&tmp, vec![]);
+        std::fs::write(
+            tmp.path().join("bin/ffmpeg"),
+            r#"#!/bin/sh
+dir=$(dirname "$0")
+case "$*" in
+  *lavfi*)
+    if [ ! -e "$dir/checked" ]; then
+      touch "$dir/checked"
+      exec sleep 6
+    fi
+    exit 0 ;;
+  *) exec "$dir/../ffmpeg_stub.sh" "$@" ;;
+esac
+"#,
+        )
+        .unwrap();
+        let app = router(state.clone());
+        let file = MediaFileRow {
+            hdr_format: Some("Dolby Vision P5".into()),
+            ..h264_file()
+        };
+        let body: Value = serde_json::from_str(&grant_body(&file)).unwrap();
+        let (status, reply) = tokio::time::timeout(
+            Duration::from_secs(4),
+            post_json(&app, "/api/transcode/grant", body.clone()),
+        )
+        .await
+        .expect("a stalled device probe must finish inside the handoff");
+        assert_eq!(status, StatusCode::GATEWAY_TIMEOUT);
+        assert_eq!(reply, json!({"error":"transcode_planning_timeout"}));
+        assert!(state.sessions.is_empty().await);
+        assert_eq!(state.sessions.limiter().active(), (0, 0));
+        let grant = grant_json(&app, body).await;
+        assert!(grant["plan"]["video"]["EncodeDolbyVision"].is_object());
+        state
+            .sessions
+            .stop(grant["sessionId"].as_str().unwrap())
+            .await;
+        assert!(state.sessions.is_empty().await);
+    }
+
+    #[tokio::test]
+    async fn grant_dolby_vision_does_not_respawn_when_the_device_disappears() {
+        let tmp = tempfile::tempdir().unwrap();
+        let state = state_confined(&tmp, vec![]);
+        let bin = tmp.path().join("bin");
+        std::fs::write(
+            bin.join("ffmpeg"),
+            r#"#!/bin/sh
+case "$*" in
+  */index.m3u8)
+    echo attempted >> "$(dirname "$0")/starts"
+    echo "Failed to set value 'vulkan' for option 'init_hw_device': Unknown error occurred" >&2
+    exit 171 ;;
+  *) exit 0 ;;
+esac
+"#,
+        )
+        .unwrap();
+        let file = MediaFileRow {
+            hdr_format: Some("Dolby Vision P5".into()),
+            ..h264_file()
+        };
+        let grant = grant_json(
+            &router(state.clone()),
+            serde_json::from_str(&grant_body(&file)).unwrap(),
+        )
+        .await;
+        assert!(grant["plan"]["video"]["EncodeDolbyVision"].is_object());
+        for _ in 0..200 {
+            if state.sessions.is_empty().await {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert!(state.sessions.is_empty().await);
+        assert_eq!(
+            std::fs::read_to_string(bin.join("starts")).unwrap(),
+            "attempted\n"
+        );
+        assert_eq!(state.sessions.limiter().active(), (0, 0));
+        let (status, reply) = post_json(
+            &router(state.clone()),
+            "/api/transcode/grant",
+            serde_json::from_str(&grant_body(&file)).unwrap(),
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNSUPPORTED_MEDIA_TYPE);
+        assert_eq!(reply, json!({"error": "dolby_vision_unsupported"}));
         assert!(state.sessions.is_empty().await);
     }
 
