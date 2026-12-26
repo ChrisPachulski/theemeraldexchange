@@ -2,6 +2,8 @@
 //!
 //!   eex-release-smoke check --gateway URL --claim-code CODE
 //!       --sample FILE --title TEXT [--expect-release vX.Y.Z] [--timeout SECS]
+//!   eex-release-smoke web --gateway URL [--expect-release vX.Y.Z] [--timeout SECS]
+//!       Stop after the web app check. Leave a fresh install unclaimed.
 //!
 //! Against a bundle that was just installed and started it proves, in order,
 //! using nothing but the public port and the claim code a household has:
@@ -79,6 +81,54 @@ fn get(agent: &Agent, url: &str, headers: &[(&str, String)], limit: usize) -> Re
     })
 }
 
+/// Vite emits a module under /assets/. Only fetch that local path, never a
+/// URL supplied by an arbitrary document. The development notice is HTML too.
+fn check_web(a: &Agent, gateway: &str) -> Res<()> {
+    let (st, body) = get(a, &format!("{gateway}/"), &[], 1 << 20)?;
+    let html = String::from_utf8_lossy(&body);
+    if st != 200 || !html.contains(r#"<div id="root""#) {
+        return Err(format!("web app mount missing at / (HTTP {st})"));
+    }
+    let src = html
+        .split("<script ")
+        .skip(1)
+        .find_map(|tag| {
+            let tag = tag.split_once('>')?.0;
+            if !tag.contains(r#"type="module""#) {
+                return None;
+            }
+            let src = tag.split_once(r#" src=""#)?.1.split_once('"')?.0;
+            let name = src.strip_prefix("/assets/")?;
+            (name.ends_with(".js") && !name.contains('/')).then_some(src)
+        })
+        .ok_or("web app has no local entry module")?;
+    let url = format!("{gateway}{src}");
+    let mut response =
+        a.rt.block_on(a.http.get(url).send())
+            .map_err(|e| format!("{src}: {e}"))?;
+    let st = response.status().as_u16();
+    let mime = response
+        .headers()
+        .get("content-type")
+        .and_then(|h| h.to_str().ok())
+        .unwrap_or("")
+        .split(';')
+        .next()
+        .unwrap_or("")
+        .trim();
+    if st != 200 || !matches!(mime, "application/javascript" | "text/javascript") {
+        return Err(format!("{src} is not JavaScript (HTTP {st}, {mime:?})"));
+    }
+    let chunk =
+        a.rt.block_on(response.chunk())
+            .map_err(|e| format!("{src}: {e}"))?;
+    if chunk.is_none_or(|b| b.trim_ascii_start().first().is_none_or(|c| *c == b'<')) {
+        return Err(format!("{src} is empty or returned HTML"));
+    }
+    println!("[smoke] web app     ok   {src}");
+    Ok(())
+}
+
 /// Claim the server: the session cookie, or the refusal's status.
 fn claim(agent: &Agent, gateway: &str, code: &str) -> Res<Result<String, u16>> {
     let body = serde_json::json!({
@@ -129,11 +179,8 @@ fn until<T>(deadline: Instant, what: &str, mut f: impl FnMut() -> Res<T>) -> Res
     }
 }
 
-fn check(args: &Args) -> Res<()> {
+fn check(args: &Args, web_only: bool) -> Res<()> {
     let gateway = args.need("--gateway")?;
-    let code = args.need("--claim-code")?;
-    let sample = args.need("--sample")?;
-    let title = args.need("--title")?.to_lowercase();
     let expect = args.get("--expect-release");
     let timeout: u64 = args
         .get("--timeout")
@@ -156,6 +203,11 @@ fn check(args: &Args) -> Res<()> {
     let v: serde_json::Value =
         serde_json::from_slice(&body).map_err(|e| format!("/api/version HTTP {st}: {e}"))?;
     let release = v["release"].as_str().unwrap_or("").to_string();
+    if st != 200 || release.is_empty() {
+        return Err(format!(
+            "/api/version missing release or not successful (HTTP {st})"
+        ));
+    }
     if let Some(want) = &expect
         && &release != want
     {
@@ -165,16 +217,14 @@ fn check(args: &Args) -> Res<()> {
     }
     println!("[smoke] version     ok   release={release}");
 
-    let (st, body) = get(&a, &format!("{gateway}/"), &[], 1 << 20)?;
-    if st != 200
-        || !String::from_utf8_lossy(&body)
-            .to_lowercase()
-            .contains("<!doctype html")
-    {
-        return Err(format!("web app not served at / (HTTP {st})"));
+    check_web(&a, &gateway)?;
+    if web_only {
+        return Ok(());
     }
-    println!("[smoke] web app     ok");
 
+    let code = args.need("--claim-code")?;
+    let sample = args.need("--sample")?;
+    let title = args.need("--title")?.to_lowercase();
     let library = format!("{gateway}/api/media/movies");
     let (st, _) = get(&a, &library, &[], 65536)?;
     if st != 503 {
@@ -238,8 +288,9 @@ fn main() -> ExitCode {
     let argv: Vec<String> = std::env::args().skip(1).collect();
     let args = Args(argv.clone());
     let res = match argv.first().map(String::as_str) {
-        Some("check") => check(&args),
-        _ => Err("usage: eex-release-smoke check …  (see the header of crates/release-smoke/src/main.rs)".into()),
+        Some("check") => check(&args, false),
+        Some("web") => check(&args, true),
+        _ => Err("usage: eex-release-smoke check|web …  (see the header of crates/release-smoke/src/main.rs)".into()),
     };
     match res {
         Ok(()) => ExitCode::SUCCESS,
