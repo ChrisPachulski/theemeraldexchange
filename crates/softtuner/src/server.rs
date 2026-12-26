@@ -403,6 +403,43 @@ fn reset(sock: TcpStream) {
     drop(sock);
 }
 
+async fn reset_stream(sock: TcpStream) {
+    // On macOS an abortive close immediately after a write can leave the
+    // loopback reader waiting past the simulated outage. Separate the final
+    // packet and the reset. Refused connections still reset immediately.
+    #[cfg(target_os = "macos")]
+    tokio::time::sleep(Duration::from_millis(10)).await;
+    reset(sock);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stream_reset_after_the_last_packet_reaches_the_viewer() {
+    let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
+        .await
+        .unwrap();
+    let addr = listener.local_addr().unwrap();
+    let mut viewer = TcpStream::connect(addr).await.unwrap();
+    let (mut stream, _) = listener.accept().await.unwrap();
+    stream.set_nodelay(true).unwrap();
+    // Establish the stream first. A single write on a fresh socket does
+    // not exercise the same close as interrupting an active broadcast.
+    let sender = tokio::spawn(async move {
+        for _ in 0..22 {
+            stream.write_all(&[0x47; 1316]).await.unwrap();
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        stream.write_all(&[0x47; 1316]).await.unwrap();
+        reset_stream(stream).await;
+    });
+    let mut data = Vec::new();
+    let end = tokio::time::timeout(Duration::from_secs(1), viewer.read_to_end(&mut data))
+        .await
+        .expect("a reset should reach the viewer even when the last packet is in flight");
+    sender.await.unwrap();
+    assert!(!data.is_empty());
+    assert_eq!(end.unwrap_err().kind(), std::io::ErrorKind::ConnectionReset);
+}
+
 #[derive(Clone, Copy, PartialEq)]
 enum Role {
     Http,
@@ -1208,10 +1245,11 @@ impl Shared {
             reason: why.to_string(),
         });
         drop(slot);
-        drop(cut_rx);
         if matches!(why, "network_pull" | "tuner_killed") {
-            reset(sock);
+            reset_stream(sock).await;
         }
+        // stop() waits for every stream to complete the reset.
+        drop(cut_rx);
     }
 }
 
