@@ -2297,16 +2297,56 @@ Dialogue: Marked=0,0:00:01.00,0:00:02.00,Default,NTP,0000,0000,0000,,Old style\n
 
     #[test]
     fn a_file_of_nothing_but_brackets_is_read_in_linear_time() {
-        let started = std::time::Instant::now();
-        for c in ["<", "{", "{\\"] {
-            let text = format!("1\n00:00:01,000 --> 00:00:02,000\n{}\n", c.repeat(400_000));
-            parse_srt(&text);
+        /// Processor time this thread has used. Unlike a wall clock it stands
+        /// still while something else has the processor.
+        fn thread_cpu_secs() -> f64 {
+            let mut ts = libc::timespec {
+                tv_sec: 0,
+                tv_nsec: 0,
+            };
+            // SAFETY: clock_gettime writes the one timespec it is given.
+            unsafe {
+                libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut ts);
+            }
+            ts.tv_sec as f64 + ts.tv_nsec as f64 / 1e9
         }
-        // Quadratic, this took hours; the bound is generous for a busy box.
-        assert!(
-            started.elapsed() < std::time::Duration::from_secs(20),
-            "{:?}",
-            started.elapsed()
-        );
+        // A short file read 64 times against one 64 times as long read once.
+        // Linear, the two cost the same; looking from every bracket to the end
+        // of the file, the long one costs many times more. Both are processor
+        // time of this thread and only their ratio is judged, so neither the
+        // speed of the machine nor what else runs on it is in the answer.
+        // The `{\` behind the brackets are dropped in one step: they make the
+        // file long without a debug build paying MAX_TAG_BYTES for each.
+        const TIMES: usize = 64;
+        for c in ["<", "{", "{\\"] {
+            let file = |brackets: usize| {
+                let tail = "{\\".repeat(brackets * 800);
+                format!(
+                    "1\n00:00:01,000 --> 00:00:02,000\n{}{tail}\n",
+                    c.repeat(brackets)
+                )
+            };
+            let (short, long) = (file(16), file(16 * TIMES));
+            let spent = |text: &str, times: usize| {
+                let before = thread_cpu_secs();
+                for _ in 0..times {
+                    parse_srt(text);
+                }
+                thread_cpu_secs() - before
+            };
+            // Measured in a debug build: 0.7 to 1.1 as it is, 11 and more once
+            // a bracket looks ahead without a bound. The least of three tries.
+            let mut ratio = f64::INFINITY;
+            for _ in 0..3 {
+                ratio = ratio.min(spent(&long, 1) / spent(&short, TIMES));
+                if ratio < 4.0 {
+                    break;
+                }
+            }
+            assert!(
+                ratio < 4.0,
+                "{c}: the long file cost {ratio:.1} times the short ones"
+            );
+        }
     }
 }

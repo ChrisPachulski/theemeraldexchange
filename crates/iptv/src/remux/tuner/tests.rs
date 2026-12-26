@@ -147,6 +147,13 @@ fn a_launch_covers_less_sound_but_not_more_nor_another_picture() {
     assert!(recipe(v, 6).covers(&with(VideoInfo { idr: false, ..v }, 6)));
 }
 
+/// Linux and macOS both have a load average for the budget; only its being
+/// there is checked, what it is depends on the machine.
+#[test]
+fn the_load_is_read_on_this_machine() {
+    assert!(load().is_some_and(|load| load.is_finite() && load >= 0.0));
+}
+
 #[test]
 fn the_cpu_budget_picks_the_picture() {
     let pick = |cores, h| Rung::pick(cores, h, Rung::Full);
