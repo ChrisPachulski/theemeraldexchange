@@ -2262,8 +2262,12 @@ EOF"#;
         let tmp = tempfile::tempdir().unwrap();
         let input = tmp.path().join("film.mkv");
         std::fs::write(&input, b"x").unwrap();
-        let body =
-            format!("echo \"nice=$(nice) args=$*\" >> \"$(dirname \"$0\")/calls\"\n{WHISPER_OK}");
+        // The child's own niceness, from `ps`: a bare `nice` prints it only
+        // with GNU coreutils (the BSD one on macOS prints its usage instead),
+        // and `ps` pads the number.
+        let body = format!(
+            "echo \"nice=$(ps -o nice= -p $$ | tr -d ' ') args=$*\" >> \"$(dirname \"$0\")/calls\"\n{WHISPER_OK}"
+        );
         let tools = stub_tools(tmp.path(), &body);
         generate(
             &tools,
