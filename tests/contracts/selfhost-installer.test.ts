@@ -7,7 +7,7 @@ import { spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import { dirname, resolve, join } from 'node:path'
 import {
-  chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync,
+  chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync,
   writeFileSync,
 } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -63,7 +63,8 @@ exit 0
 `
 
 function box() {
-  const root = mkdtempSync(join(tmpdir(), 'selfhost-installer-'))
+  // The shell's pwd resolves macOS's /var -> /private/var symlink.
+  const root = mkdtempSync(join(realpathSync(tmpdir()), 'selfhost-installer-'))
   dirs.push(root)
   const [server, bin, stub, media] = ['server', 'bin', 'stub', 'media'].map((n) => join(root, n))
   for (const d of [server, bin, stub, media]) mkdirSync(d)
@@ -259,6 +260,9 @@ describe('install.sh: automatic updates', () => {
     const r = b.run(signed())
     expect(r.code).toBe(0)
     expect(r.out).toContain('Automatic updates are on')
+    expect(r.out).toMatch(/3 days.*idle/)
+    expect(r.out).toMatch(/7 days.*quiet hours/)
+    expect(r.out).toMatch(/interrupt.*recording/)
     expect(r.out).toContain('EMERALD_UPDATES=off')
     expect(r.out).toContain('v1.2.0 is running')
     expect(b.calls()).toMatch(updaterUp)
@@ -319,13 +323,36 @@ describe('install.sh: automatic updates', () => {
     expect(b.env().match(/^EMERALD_UPDATES=/gm)).toHaveLength(1)
   })
 
-  it('images of the household and a Docker elsewhere leave them off', () => {
+  it('images of the household leave them off', () => {
     const own = box()
     expect(own.run({ ...signed(), EMERALD_IMAGE: 'mine:1' }).out).toContain('images of your own')
     expect(own.calls()).not.toMatch(updaterUp)
-    const far = box()
-    expect(far.run({ ...signed(), DOCKER_HOST: 'tcp://nas:2375' }).out).toContain('another machine')
-    expect(far.calls()).not.toMatch(updaterUp)
+  })
+
+  it.each([
+    ['Darwin', 'DOCKER_HOST', 'tcp://nas:2375'],
+    ['Darwin', 'FAKE_HOST', 'ssh://nas'],
+    ['Linux', 'FAKE_HOST', 'tcp://nas:2375'],
+  ])('never starts a socket updater on a remote daemon (%s %s %s)', (os, source, endpoint) => {
+    const b = box()
+    b.tool('uname', `#!/bin/sh\necho ${os}\n`)
+    const r = b.run({ ...signed(), [source]: endpoint })
+    expect(r.code).toBe(0)
+    expect(r.out).toContain('another machine')
+    expect(b.calls()).not.toContain('docker-compose.updater.yml')
+    expect(b.env()).not.toContain('EMERALD_DIR=')
+  })
+
+  it.each([
+    ['Darwin', 'unix:///home/test/.docker/run/docker.sock', ''],
+    ['Linux', 'unix:///run/user/1000/docker.sock', '/run/user/1000/docker.sock'],
+  ])('maps a local socket for the updater on %s', (os, endpoint, socket) => {
+    const b = box()
+    b.tool('uname', `#!/bin/sh\necho ${os}\n`)
+    const r = b.run({ ...signed(), FAKE_HOST: endpoint })
+    expect(r.code).toBe(0)
+    expect(b.calls()).toMatch(updaterUp)
+    expect(b.env().match(/^EMERALD_DOCKER_SOCK=(.*)$/m)?.[1] ?? '').toBe(socket)
   })
 
   it('trouble with the updater does not fail the install', () => {

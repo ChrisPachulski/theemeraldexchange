@@ -82,12 +82,14 @@ open and no domain to buy, and only your own devices can reach it. If your Tails
 HTTPS certificates switched off, the installer says so and where to switch them on.
 (On a new server add the media folder as above: `... | EMERALD_REMOTE=1 sh -s -- /path/to/media`.)
 
-**It keeps itself up to date.** The installer sets up a second, small container that installs new
-releases at night when nobody is watching or recording, and goes back by itself, databases
-included, when one does not work. The avatar menu shows the running version and how the last update
-ended. `EMERALD_UPDATES=off` in `.env` turns it off; a server you already have gets it by running
-the installer again with `EMERALD_UPDATES=on` before `sh`. It accepts signed releases only, and
-stays off until this project has published its first one.
+**Automatic Docker updates.** On a new install with a local Docker daemon, a second
+container installs signed releases and restores the previous version if startup fails.
+Updates normally wait until nobody is watching or recording during quiet hours
+(`EMERALD_UPDATE_HOURS=2-6` by default). After 3 days behind, any idle hour works.
+**After 7 days behind, an update during quiet hours can interrupt playback or a recording.**
+The avatar menu’s Server version panel shows what’s waiting and when that rule takes effect.
+Set `EMERALD_UPDATES=off` in `.env` to disable updates. To opt in on an existing server,
+run the installer again with `EMERALD_UPDATES=on` before `sh`.
 
 <details>
 <summary>Other ways to run it: five containers, or one program with no Docker</summary>
