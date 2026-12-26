@@ -3,6 +3,7 @@ import json
 import os
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from encbench import media
 
@@ -105,9 +106,11 @@ class RunTest(unittest.TestCase):
             return "Plex Transcoder started" if len(asked) >= 2 else ""
 
         began = time.time()
-        with self.assertRaises(media.Preempted) as caught:
-            media.run(["sh", "-c", "sleep 60 & wait"], 120, should_abort=should_abort,
-                      poll_secs=0.05)
+        with patch.object(media, "_stop_group", wraps=media._stop_group) as stop:
+            with self.assertRaises(media.Preempted) as caught:
+                media.run(["sh", "-c", "sleep 60 & wait"], 120, should_abort=should_abort,
+                          poll_secs=0.05)
+            stop.assert_called_once()
         self.assertLess(time.time() - began, 15)
         self.assertIn("Plex Transcoder", str(caught.exception))
 
