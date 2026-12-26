@@ -14,19 +14,14 @@
 #      override — the payload is ALWAYS `git archive HEAD`, so dirty edits
 #      would silently not ship).
 #   2. Validates a local .env.production exists with all required keys.
-#   3. Stages a clean payload from `git archive HEAD` into a temp dir and
-#      rsyncs Dockerfile, docker-compose.yml, crates/ FROM THAT
-#      STAGE — never the working tree — to /mnt/user/appdata/exchange-backend/
-#      on the NAS.
-#   4. Ships .env.production → NAS as .env (consumed by docker compose).
-#   5. Tags every currently-deployed image as :rollback, pulls the five
-#      CI-built images for HEAD (ghcr.io ...:sha-<commit>, pushed by the CI
-#      docker-build job — so a green CI gate means they exist) and retags
-#      them to the compose names, then recreates the stack with
-#      `docker compose up -d --no-build`. The NAS never compiles.
-#   6. Health-gates backend + recommender + media-core + iptv + transcoder; on
-#      failure rolls back to the :rollback images and prints the manual
-#      rollback commands for every image.
+#   3. Stages git archive HEAD, checks Compose, pulls the five CI images
+#      for this commit and validates the incoming configuration in private.
+#   4. Snapshots the previous configuration, mounted runtime files and images
+#      before promoting any candidate files or :latest tags.
+#   5. Recreates with docker compose up -d --no-build. Verifies the five
+#      containers, image identities, gateway, configured tunnel and release.
+#   6. On failure, restores the prior stack and verifies it again. A failed
+#      deploy always returns its original nonzero status, even after recovery.
 #
 # What this script does NOT do:
 #   - Build the SPA. That's Netlify's job, triggered by `git push`.
@@ -252,55 +247,389 @@ chmod +x "${STAGE_DIR}/bin/eex-ytresolve"
 test -s "${STAGE_DIR}/bin/eex-ytresolve" \
   || { echo "ERROR: eex-ytresolve binary missing/empty after staging" >&2; exit 1; }
 
-echo "→ Ensuring ${APPDATA} exists on ${NAS_HOST}"
-ssh "${NAS_USER}@${NAS_HOST}" "mkdir -p ${APPDATA} ${APPDATA}/bin"
+NAS="${NAS_USER}@${NAS_HOST}"
+SERVICES="backend recommender media-core iptv transcoder"
+# Runtime bind mounts are part of the rollback generation too.
+RUNTIME_FILES="$CONFIG_FILES bin/eex-ytresolve deploy/tailscale-serve.json deploy/tailscale-serve.self-healing.json"
+REMOTE_STAGE="${APPDATA}/.deploy-${ROLLBACK_TS}"
+stage_created=0
+prior=fresh
+phase=preflight
+cutover=0
 
-# iptv.db moved from the backend's data dir to the iptv service's volume
-# (DEPLOY.md, "Moving iptv.db to the iptv service"). An iptv container started
-# on an empty volume would create a fresh DB and bootstrap-sync against the
-# provider while the real one sits stranded, so refuse until the move is done.
-if ssh "${NAS_USER}@${NAS_HOST}" "test -f ${APPDATA}/data/iptv.db && ! test -f ${APPDATA}/iptv/iptv.db"; then
-  echo "ERROR: ${APPDATA}/data/iptv.db is not yet moved to ${APPDATA}/iptv/." >&2
-  echo "       Do the one-time move in DEPLOY.md, then deploy again." >&2
+# Keep scripts literal on the way through SSH. The remote bash, too, must
+# fail on a failed copy/tag, even if a later command would have succeeded.
+remote_stack() {
+  ssh "$NAS" "cd '$APPDATA' && stage='$REMOTE_STAGE' stamp='$ROLLBACK_TS' \
+    configs='$CONFIG_FILES' files='$RUNTIME_FILES' services='$SERVICES' prior='$prior' overlay='$SELF_HEAL' \
+    cutover='$cutover' sha='$DEPLOY_SHA' registry='$IMAGE_BASE' guarded='$BUILD_ON_NAS' \
+    verifying='${1:-deploy}' bash -seu"
+}
+
+# A restart keeps the stale container ID in HostConfig. Only a new container
+# can join the replacement gateway. A disabled profile must stay disabled.
+recreate_tunnel() {
+  remote_stack <<'NAS'
+enabled=$(docker compose config --services)
+if grep -qx cloudflared <<< "$enabled"; then
+  docker compose up -d --no-deps --no-build --force-recreate cloudflared
+  echo '[deploy] cloudflared force-recreated'
+else
+  echo '[deploy] cloudflared profile disabled'
+fi
+NAS
+}
+
+# Only the deploying workstation needs Python. A successful request with
+# malformed JSON or no usable release is a failed verification in its own right.
+verify_release() {
+  local expected="$1" verifying="$2" payload release rc attempt
+  for attempt in 1 2 3; do
+    if payload=$(ssh -o ConnectTimeout=12 "$NAS" "curl -fsS --max-time 10 http://127.0.0.1:3001/api/version"); then
+      if ! release=$(printf '%s' "$payload" | python3 -c '
+import json, re, sys
+try:
+    data = json.load(sys.stdin)
+except ValueError:
+    sys.exit(1)
+release = data.get("release") if isinstance(data, dict) else None
+if not isinstance(release, str) or not re.fullmatch("[0-9a-f]{7,40}", release):
+    sys.exit(1)
+print(release)
+'); then
+        echo "[deploy] ERROR: Release NOT verified: invalid or missing /api/version release." >&2
+        return 1
+      fi
+      # Git in shallow CI may abbreviate to 7 characters while the operator
+      # sees 8. Match against the full shipped SHA. During recovery require
+      # the exact release stamped into the saved gateway image.
+      if [[ "$expected" != "$release"* || ( "$verifying" = rollback && "$expected" != "$release" ) ]]; then
+        echo "[deploy] ERROR: RELEASE DRIFT: /api/version reports '$release', expected '$expected'." >&2
+        return 1
+      fi
+      echo "[deploy] /api/version release matches $release."
+      return 0
+    else
+      rc=$?
+    fi
+    echo "[deploy] /api/version transport failure (attempt $attempt/3, rc=$rc)" >&2
+    if [[ "$attempt" != 3 ]]; then sleep 2; fi
+  done
+  echo "[deploy] ERROR: Release NOT verified: /api/version unavailable." >&2
+  return "$rc"
+}
+
+health_poll_remote='
+  containers="exchange-backend exchange-recommender exchange-media-core exchange-iptv exchange-transcoder"
+  if [ "$verifying" = rollback ] && ! grep -q "^  iptv:" docker-compose.yml; then
+    containers="exchange-backend exchange-recommender exchange-media-core exchange-transcoder"
+  fi
+  summary=""
+  # Telemetry stack status (§15: telemetry is MANDATORY, but it is not in the
+  # request path). Reported as WARN-not-fail, deliberately: hard-failing here
+  # would roll back healthy app images over a telemetry-only blip. Glitchtip
+  # web carries a compose healthcheck
+  # (/_health/); the worker has none by design (see docker-compose.yml), so
+  # for it the running-state is the signal (a crashed/restarting worker is
+  # what real failure looks like).
+  report_telemetry() {
+    warn_summary=""
+    for tc in exchange-glitchtip exchange-glitchtip-worker; do
+      ts=$(docker inspect --format "{{if .State.Health}}{{.State.Health.Status}}{{else}}{{.State.Status}}{{end}}" "$tc" 2>/dev/null || echo missing)
+      warn_summary="$warn_summary $tc=$ts"
+    done
+    case "$warn_summary" in
+      *=unhealthy*|*=restarting*|*=exited*|*=dead*|*=missing*|*=created*|*=paused*)
+        echo "[deploy] WARN: telemetry stack not fully healthy (crash reports may be dropping):$warn_summary" ;;
+      *) echo "[deploy] telemetry stack:$warn_summary" ;;
+    esac
+  }
+  for i in $(seq 1 50); do
+    all_ok=1
+    summary=""
+    for c in $containers; do
+      s=$(docker inspect --format "{{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}" "$c" 2>/dev/null || echo missing)
+      summary="$summary $c=$s"
+      case "$s" in
+        healthy) : ;;
+        *) all_ok=0 ;;
+      esac
+    done
+    if [ "$all_ok" = "1" ]; then
+      echo "[deploy] stack healthy:$summary"
+      report_telemetry
+      exit 0
+    fi
+    sleep 3
+  done
+  echo "[deploy] stack never became healthy:$summary"
+  report_telemetry
+  exit 3
+'
+
+verify_stack() {
+  local verifying="$1" expected="$DEPLOY_SHA"
+  echo "→ Waiting for the $verifying stack to report healthy (up to ~150s)"
+  ssh "$NAS" "cd '$APPDATA' || exit 1; verifying='$verifying'; $health_poll_remote" || return $?
+  remote_stack "$verifying" <<'NAS' || return $?
+for svc in $services; do
+  if [ "$verifying" = rollback ]; then
+    if [ "$svc" = iptv ] && ! grep -q '^  iptv:' docker-compose.yml; then continue; fi
+    image="theemeraldexchange-$svc:rollback-$stamp"
+  elif [ "$guarded" = 1 ]; then
+    image="theemeraldexchange-$svc:latest"
+  else
+    image="$registry-$svc:sha-$sha"
+  fi
+  expected=$(docker image inspect --format '{{.Id}}' "$image")
+  actual=$(docker inspect --format '{{.Image}}' "exchange-$svc")
+  if [ -z "$expected" ] || [ "$expected" != "$actual" ]; then
+    echo "[deploy] wrong image running for $svc, expected $image" >&2
+    exit 4
+  fi
+done
+probe() {
+  local code
+  for attempt in 1 2 3 4 5; do
+    if code=$(curl -fsS --max-time 8 -o /dev/null -w '%{http_code}' "$1") && [ "$code" = 200 ]; then return 0; fi
+    if [ "$attempt" -lt 5 ]; then sleep 3; fi
+  done
+  echo "[deploy] health probe failed: $1" >&2
+  return 5
+}
+probe http://127.0.0.1:3001/api/health
+enabled=$(docker compose config --services)
+if grep -qx cloudflared <<< "$enabled"; then
+  running=$(docker inspect --format '{{.State.Running}}' exchange-cloudflared)
+  [ "$running" = true ] || { echo '[deploy] tunnel is not running' >&2; exit 6; }
+  if grep -q '^COMPOSE_FILE=.*docker-compose.self-healing.yml' .env; then
+    mount='{{range .Mounts}}{{if eq .Destination "/run/eex-tunnel"}}{{.Source}}{{end}}{{end}}'
+    origin=$(docker inspect --format "$mount" exchange-backend)
+    tunnel=$(docker inspect --format "$mount" exchange-cloudflared)
+    [ -n "$origin" ] && [ "$origin" = "$tunnel" ] || {
+      echo '[deploy] tunnel and gateway do not share the socket volume' >&2
+      exit 6
+    }
+    code=$(docker exec exchange-backend curl -fsS --max-time 8 -o /dev/null -w '%{http_code}' \
+      --unix-socket /run/eex-tunnel/gateway.sock http://localhost/api/health)
+    [ "$code" = 200 ] || { echo '[deploy] tunnel socket health check failed' >&2; exit 6; }
+    # The operator changes Cloudflare's origin AFTER the initial socket
+    # cutover (DEPLOY.md §10). Until then the old public path is offline.
+    if [ "$prior" != overlay ] && [ "$verifying" = deploy ]; then
+      echo '[deploy] socket ready. Public health must be checked after switching the Cloudflare origin.'
+      exit 0
+    fi
+  else
+    backend=$(docker inspect --format '{{.Id}}' exchange-backend)
+    mode=$(docker inspect --format '{{.HostConfig.NetworkMode}}' exchange-cloudflared)
+    [ -n "$backend" ] && [ "$mode" = "container:$backend" ] || {
+      echo '[deploy] tunnel did not join the running gateway' >&2
+      exit 6
+    }
+  fi
+  probe https://api.theemeraldexchange.com/api/health
+fi
+NAS
+  if [ "$verifying" = rollback ]; then
+    expected=$(ssh "$NAS" "docker image inspect --format '{{range .Config.Env}}{{println .}}{{end}}' \
+      'theemeraldexchange-backend:rollback-$ROLLBACK_TS' | sed -n 's/^EEX_RELEASE=//p'") || return $?
+  fi
+  verify_release "$expected" "$verifying"
+}
+
+rollback() {
+  echo "→ Restoring config and images from generation $ROLLBACK_TS" >&2
+  if [ "$prior" = fresh ]; then
+    echo "[deploy] No prior deployment to restore." >&2
+    return 1
+  fi
+  remote_stack <<'NAS' || return $?
+failed=0
+# The optional fixed-subnet network cannot be used by the previous
+# topology. Only tear down a failed first cutover. Never remove volumes.
+if [ "$cutover" = 1 ] && [ "$overlay" = 1 ] && [ "$prior" = plain ]; then
+  docker compose down || failed=1
+fi
+for f in $files; do
+  if [ -f "$f.rollback-$stamp" ]; then
+    cp -p "$f.rollback-$stamp" "$f" || failed=1
+  elif grep -Fxq "$f" "$stage/absent"; then
+    rm -f "$f" || failed=1
+  else
+    echo "[deploy] missing rollback snapshot for $f" >&2
+    failed=1
+  fi
+done
+for svc in $services; do
+  if [ "$svc" = iptv ] && ! grep -q '^  iptv:' docker-compose.yml; then continue; fi
+  img="theemeraldexchange-$svc"
+  docker tag "$img:rollback-$stamp" "$img:latest" || failed=1
+done
+# Never start a mixture of old config and candidate images.
+[ "$failed" = 0 ] || exit 7
+if [ -f iptv/iptv.db ] && ! grep -q '^  iptv:' docker-compose.yml; then
+  containers=$(docker ps -a --format '{{.Names}}')
+  if grep -qx exchange-iptv <<< "$containers"; then docker stop exchange-iptv; fi
+  for f in iptv.db iptv.db-wal iptv.db-shm; do
+    [ ! -e "data/$f" ] || { echo "[deploy] refusing to overwrite data/$f" >&2; exit 7; }
+  done
+  for f in iptv.db iptv.db-wal iptv.db-shm; do
+    if [ -f "iptv/$f" ]; then mv "iptv/$f" "data/$f"; fi
+  done
+  chown 10001:10001 data/iptv.db*
+fi
+docker compose up -d --no-build
+NAS
+  recreate_tunnel || return $?
+  verify_stack rollback
+}
+
+# Arm only once every snapshot exists. EXIT covers set -e, explicit exits,
+# transfer errors and signals, without running rollback recursively or losing
+# the original exit status when recovery itself fails.
+finish_deploy() {
+  local rc=$?
+  trap - EXIT
+  trap '' INT TERM HUP
+  set +e
+  if [ "$rc" -ne 0 ]; then
+    case "$phase" in
+      preflight) echo "[deploy] ERROR: Safe abort (rc=$rc). Live configuration, :latest tags and containers were not changed." >&2 ;;
+      updating)
+        echo "[deploy] ERROR: Deploy of $DEPLOY_SHA FAILED (rc=$rc)." >&2
+        if rollback; then
+          echo "  Rolled back to generation $ROLLBACK_TS and re-verified HEALTHY." >&2
+        else
+          echo "  ROLLBACK FAILED (rc=$?). Recovery unverified. Manual intervention required." >&2
+          echo "  Check docker ps -a and docker logs --tail=80 exchange-backend on $NAS." >&2
+          echo "  Inspect $APPDATA/*.rollback-$ROLLBACK_TS and the matching :rollback-$ROLLBACK_TS tags." >&2
+        fi ;;
+    esac
+  fi
+  if [ "$stage_created" = 1 ]; then
+    ssh "$NAS" "cd '$REMOTE_STAGE' && rm -f .env docker-compose.yml '$SELF_HEAL_FILE' absent && cd .. && rmdir '$REMOTE_STAGE'" \
+      || echo "[deploy] WARN: could not clean $REMOTE_STAGE" >&2
+  fi
+  cleanup_stage
+  exit "$rc"
+}
+trap finish_deploy EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+trap 'exit 129' HUP
+
+# No live writes until Compose, the entire image set, candidate configuration
+# and rollback generation are ready. Pull only SHA-addressed images here.
+command -v python3 >/dev/null || { echo "ERROR: release verification requires local python3" >&2; exit 1; }
+echo "→ Verifying Docker Compose on $NAS_HOST"
+ssh "$NAS" "docker compose version >/dev/null" || {
+  rc=$?
+  echo "ERROR: docker compose is required for a safe full-stack deploy." >&2
+  exit "$rc"
+}
+ssh "$NAS" "mkdir -p '$APPDATA' && mkdir -m 700 '$REMOTE_STAGE'"
+stage_created=1
+prior=$(remote_stack <<'NAS'
+if [ -f data/iptv.db ] && [ ! -f iptv/iptv.db ]; then
+  echo "ERROR: data/iptv.db is not yet moved to iptv/. Do the one-time move in DEPLOY.md." >&2
   exit 1
 fi
-
-# After the cutover the tunnel's origin in Cloudflare's dashboard is the
-# overlay's socket. A deploy from a machine whose env file lacks the line would
-# silently go back to the old topology and take the public API down with it.
-if [ "$SELF_HEAL" = "0" ] && ssh "${NAS_USER}@${NAS_HOST}" "grep -q '^COMPOSE_FILE=.*${SELF_HEAL_FILE}' ${APPDATA}/.env 2>/dev/null"; then
-  echo "ERROR: ${NAS_HOST} runs the self-healing topology, but $LOCAL_ENV does not turn it on." >&2
-  echo "       Copy the COMPOSE_FILE line from ${APPDATA}/.env, or go back first (DEPLOY.md)." >&2
+if [ ! -e docker-compose.yml ] && [ ! -e .env ]; then
+  echo fresh
+elif [ ! -f docker-compose.yml ] || [ ! -f .env ]; then
+  echo "ERROR: incomplete previous configuration, cannot snapshot for rollback" >&2
   exit 1
+elif grep -q '^COMPOSE_FILE=.*docker-compose.self-healing.yml' .env; then
+  test -f docker-compose.self-healing.yml
+  echo overlay
+else
+  echo plain
+fi
+NAS
+)
+case "$prior" in
+  overlay)
+    if [ "$SELF_HEAL" = 0 ]; then
+      echo "ERROR: $NAS_HOST runs the self-healing topology, but $LOCAL_ENV does not turn it on." >&2
+      echo "       Copy the COMPOSE_FILE line from $APPDATA/.env, or go back first (DEPLOY.md)." >&2
+      exit 1
+    fi ;;
+  fresh|plain) ;;
+  *) echo "ERROR: unexpected prior deployment state" >&2; exit 1 ;;
+esac
+
+if [ "$BUILD_ON_NAS" != 1 ]; then
+  echo "→ Pulling all CI-built images for $DEPLOY_SHA_SHORT from $IMAGE_BASE"
+  remote_stack <<'NAS'
+for svc in $services; do
+  src="$registry-$svc:sha-$sha"
+  docker pull -q "$src" >/dev/null || {
+    rc=$?
+    echo "ERROR: could not pull $src. Check the CI build for this commit." >&2
+    exit "$rc"
+  }
+done
+NAS
 fi
 
-# ── Rollback config snapshot ────────────────────────────────────────────────
-# Image-only rollback is insufficient: the rsync below overwrites
-# docker-compose.yml and the env ship overwrites .env, so a deploy broken BY
-# the new compose file or env values would "roll back" the images and then
-# `compose up` from the still-broken config. Snapshot both BEFORE the
-# overwrite, tagged with this run's generation id; keep the last 2 generations
-# (mirroring the image-tag retention below) and prune older ones. First-ever
-# deploy: neither file exists yet — nothing to snapshot, the rollback path
-# warns instead.
-echo "→ Snapshotting current compose + env for rollback (generation ${ROLLBACK_TS})"
-ssh "${NAS_USER}@${NAS_HOST}" "cd ${APPDATA} && \
-  for f in ${CONFIG_FILES}; do \
-    if [ -f \"\$f\" ]; then \
-      cp -p \"\$f\" \"\$f.rollback-${ROLLBACK_TS}\"; \
-      echo \"[deploy] snapshotted \$f → \$f.rollback-${ROLLBACK_TS}\"; \
-    fi; \
-    ls -1 \"\$f\".rollback-* 2>/dev/null | sort | head -n -2 | xargs -r rm -f; \
-  done"
+# Project-local staging ensures Compose resolves the incoming COMPOSE_FILE
+# and profiles on the NAS, including overlay syntax, before replacing .env.
+echo "→ Validating candidate Compose configuration"
+rsync -av "$STAGE_DIR/docker-compose.yml" "$NAS:$REMOTE_STAGE/"
+if [ "$SELF_HEAL" = 1 ]; then
+  rsync -av "$STAGE_DIR/$SELF_HEAL_FILE" "$NAS:$REMOTE_STAGE/"
+fi
+rsync -av "$LOCAL_ENV" "$NAS:$REMOTE_STAGE/.env"
+remote_stack <<'NAS'
+cd "$stage" || exit 1
+for f in $configs; do test -s "$f"; done
+chmod 600 .env
+if ! grep -qE '^COMPOSE_PROFILES=' .env; then
+  printf '\nCOMPOSE_PROFILES=remote-cloudflare,telemetry\n' >> .env
+  echo '[deploy] Using default remote-cloudflare and telemetry profiles.'
+fi
+docker compose config -q
+NAS
+
+echo "→ Snapshotting the running generation $ROLLBACK_TS"
+remote_stack <<'NAS'
+: > "$stage/absent"
+for f in $files; do
+  test ! -e "$f.rollback-$stamp"
+  if [ -f "$f" ]; then
+    cp -p "$f" "$f.rollback-$stamp"
+  elif [ ! -e "$f" ]; then
+    echo "$f" >> "$stage/absent"
+  else
+    echo "ERROR: expected a file at $f" >&2
+    exit 1
+  fi
+done
+if [ "$prior" != fresh ]; then
+  for svc in $services; do
+    if [ "$svc" = iptv ] && ! grep -q '^  iptv:' docker-compose.yml; then continue; fi
+    img="theemeraldexchange-$svc"
+    # Save what actually served, even if an earlier pull moved :latest.
+    # A planned network cutover may already have stopped the old stack.
+    if ! previous=$(docker inspect --format '{{.Image}}' "exchange-$svc" 2>/dev/null); then
+      previous=$(docker image inspect --format '{{.Id}}' "$img:latest")
+    fi
+    test -n "$previous"
+    docker tag "$previous" "$img:rollback-$stamp"
+  done
+fi
+NAS
+
+# From this point a failed transfer, build, tag, recreate or verification
+# returns through finish_deploy with its original status.
+phase=updating
+remote_stack <<'NAS'
+mkdir -p bin
+for f in $configs; do mv "$stage/$f" "$f"; done
+NAS
 
 echo "→ Syncing build context (from stage, commit ${DEPLOY_SHA_SHORT})"
-rsync -av \
-  "${STAGE_DIR}/Dockerfile" "${STAGE_DIR}/docker-compose.yml" "${STAGE_DIR}/.dockerignore" \
-  "${NAS_USER}@${NAS_HOST}:${APPDATA}/"
-
-if [ "$SELF_HEAL" = "1" ]; then
-  rsync -av "${STAGE_DIR}/${SELF_HEAL_FILE}" "${NAS_USER}@${NAS_HOST}:${APPDATA}/"
-fi
+rsync -av "${STAGE_DIR}/Dockerfile" "${STAGE_DIR}/.dockerignore" "$NAS:$APPDATA/"
 
 # crates/ is the Cargo workspace every Rust image builds from (the backend
 # gateway, media-core, iptv, transcoder, recommender).
@@ -332,19 +661,6 @@ rsync -av "${STAGE_DIR}/deploy/" "${NAS_USER}@${NAS_HOST}:${APPDATA}/deploy/"
 echo "→ Syncing eex-ytresolve binary"
 rsync -av "${STAGE_DIR}/bin/eex-ytresolve" "${NAS_USER}@${NAS_HOST}:${APPDATA}/bin/"
 
-echo "→ Shipping env"
-rsync -av "$LOCAL_ENV" "${NAS_USER}@${NAS_HOST}:${APPDATA}/.env"
-ssh "${NAS_USER}@${NAS_HOST}" "chmod 600 ${APPDATA}/.env"
-
-# Plan 006 Phase 4: cloudflared + glitchtip moved behind compose profiles
-# (remote-cloudflare / telemetry). The owner deployment runs BOTH; if the
-# shipped env predates the change, default the profiles here so a deploy
-# never silently drops the public tunnel or telemetry stack. Compose reads
-# COMPOSE_PROFILES from the project .env automatically.
-ssh "${NAS_USER}@${NAS_HOST}" "grep -qE '^COMPOSE_PROFILES=' ${APPDATA}/.env || { echo 'COMPOSE_PROFILES=remote-cloudflare,telemetry' >> ${APPDATA}/.env; echo '[deploy] NOTE: appended COMPOSE_PROFILES=remote-cloudflare,telemetry (owner default) — set it in .env.production to silence this'; }"
-
-ssh "${NAS_USER}@${NAS_HOST}" "test -f ${APPDATA}/.dockerignore || echo '[deploy] WARN: .dockerignore not present in build context — context will include .env, data/, recommender-db/'"
-
 # Pre-create + chown the sidecar DB bind-mount dirs to their in-container
 # service uids BEFORE `compose up`. Docker creates a missing bind-mount source
 # as root:root, which MASKS the image-time chown — on a fresh volume the
@@ -367,40 +683,6 @@ ssh "${NAS_USER}@${NAS_HOST}" "\
   chown -R 10004:10004 ${APPDATA}/iptv && \
   chmod 1777 '${scratch_dir}'"
 
-# Snapshot every currently-deployed image as :rollback-${ROLLBACK_TS} BEFORE
-# the build overwrites :latest, so an unhealthy deploy can be reverted (see
-# post-deploy healthcheck below). Timestamped per run — a single :rollback tag
-# was clobbered by any re-run, so a failed deploy followed by a second failed
-# deploy would have re-tagged the BROKEN images as the revert target. Keep the
-# newest 2 timestamped generations and prune only older timestamped tags.
-# Descriptive operator tags such as :rollback-prelive sort after numeric tags,
-# so counting every `rollback*` tag can accidentally delete the rollback we
-# just created. Remove only the obsolete exact :rollback tag separately.
-# Best-effort: the first-ever deploy has no prior images.
-echo "→ Tagging current images as :rollback-${ROLLBACK_TS} (revert targets; keeping last 2 generations)"
-ssh "${NAS_USER}@${NAS_HOST}" "
-  for img in theemeraldexchange-backend theemeraldexchange-recommender theemeraldexchange-media-core theemeraldexchange-iptv theemeraldexchange-transcoder; do
-    if docker image inspect \"\$img:latest\" >/dev/null 2>&1; then
-      docker tag \"\$img:latest\" \"\$img:rollback-${ROLLBACK_TS}\"
-      echo \"[deploy] tagged \$img:rollback-${ROLLBACK_TS}\"
-    else
-      echo \"[deploy] no prior \$img image to tag (first deploy)\"
-    fi
-    docker rmi \"\$img:rollback\" >/dev/null 2>&1 && echo \"[deploy] pruned legacy rollback tag \$img:rollback\" || true
-    docker image ls --format '{{.Tag}}' \"\$img\" | grep -E '^rollback-[0-9]{8}-[0-9]{6}$' | sort | head -n -2 | \
-      while read -r t; do
-        docker rmi \"\$img:\$t\" >/dev/null 2>&1 && echo \"[deploy] pruned stale rollback tag \$img:\$t\"
-      done
-  done
-  exit 0"
-
-echo "→ Verifying Docker Compose before the guarded build"
-ssh "${NAS_USER}@${NAS_HOST}" "cd ${APPDATA} && docker compose version >/dev/null" || {
-  echo "ERROR: docker compose is required for a safe full-stack deploy." >&2
-  echo "       Raw docker builds and the partial single-container fallback are intentionally disabled." >&2
-  exit 1
-}
-
 # Every build goes through the detached two-layer watchdog. A plain compose
 # build has twice overwhelmed this NAS and starved Plex/SSH; a fixed jobs cap
 # alone does not protect memory or I/O. Build sequentially, then recreate from
@@ -415,89 +697,23 @@ if [[ "$BUILD_ON_NAS" == "1" ]]; then
       "${SCRIPT_DIR}/nas-safe-build.sh" "${service}"
   done
 else
-  # The CI docker-build job pushed these for exactly this commit (EEX_RELEASE
-  # baked to the same short sha). Retagging to the compose image names keeps
-  # compose, the :rollback-* generations, and --build-on-nas interchangeable.
-  echo "→ Pulling CI-built images for ${DEPLOY_SHA_SHORT} from ${IMAGE_BASE}"
-  ssh "${NAS_USER}@${NAS_HOST}" "set -e
-    for svc in backend recommender media-core iptv transcoder; do
-      src=${IMAGE_BASE}-\$svc:sha-${DEPLOY_SHA}
-      docker pull -q \"\$src\" >/dev/null || { echo \"ERROR: cannot pull \$src — was CI green for this commit? (--build-on-nas compiles locally)\" >&2; exit 1; }
-      docker tag \"\$src\" \"theemeraldexchange-\$svc:latest\"
-      echo \"[deploy] \$svc <- \$src\"
-    done"
+  echo "→ Promoting the complete CI image set"
+  remote_stack <<'NAS'
+for svc in $services; do
+  docker tag "$registry-$svc:sha-$sha" "theemeraldexchange-$svc:latest"
+done
+NAS
 fi
 
 echo "→ Recreating containers from guarded-build images (--no-build)"
-ssh "${NAS_USER}@${NAS_HOST}" "cd ${APPDATA} && \
-  EEX_RELEASE=${DEPLOY_SHA_SHORT} docker compose up -d --no-build"
+cutover=1
+ssh "$NAS" "cd '$APPDATA' && EEX_RELEASE=$DEPLOY_SHA_SHORT docker compose up -d --no-build"
+recreate_tunnel
+verify_stack deploy
 
-# cloudflared joins the backend's network namespace (network_mode:
-# service:backend), so the tunnel origin (localhost:3001) only resolves while
-# the EXACT backend container it first joined is alive. `compose up --build`
-# recreates the backend on any image change, staling that netns reference —
-# `depends_on` orders the first start but does NOT re-gate a recreate — so the
-# public site 502s until cloudflared is restarted. Always restart it after a
-# deploy (cheap, idempotent). This has caused a real prod outage before.
-echo "→ Force-recreating cloudflared (re-joins the recreated backend netns; else public 530/502)"
-# MUST be `compose up --force-recreate`, NOT `docker restart`. cloudflared's
-# network_mode: service:backend is resolved to the backend's CONTAINER ID and
-# frozen in its HostConfig at create time. `compose up --build` gives the
-# backend a NEW container id, so a plain restart relaunches cloudflared still
-# bound to the OLD (removed) netns → "network is unreachable", tunnel down,
-# public 530. Recreating re-resolves service:backend to the live backend.
-# (A `docker restart` here caused a real total outage — every panel 530'd.)
-# The old form swallowed the recreate failure with `|| echo WARN` and marched
-# on to '✓ Deployed' even when the recreate could not run — precisely the
-# direct-docker fallback case above, where compose is gone, cloudflared is
-# pinned to the deleted backend netns, and the PUBLIC tunnel is down. Detect
-# that and hard-fail instead of reporting success. Try both compose forms
-# (plugin → standalone), and only WARN when cloudflared simply isn't deployed
-# here (e.g. COMPOSE_PROFILES excludes remote-cloudflare) — a genuinely absent
-# tunnel is not a failure.
-set +e
-cf_out="$(ssh "${NAS_USER}@${NAS_HOST}" "cd ${APPDATA} && \
-  CC=''; \
-  if docker compose version >/dev/null 2>&1; then CC='docker compose'; \
-  elif command -v docker-compose >/dev/null 2>&1; then CC='docker-compose'; fi; \
-  running=0; docker ps --format '{{.Names}}' 2>/dev/null | grep -qx exchange-cloudflared && running=1; \
-  if [ -n \"\$CC\" ]; then \
-    if \$CC up -d --no-deps --force-recreate cloudflared >/dev/null 2>&1; then echo CF_OK; \
-    elif [ \"\$running\" = '1' ]; then echo CF_RECREATE_FAILED; \
-    else echo CF_ABSENT; fi; \
-  elif [ \"\$running\" = '1' ]; then echo CF_TUNNEL_DOWN; \
-  else echo CF_ABSENT; fi" 2>/dev/null)"
-set -e
-case "$cf_out" in
-  *CF_OK*)     echo "[deploy] cloudflared force-recreated — public tunnel re-joined the new backend netns" ;;
-  *CF_ABSENT*) echo "[deploy] WARN: exchange-cloudflared not running — tunnel not deployed here (COMPOSE_PROFILES?); skipping recreate" ;;
-  *CF_TUNNEL_DOWN*|*CF_RECREATE_FAILED*)
-    echo "✗ PUBLIC TUNNEL DOWN: the backend was recreated but exchange-cloudflared could not" >&2
-    echo "  be force-recreated (docker compose unavailable — the direct-docker fallback path)." >&2
-    echo "  cloudflared is still pinned to the DELETED backend netns, so the public API (every" >&2
-    echo "  off-LAN Apple TV / web client) is serving Cloudflare 530/1033. The watchdog cannot" >&2
-    echo "  heal this either — it also needs compose. Restore docker compose on the NAS, then:" >&2
-    echo "    ssh ${NAS_USER}@${NAS_HOST} 'cd ${APPDATA} && docker compose up -d --no-deps --force-recreate cloudflared'" >&2
-    exit 1 ;;
-  *) echo "[deploy] WARN: unexpected cloudflared recreate result: ${cf_out:-<none>}" ;;
-esac
-
-# Install/refresh the cloudflared stale-netns watchdog (§S0-2). The
-# force-recreate above only protects THIS deploy path — a backend recreation
-# outside deploy-nas.sh (manual docker restart, OOM + restart policy) still
-# stales cloudflared's netns and 530s the public API until a human notices
-# (a real outage). scripts/nas-cloudflared-watchdog.sh detects the drift and
-# force-recreates cloudflared automatically; run it from Unraid's persistent
-# dynamix cron every 2 minutes (survives reboot, unlike a bare crontab edit).
-# The self-healing topology has no such netns: there the cron is removed, but
-# only after the health gate below, so a rolled-back cutover still has it.
-echo "→ Installing cloudflared watchdog (dynamix cron, every 2 min)"
-ssh "${NAS_USER}@${NAS_HOST}" "mkdir -p ${APPDATA}/scripts"
-scp -q "$STAGE_DIR/scripts/nas-cloudflared-watchdog.sh" "${NAS_USER}@${NAS_HOST}:${APPDATA}/scripts/nas-cloudflared-watchdog.sh"
-ssh "${NAS_USER}@${NAS_HOST}" "chmod +x ${APPDATA}/scripts/nas-cloudflared-watchdog.sh \
-  && printf '*/2 * * * * ${APPDATA}/scripts/nas-cloudflared-watchdog.sh >> /var/log/eex-cf-watchdog.log 2>&1\n' > /boot/config/plugins/dynamix/eex-cloudflared-watchdog.cron \
-  && update_cron" || echo '[deploy] WARN: could not install cloudflared watchdog cron'
-
+# No watchdog or cron changes until the candidate has passed every gate.
+# In particular, a failed socket cutover leaves the old watchdog in place.
+ssh "$NAS" "mkdir -p '$APPDATA/scripts'"
 # Install/refresh the Docker daemon watchdog. On 2026-12-05 dockerd died while
 # the containers ran on without Docker's DNS: /api/health stayed 200, Live TV
 # and search answered 504 for six hours, and nothing told the operator.
@@ -574,179 +790,34 @@ ssh "${NAS_USER}@${NAS_HOST}" "chmod +x ${APPDATA}/scripts/export-watch-history.
      else rm -f /boot/config/plugins/dynamix/eex-preencode.cron; fi \
   && update_cron" || echo '[deploy] WARN: could not install pre-encode queue refresh cron'
 
-# Post-deploy healthcheck. The 5s log tail this replaces was shorter than the
-# container's 20s health start_period, so a crash-looping or boot-failing
-# backend (bad migration, config-gate crash) shipped with an
-# "✓ Deployed" and the API was simply down. Poll the backend's health until it
-# is actually serving; if it never does, roll back to the :rollback image.
-# Gate on the WHOLE service stack, not just the backend: recommender,
-# media-core, iptv and transcoder all carry docker healthchecks (compose +
-# image HEALTHCHECK), so a sidecar that crash-loops (bad migration,
-# missing INTERNAL_PRINCIPAL_SECRET, OOM) fails the deploy instead
-# of silently degrading suggestions/playback. The recommender's first
-# boot migrates and warms the ranker (start_period 60s), hence the
-# generous ~150s ceiling. Every core service is required after a full-stack
-# deploy; missing is a release failure.
-echo "→ Waiting for backend + sidecars to report healthy (up to ~150s)"
-# The poll body lives in a variable because it runs TWICE: once after the
-# deploy and — if that fails — once more after the rollback, so the script
-# never reports "rolled back" without re-verifying the restored stack with
-# the exact same gate.
-health_poll_remote='
-  containers="exchange-backend exchange-recommender exchange-media-core exchange-iptv exchange-transcoder"
-  summary=""
-  # Telemetry stack status (§15: telemetry is MANDATORY, but it is not in the
-  # request path). Reported as WARN-not-fail, deliberately: hard-failing here
-  # would roll back healthy app images over a telemetry-only blip. Glitchtip
-  # web carries a compose healthcheck
-  # (/_health/); the worker has none by design (see docker-compose.yml), so
-  # for it the running-state is the signal (a crashed/restarting worker is
-  # what real failure looks like).
-  report_telemetry() {
-    warn_summary=""
-    for tc in exchange-glitchtip exchange-glitchtip-worker; do
-      ts=$(docker inspect --format "{{if .State.Health}}{{.State.Health.Status}}{{else}}{{.State.Status}}{{end}}" "$tc" 2>/dev/null || echo missing)
-      warn_summary="$warn_summary $tc=$ts"
-    done
-    case "$warn_summary" in
-      *=unhealthy*|*=restarting*|*=exited*|*=dead*|*=missing*|*=created*|*=paused*)
-        echo "[deploy] WARN: telemetry stack not fully healthy (crash reports may be dropping):$warn_summary" ;;
-      *) echo "[deploy] telemetry stack:$warn_summary" ;;
-    esac
-  }
-  for i in $(seq 1 50); do
-    all_ok=1
-    summary=""
-    for c in $containers; do
-      s=$(docker inspect --format "{{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}" "$c" 2>/dev/null || echo missing)
-      summary="$summary $c=$s"
-      case "$s" in
-        healthy) : ;;
-        *) all_ok=0 ;;
-      esac
-    done
-    if [ "$all_ok" = "1" ]; then
-      echo "[deploy] stack healthy:$summary"
-      report_telemetry
-      exit 0
-    fi
-    sleep 3
-  done
-  echo "[deploy] stack never became healthy:$summary"
-  report_telemetry
-  exit 3
-'
-set +e
-ssh "${NAS_USER}@${NAS_HOST}" "$health_poll_remote"
-health_rc=$?
-set -e
-
-if [ "$health_rc" -ne 0 ]; then
-  echo "✗ Stack unhealthy after deploy (rc=$health_rc) — rolling back images AND config" >&2
-  # Restore the compose file + .env snapshotted at the top of THIS run (the
-  # last-healthy generation) before `compose up`, so a deploy broken by the
-  # new config — not just a new image — actually reverts. Then bring the
-  # stack up from the RESTORED config.
-  ssh "${NAS_USER}@${NAS_HOST}" "cd ${APPDATA} && \
-    restored_cfg=0; \
-    for f in ${CONFIG_FILES}; do \
-      if [ -f \"\$f.rollback-${ROLLBACK_TS}\" ]; then \
-        cp -p \"\$f.rollback-${ROLLBACK_TS}\" \"\$f\"; \
-        echo \"[deploy] restored \$f from \$f.rollback-${ROLLBACK_TS}\"; \
-        restored_cfg=1; \
-      else \
-        echo \"[deploy] WARN: no \$f.rollback-${ROLLBACK_TS} snapshot to restore (first deploy?)\" >&2; \
-      fi; \
-    done; \
-    if [ -f iptv/iptv.db ] && ! grep -q '^  iptv:' docker-compose.yml; then \
-      docker stop exchange-iptv >/dev/null 2>&1 || true; \
-      for f in iptv.db iptv.db-wal iptv.db-shm; do [ -f \"iptv/\$f\" ] && mv \"iptv/\$f\" \"data/\$f\"; done; \
-      chown 10001:10001 data/iptv.db*; \
-      echo '[deploy] restored config predates the iptv service: moved iptv.db back to data/'; \
-    fi; \
-    rolled=0; \
-    for img in theemeraldexchange-backend theemeraldexchange-recommender theemeraldexchange-media-core theemeraldexchange-iptv theemeraldexchange-transcoder; do \
-      if docker image inspect \"\$img:rollback-${ROLLBACK_TS}\" >/dev/null 2>&1; then \
-        docker tag \"\$img:rollback-${ROLLBACK_TS}\" \"\$img:latest\"; \
-        echo \"[deploy] restored \$img:latest from :rollback-${ROLLBACK_TS}\"; \
-        rolled=1; \
-      else \
-        echo \"[deploy] WARN: no \$img:rollback-${ROLLBACK_TS} image to restore\" >&2; \
-      fi; \
-    done; \
-    if [ \"\$rolled\" = \"1\" ] || [ \"\$restored_cfg\" = \"1\" ]; then \
-      ( docker compose up -d --no-build 2>/dev/null || docker-compose up -d --no-build 2>/dev/null || true ) && \
-      ( docker compose up -d --no-deps --force-recreate cloudflared >/dev/null 2>&1 || docker restart exchange-cloudflared >/dev/null 2>&1 ) || true; \
-      echo '[deploy] rollback applied (images + config) — re-verifying health'; \
-    else \
-      echo '[deploy] FATAL: nothing to roll back to (no snapshot images or config) — stack is down, manual intervention required' >&2; \
-    fi"
-  # Re-verify with the SAME gate the deploy uses. A rollback that does not
-  # come back healthy must be reported as an outage, not as a recovery.
-  echo "→ Re-verifying stack health after rollback (same gate, up to ~150s)"
-  set +e
-  ssh "${NAS_USER}@${NAS_HOST}" "$health_poll_remote"
-  rollback_health_rc=$?
-  set -e
-  if [ "$rollback_health_rc" -eq 0 ]; then
-    echo "✗ Deploy of ${DEPLOY_SHA} FAILED; rolled back to generation ${ROLLBACK_TS} and the restored stack re-verified HEALTHY." >&2
-  else
-    echo "✗ Deploy of ${DEPLOY_SHA} FAILED and the ROLLBACK IS ALSO UNHEALTHY (rc=${rollback_health_rc})." >&2
-    echo "  THE STACK IS DOWN — manual intervention required NOW." >&2
-  fi
-  echo "  Investigate before retrying:" >&2
-  echo "    ssh ${NAS_USER}@${NAS_HOST} 'docker ps -a --format \"table {{.Names}}\\t{{.Status}}\"'" >&2
-  echo "    ssh ${NAS_USER}@${NAS_HOST} 'docker logs --tail=80 exchange-backend'" >&2
-  echo "    ssh ${NAS_USER}@${NAS_HOST} 'docker logs --tail=80 exchange-recommender'" >&2
-  echo "    ssh ${NAS_USER}@${NAS_HOST} 'docker logs --tail=80 exchange-media-core'" >&2
-  echo "    ssh ${NAS_USER}@${NAS_HOST} 'docker logs --tail=80 exchange-iptv'" >&2
-  echo "    ssh ${NAS_USER}@${NAS_HOST} 'docker logs --tail=80 exchange-transcoder'" >&2
-  echo "  Manual rollback (already attempted automatically), per image:" >&2
-  for img in theemeraldexchange-backend theemeraldexchange-recommender theemeraldexchange-media-core theemeraldexchange-iptv theemeraldexchange-transcoder; do
-    echo "    ssh ${NAS_USER}@${NAS_HOST} 'docker tag ${img}:rollback-${ROLLBACK_TS} ${img}:latest'" >&2
-  done
-  echo "  Manual config restore:" >&2
-  echo "    ssh ${NAS_USER}@${NAS_HOST} 'cd ${APPDATA} && cp -p docker-compose.yml.rollback-${ROLLBACK_TS} docker-compose.yml && cp -p .env.rollback-${ROLLBACK_TS} .env'" >&2
-  echo "    ssh ${NAS_USER}@${NAS_HOST} 'cd ${APPDATA} && docker compose up -d --no-build && docker compose up -d --no-deps --force-recreate cloudflared'" >&2
-  exit 1
-fi
-
 if [ "$SELF_HEAL" = "1" ]; then
   echo "→ Removing the cloudflared watchdog (no shared netns to repair)"
   ssh "${NAS_USER}@${NAS_HOST}" "rm -f /boot/config/plugins/dynamix/eex-cloudflared-watchdog.cron && update_cron" \
     || echo '[deploy] WARN: could not remove the cloudflared watchdog cron'
+elif ssh "$NAS" "cd '$APPDATA' && docker compose config --services | grep -qx cloudflared"; then
+  echo "→ Installing cloudflared watchdog (dynamix cron, every 2 min)"
+  scp -q "$STAGE_DIR/scripts/nas-cloudflared-watchdog.sh" "${NAS_USER}@${NAS_HOST}:${APPDATA}/scripts/nas-cloudflared-watchdog.sh"
+  ssh "${NAS_USER}@${NAS_HOST}" "chmod +x ${APPDATA}/scripts/nas-cloudflared-watchdog.sh \
+    && printf '*/2 * * * * ${APPDATA}/scripts/nas-cloudflared-watchdog.sh >> /var/log/eex-cf-watchdog.log 2>&1\n' > /boot/config/plugins/dynamix/eex-cloudflared-watchdog.cron \
+    && update_cron" || echo '[deploy] WARN: could not install cloudflared watchdog cron'
 fi
 
-# ── Release drift check (executed, not printed) ────────────────────────────
-# /api/version exists precisely so a deploy can prove the serving container
-# was built from the commit it shipped (EEX_RELEASE build arg → env.ts →
-# `release` field). Query it via the NAS loopback publish (curl exists on the
-# NAS; deliberately NOT the public URL, so this verifies the container we just
-# deployed independent of Cloudflare edge state — the tunnel path is covered
-# by the cloudflared restart above). Only meaningful when the health gate
-echo "→ Verifying deployed release via /api/version (drift check)"
-deployed_release=$(ssh "${NAS_USER}@${NAS_HOST}" \
-  "curl -fsS --max-time 10 http://127.0.0.1:3001/api/version" 2>/dev/null \
-  | sed -n 's/.*"release":"\([^"]*\)".*/\1/p')
-if [ -z "$deployed_release" ]; then
-  # The health gate just proved /api/health serves, so an unreadable
-  # /api/version is transport noise (ssh blip), not drift evidence — warn,
-  # don't fail a verified-healthy deploy on it.
-  echo "[deploy] WARN: could not read /api/version for the drift check — verify manually:" >&2
-  echo "         ssh ${NAS_USER}@${NAS_HOST} 'curl -s http://127.0.0.1:3001/api/version'" >&2
-elif [ "${#deployed_release}" -lt 7 ] || [ "${DEPLOY_SHA#"$deployed_release"}" = "$DEPLOY_SHA" ]; then
-  # The release must be a prefix of the shipped commit, not equal to the local
-  # short sha: git picks the short length from the object count, so CI's
-  # shallow checkout bakes 7 characters where a full clone prints 8. Comparing
-  # the two strings failed a healthy 60241aa deploy on 2026-12-11.
-  echo "✗ RELEASE DRIFT: /api/version reports release '${deployed_release}' but this run shipped ${DEPLOY_SHA_SHORT}." >&2
-  echo "  The stack is healthy but serving the WRONG build — the guarded image did not" >&2
-  echo "  actually take. Re-run nas-safe-build.sh for backend, then recreate with" >&2
-  echo "  docker compose up -d --no-build --force-recreate backend." >&2
-  exit 1
-else
-  echo "[deploy] /api/version release matches ${DEPLOY_SHA_SHORT} — no drift."
-fi
+phase=complete
+
+# Pruning is maintenance, never part of recovery. Keep two numbered
+# generations, exclude descriptive operator tags, and preserve BuildKit cache.
+remote_stack <<'NAS' || echo '[deploy] WARN: could not prune old rollback generations' >&2
+for f in $files; do
+  printf '%s\n' "$f".rollback-* | grep -E '\.rollback-[0-9]{8}-[0-9]{6}$' | sort -r | sed '1,2d' |
+    while read -r old; do rm -f "$old"; done
+done
+for svc in $services; do
+  img="theemeraldexchange-$svc"
+  docker rmi "$img:rollback" >/dev/null 2>&1 || true
+  docker image ls --format '{{.Tag}}' "$img" | grep -E '^rollback-[0-9]{8}-[0-9]{6}$' | sort -r | sed '1,2d' |
+    while read -r tag; do docker rmi "$img:$tag" >/dev/null; done
+done
+NAS
 
 echo "→ Reclaiming BuildKit cache + dangling images (the docker vdisk creeps ~1GB/deploy otherwise)"
 # --keep-storage retains up to 10GB of build cache so the cargo registry/git/target
@@ -756,7 +827,8 @@ echo "→ Reclaiming BuildKit cache + dangling images (the docker vdisk creeps ~
 # flag the prune is simply SKIPPED (|| true), erring toward preserving the cache
 # rather than falling back to the unbounded prune that caused the regression.
 # `docker image prune` still runs and reclaims most of the per-deploy vdisk creep.
-ssh "${NAS_USER}@${NAS_HOST}" "docker builder prune -f --keep-storage 10GB >/dev/null 2>&1 || true; docker image prune -f >/dev/null 2>&1 || true"
+ssh "${NAS_USER}@${NAS_HOST}" "docker builder prune -f --keep-storage 10GB >/dev/null 2>&1 || true; docker image prune -f >/dev/null 2>&1 || true" \
+  || echo '[deploy] WARN: could not reclaim Docker cache' >&2
 
 echo
 echo "✓ Deployed commit ${DEPLOY_SHA} (release tag: ${DEPLOY_SHA_SHORT}) — health-gated and release-verified."

@@ -207,9 +207,13 @@ def make_repo(tree: Path, dest: Path) -> str:
     is_git = subprocess.run(["git", "-C", str(tree), "rev-parse", "--is-inside-work-tree"], capture_output=True).returncode == 0
     if is_git:
         ls = subprocess.run(["git", "-C", str(tree), "ls-files", "-z"], capture_output=True, check=True).stdout
-        subprocess.run(["tar", "-C", str(tree), "--null", "--ignore-failed-read", "-T", "-", "-cf", "-"], input=ls, stdout=open(dest / ".sim.tar", "wb"), stderr=subprocess.DEVNULL)
-        subprocess.run(["tar", "-C", str(dest), "-xf", str(dest / ".sim.tar")], check=True)
-        (dest / ".sim.tar").unlink()
+        # BSD and GNU tar both accept a NUL-separated list. A missing tracked
+        # file must fail here, not silently give the gate a partial payload.
+        with tempfile.TemporaryFile() as archive:
+            subprocess.run(["tar", "-C", str(tree), "-cf", "-", "--null", "-T", "-"],
+                           input=ls, stdout=archive, check=True)
+            archive.seek(0)
+            subprocess.run(["tar", "-C", str(dest), "-xf", "-"], stdin=archive, check=True)
     else:
         shutil.copytree(tree, dest, dirs_exist_ok=True, ignore=shutil.ignore_patterns(".git", "node_modules", "target"))
     git = ["git", "-C", str(dest), "-c", "user.name=sim", "-c", "user.email=sim@example.invalid", "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null"]
@@ -310,7 +314,7 @@ def run_scenario(repo: Path, shipped: str, scenario: str, work: Path) -> dict:
     else:
         ok = not (claimed and problems)
         verdict = "ok" if ok else "REPORTED SUCCESS while " + "; ".join(problems)
-    tail = [l for l in out.strip().splitlines() if l.strip()][-4:]
+    tail = [line for line in out.strip().splitlines() if line.strip()][-4:]
     return {"scenario": scenario, "exit": rc, "claimed_success": claimed, "world_broken": bool(problems), "ok": ok, "verdict": verdict, "tail": tail}
 
 
@@ -326,12 +330,19 @@ def main() -> int:
     if not (tree / DEPLOY_SCRIPT).is_file():
         print(f"[deploy-sim] {DEPLOY_SCRIPT} not present in this tree — nothing to simulate")
         return 0
+    for tool in ("git", "tar", "bash", "python3"):
+        if not shutil.which(tool):
+            print(f"[deploy-sim] missing required tool: {tool}", file=sys.stderr)
+            return 2
     work = Path(tempfile.mkdtemp(prefix="deploy-sim.", dir=args.workdir))
     results = []
     try:
         shipped = make_repo(tree, work / "repo")
         for sc in args.scenario or SCENARIOS:
             results.append(run_scenario(work / "repo", shipped, sc, work))
+    except (OSError, subprocess.CalledProcessError) as e:
+        print(f"[deploy-sim] fixture setup or execution failed: {e}", file=sys.stderr)
+        return 2
     finally:
         if not args.keep:
             shutil.rmtree(work, ignore_errors=True)
@@ -344,8 +355,8 @@ def main() -> int:
         for r in results:
             print(f"[deploy-sim] {r['scenario']:<14} exit={r['exit']:<3} {'ok' if r['ok'] else 'REFUSED'}  {'' if r['ok'] else r['verdict']}")
             if not r["ok"]:
-                for l in r["tail"]:
-                    print(f"               | {l[:160]}")
+                for line in r["tail"]:
+                    print(f"               | {line[:160]}")
     return 0 if all(r["ok"] for r in results) else 1
 
 

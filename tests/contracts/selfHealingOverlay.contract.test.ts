@@ -21,7 +21,7 @@ afterAll(() => rmSync(tmp, { recursive: true, force: true }))
 const read = (path: string) => readFileSync(join(ROOT, path), 'utf8')
 
 /** One deploy against stubs: exit code and every remote command, in order. */
-function deploy(name: string, env: string, nas: { overlayOn?: boolean; unhealthy?: boolean } = {}) {
+function deploy(name: string, env: string, nas: { overlayOn?: boolean; unhealthy?: boolean; guarded?: boolean } = {}) {
   const dir = join(tmp, name)
   const bin = join(dir, 'bin')
   const repo = join(dir, 'repo')
@@ -39,21 +39,33 @@ function deploy(name: string, env: string, nas: { overlayOn?: boolean; unhealthy
     writeFileSync(join(bin, tool), `#!/bin/sh\nprintf '%s\\n' "${tool} $*" >> '${log}'\n${body}\n`)
     chmodSync(join(bin, tool), 0o755)
   }
+  if (nas.guarded) {
+    const guard = join(repo, 'scripts/nas-safe-build.sh')
+    writeFileSync(guard, `#!/bin/sh
+printf 'guarded %s %s\\n' "$1" "$EEX_RELEASE" >> '${log}'
+if [ "$1" = iptv ]; then exit 42; fi
+`)
+    chmodSync(guard, 0o755)
+  }
   stub('rsync', '')
   stub('scp', '')
   stub('sleep', '')
   stub(
     'ssh',
     `case "$*" in
-  *'! test -f'*) exit 1 ;;
-  *"grep -q '^COMPOSE_FILE="*) exit ${nas.overlayOn ? 0 : 1} ;;
+  *'bash -seu'*)
+    script=$(cat)
+    printf '%s\\n' "$script" >> '${log}'
+    case "$script" in *'echo overlay'*) echo ${nas.overlayOn ? 'overlay' : 'plain'} ;; esac ;;
+  *'theemeraldexchange-backend:rollback-'*) git rev-parse --short HEAD ;;
+  *'/api/version'*) printf '{"release": "%s"}\\n' "$(git rev-parse --short HEAD)" ;;
   *'containers="exchange-backend'*) exit ${nas.unhealthy ? 3 : 0} ;;
 esac`,
   )
   writeFileSync(join(dir, 'ytresolve'), 'x')
   const keys = ['TUNNEL_TOKEN', 'SESSION_SECRET', 'STREAM_TOKEN_SECRET', 'DEVICE_TOKEN_SECRET', 'INTERNAL_PRINCIPAL_SECRET', 'RECOMMENDER_EVENT_SECRET', 'ALLOWED_ORIGINS', 'SONARR_API_KEY', 'RADARR_API_KEY', 'SAB_API_KEY']
   writeFileSync(join(dir, 'env'), keys.map((k) => `${k}=${'x'.repeat(40)}\n`).join('') + env)
-  const r = spawnSync('bash', ['scripts/deploy-nas.sh', '--skip-ci-gate'], {
+  const r = spawnSync('bash', ['scripts/deploy-nas.sh', '--skip-ci-gate', ...(nas.guarded ? ['--build-on-nas'] : [])], {
     cwd: repo,
     encoding: 'utf8',
     env: { PATH: `${bin}:${process.env.PATH}`, HOME: dir, TMPDIR: dir, NAS_HOST: 'nas.invalid', LOCAL_ENV: join(dir, 'env'), EEX_YTRESOLVE_BIN_SRC: join(dir, 'ytresolve') },
@@ -68,10 +80,19 @@ describe('an ordinary deploy', () => {
     expect(r.out).toContain('Deployed commit')
     expect(r.code).toBe(0)
     expect(r.log.split('\n').filter((l) => /^(rsync|scp) /.test(l) && l.includes(OVERLAY))).toEqual([])
-    expect(r.log).toContain('for f in docker-compose.yml .env; do')
+    expect(r.log).toContain("files='docker-compose.yml .env ")
     expect(r.log).toMatch(new RegExp(`printf .*> /boot/config/plugins/dynamix/${WATCHDOG}`))
     expect(r.log).not.toContain(`rm -f /boot/config/plugins/dynamix/${WATCHDOG}`)
   })
+
+  it('routes the NAS fallback through the guard and recovers when a guarded build fails', () => {
+    const r = deploy('guarded', '', { guarded: true })
+    expect(r.code).toBe(42)
+    expect(r.out).toContain('re-verified HEALTHY')
+    expect(r.log).not.toContain('docker pull')
+    const services = [...r.log.matchAll(/^guarded (\S+) [a-f0-9]{7,40}$/gm)].map((m) => m[1])
+    expect(services).toEqual(['backend', 'recommender', 'media-core', 'iptv'])
+  }, 60_000)
 
   it('has a compose file that still is the topology the tunnel is set up for', () => {
     const compose = read('docker-compose.yml')
@@ -85,13 +106,14 @@ describe('a deploy with the overlay turned on', () => {
     const r = deploy('on', ON)
     expect(r.code).toBe(0)
     expect(r.log).toMatch(new RegExp(`^rsync .*/${OVERLAY} `, 'm'))
-    expect(r.log).toContain(`for f in docker-compose.yml ${OVERLAY} .env; do`)
+    expect(r.log).toContain(`files='docker-compose.yml ${OVERLAY} .env `)
     expect(r.log.indexOf(`rm -f /boot/config/plugins/dynamix/${WATCHDOG}`)).toBeGreaterThan(r.log.indexOf('containers="exchange-backend'))
   }, 60_000)
 
   it('leaves the watchdog in place when it rolls back', () => {
     const r = deploy('sick', ON, { unhealthy: true })
-    expect(r.code).toBe(1)
+    expect(r.code).toBe(3) // preserve the health gate's original failure status
+    expect(r.out).toContain('ROLLBACK FAILED')
     expect(r.log).not.toContain(`rm -f /boot/config/plugins/dynamix/${WATCHDOG}`)
   }, 60_000)
 
@@ -103,7 +125,10 @@ describe('a deploy with the overlay turned on', () => {
   }, 60_000)
 })
 
-const haveCompose = spawnSync('docker', ['compose', 'version']).status === 0
+const [composeExe, ...composeArgs] = spawnSync('docker', ['compose', 'version']).status === 0
+  ? ['docker', 'compose']
+  : ['docker-compose']
+const haveCompose = spawnSync(composeExe, [...composeArgs, 'version']).status === 0
 
 // CI has compose; without it on a developer's machine there is nothing to merge with.
 describe.runIf(haveCompose || process.env.CI)('the merged topology heals unaided', () => {
@@ -117,7 +142,12 @@ describe.runIf(haveCompose || process.env.CI)('the merged topology heals unaided
   }
   const config = (...files: string[]) =>
     JSON.parse(
-      execFileSync('docker', ['compose', ...files.flatMap((f) => ['-f', f]), '--profile', '*', 'config', '--format', 'json'], { cwd: ROOT, encoding: 'utf8' }),
+      execFileSync(composeExe, [...composeArgs, '--env-file', '/dev/null', ...files.flatMap((f) => ['-f', f]), '--profile', '*', 'config', '--format', 'json'], {
+        cwd: ROOT,
+        encoding: 'utf8',
+        env: { PATH: process.env.PATH, HOME: process.env.HOME },
+        stdio: ['ignore', 'pipe', 'pipe'],
+      }),
     ).services as Record<string, Service>
   let base: Record<string, Service> = {}
   let all: Record<string, Service> = {}
