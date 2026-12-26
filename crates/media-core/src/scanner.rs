@@ -27,6 +27,7 @@ use crate::tmdb::{TmdbClient, TmdbEpisode, TmdbFetch, TmdbMatch};
 use crate::tmdb_split::SplitChain;
 
 pub(crate) mod fix_match;
+mod prune;
 pub(crate) mod refresh;
 pub(crate) mod second_reading;
 pub mod text_gate;
@@ -208,6 +209,7 @@ fn walk_roots(roots: &[LibraryRoot]) -> WalkOutcome {
         // I/O errors local to THIS root; any error disqualifies the root from
         // the prune pass (an incomplete enumeration cannot prove deletion).
         let mut root_errors = 0usize;
+        let first = out.files.len();
         for entry in WalkDir::new(&root.path).follow_links(true) {
             let entry = match entry {
                 Ok(e) => e,
@@ -339,7 +341,9 @@ fn walk_roots(roots: &[LibraryRoot]) -> WalkOutcome {
         }
 
         if root_errors == 0 {
-            out.prunable_roots.push(root.path.clone());
+            if prune::populated(&root.path, out.files.len() - first) {
+                out.prunable_roots.push(root.path.clone());
+            }
         } else {
             tracing::error!(
                 root = %root.path.display(),
@@ -350,7 +354,10 @@ fn walk_roots(roots: &[LibraryRoot]) -> WalkOutcome {
         }
         out.errors += root_errors;
     }
-
+    prune::protect_submounts(
+        &mut out.prunable_roots,
+        roots.iter().map(|r| r.path.as_path()),
+    );
     out
 }
 
@@ -550,7 +557,7 @@ pub(crate) async fn scan_once_with_probe_bin(
     // enumerates as 0 files, and pruning against that view would delete every
     // media_files row, cascade-destroy movies/episodes, and let the
     // watch-state GC reap all progress — for a transient mount failure.
-    if !roots.is_empty() {
+    if !walk.prunable_roots.is_empty() {
         match prune_missing_files(db, &walk.prunable_roots).await {
             Ok(removed) => report.files_removed = removed,
             Err(e) => {
@@ -711,20 +718,13 @@ async fn prune_missing_files(
     // Existence probes are blocking FS I/O; batch them off the runtime.
     let roots = prunable_roots.to_vec();
     let missing: Vec<i64> = tokio::task::spawn_blocking(move || {
-        rows.into_iter()
-            .filter(|(_, path)| {
-                let p = std::path::Path::new(path);
-                roots.iter().any(|root| {
-                    p.starts_with(root)
-                        && (in_extras_dir(p, root)
-                            || p.file_name()
-                                .and_then(|n| n.to_str())
-                                .is_some_and(is_sample_file)
-                            || !p.exists())
-                })
-            })
-            .map(|(id, _)| id)
-            .collect()
+        prune::missing(&roots, rows, |path, root| {
+            in_extras_dir(path, root)
+                || path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(is_sample_file)
+        })
     })
     .await
     .map_err(|e| AppError::Internal(format!("prune task failed: {e}")))?;
@@ -5548,6 +5548,7 @@ fn walk_matching_roots(
             continue;
         }
         let mut root_errors = 0usize;
+        let first = out.files.len();
         for entry in WalkDir::new(root).follow_links(true) {
             let entry = match entry {
                 Ok(e) => e,
@@ -5591,11 +5592,12 @@ fn walk_matching_roots(
                 mtime,
             });
         }
-        if root_errors == 0 {
+        if root_errors == 0 && prune::populated(root, out.files.len() - first) {
             out.prunable_roots.push(root.clone());
         }
         out.errors += root_errors;
     }
+    prune::protect_submounts(&mut out.prunable_roots, roots.iter().map(PathBuf::as_path));
     out
 }
 
@@ -5955,17 +5957,10 @@ async fn prune_missing_music(
     .await?;
 
     let roots = prunable_roots.to_vec();
-    let missing: Vec<i64> = tokio::task::spawn_blocking(move || {
-        rows.into_iter()
-            .filter(|(_, path)| {
-                let p = std::path::Path::new(path);
-                roots.iter().any(|root| p.starts_with(root)) && !p.exists()
-            })
-            .map(|(id, _)| id)
-            .collect()
-    })
-    .await
-    .map_err(|e| AppError::Internal(format!("music prune task failed: {e}")))?;
+    let missing: Vec<i64> =
+        tokio::task::spawn_blocking(move || prune::missing(&roots, rows, |_, _| false))
+            .await
+            .map_err(|e| AppError::Internal(format!("music prune task failed: {e}")))?;
 
     let mut removed = 0usize;
     for id in missing {
@@ -6167,17 +6162,10 @@ pub async fn scan_photos_once(
             .fetch_all(&db.pool)
             .await?;
         let roots = walk.prunable_roots.clone();
-        let missing: Vec<i64> = tokio::task::spawn_blocking(move || {
-            rows.into_iter()
-                .filter(|(_, path)| {
-                    let p = std::path::Path::new(path);
-                    roots.iter().any(|root| p.starts_with(root)) && !p.exists()
-                })
-                .map(|(id, _)| id)
-                .collect()
-        })
-        .await
-        .map_err(|e| AppError::Internal(format!("photo prune task failed: {e}")))?;
+        let missing: Vec<i64> =
+            tokio::task::spawn_blocking(move || prune::missing(&roots, rows, |_, _| false))
+                .await
+                .map_err(|e| AppError::Internal(format!("photo prune task failed: {e}")))?;
         for id in missing {
             report.files_removed += sqlx::query("DELETE FROM photos WHERE id = ?")
                 .bind(id)
@@ -6379,13 +6367,12 @@ async fn scan_audiobooks_once_with_probe_bin(
         .await?;
         let roots = walk.prunable_roots.clone();
         let missing: Vec<(i64, i64)> = tokio::task::spawn_blocking(move || {
-            rows.into_iter()
-                .filter(|(_, path, _)| {
-                    let p = std::path::Path::new(path);
-                    roots.iter().any(|root| p.starts_with(root)) && !p.exists()
-                })
-                .map(|(file_id, _, book_id)| (file_id, book_id))
-                .collect()
+            prune::missing(
+                &roots,
+                rows.into_iter()
+                    .map(|(file_id, path, book_id)| ((file_id, book_id), path)),
+                |_, _| false,
+            )
         })
         .await
         .map_err(|e| AppError::Internal(format!("audiobook prune task failed: {e}")))?;
@@ -6625,17 +6612,10 @@ async fn scan_youtube_once_with_probe_bin(
         .fetch_all(&db.pool)
         .await?;
         let roots = walk.prunable_roots.clone();
-        let missing: Vec<i64> = tokio::task::spawn_blocking(move || {
-            rows.into_iter()
-                .filter(|(_, path)| {
-                    let p = std::path::Path::new(path);
-                    roots.iter().any(|root| p.starts_with(root)) && !p.exists()
-                })
-                .map(|(id, _)| id)
-                .collect()
-        })
-        .await
-        .map_err(|e| AppError::Internal(format!("youtube prune task failed: {e}")))?;
+        let missing: Vec<i64> =
+            tokio::task::spawn_blocking(move || prune::missing(&roots, rows, |_, _| false))
+                .await
+                .map_err(|e| AppError::Internal(format!("youtube prune task failed: {e}")))?;
         for id in missing {
             report.files_removed += sqlx::query("DELETE FROM media_files WHERE id = ?")
                 .bind(id)
@@ -9470,6 +9450,8 @@ mod tests {
         }
 
         let db = Db::connect_memory().await.unwrap();
+        // Explicitly empty on filesystems which cannot create the invalid name.
+        std::fs::write(tmp.path().join(prune::CONFIRM), "").unwrap();
         // A vanished row under the same root: prune must still fire.
         let gone = tmp.path().join("Gone (2019).mkv");
         let gone_file = seed_media_file(&db, gone.to_str().unwrap()).await;
@@ -9651,6 +9633,41 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn scan_holds_empty_root_until_media_returns_or_removal_is_confirmed() {
+        let db = Db::connect_memory().await.unwrap();
+        let parent = tempdir().unwrap();
+        let mount = parent.path().join("Movies");
+        std::fs::create_dir(&mount).unwrap();
+        let title = mount.join("Ocean (2018).mkv");
+        let file_id = seed_media_file(&db, title.to_str().unwrap()).await;
+        upsert_movie(&db, "Ocean", Some(2018), file_id, "t", None)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO media_watch_state(sub,media_kind,media_id,position_secs,watched_at) SELECT 'plex:1','movie',id,27,'t' FROM movies")
+            .execute(&db.pool).await.unwrap();
+        let roots = [LibraryRoot {
+            path: mount.clone(),
+            kind: RootKind::Movies,
+        }];
+        // A mount point may contain NAS metadata even while the share is gone.
+        std::fs::write(mount.join("notes.txt"), "empty").unwrap();
+        for _ in 0..2 {
+            let report = scan_once(&db, &roots, &no_tmdb()).await.unwrap();
+            assert_eq!((report.files_removed, report.watch_orphans_removed), (0, 0));
+        }
+        std::fs::write(&title, b"fixture").unwrap();
+        scan_once(&db, &roots, &no_tmdb()).await.unwrap();
+        let saved: (i64,i64) = sqlx::query_as(
+            "SELECT file_id,position_secs FROM movies m JOIN media_watch_state w ON m.id=w.media_id"
+        ).fetch_one(&db.pool).await.unwrap();
+        assert_eq!(saved, (file_id, 27));
+        std::fs::remove_file(title).unwrap();
+        std::fs::write(mount.join(".emerald-prune-missing"), "").unwrap();
+        let report = scan_once(&db, &roots, &no_tmdb()).await.unwrap();
+        assert_eq!((report.files_removed, report.watch_orphans_removed), (1, 1));
+    }
+
+    #[tokio::test]
     async fn scan_prunes_only_under_healthy_roots() {
         // Mixed config: one healthy root with a genuinely deleted file, one
         // missing root with intact rows. Exactly the healthy root's vanished
@@ -9658,7 +9675,8 @@ mod tests {
         let tmp = tempdir().unwrap();
         let db = Db::connect_memory().await.unwrap();
 
-        // Healthy root: one row whose file was deleted.
+        // The last file in this root was deliberately removed.
+        std::fs::write(tmp.path().join(prune::CONFIRM), "").unwrap();
         let gone_path = tmp.path().join("Deleted (2019).mkv");
         let gone_file = seed_media_file(&db, gone_path.to_str().unwrap()).await;
         upsert_movie(&db, "Deleted", Some(2019), gone_file, "t", None)
@@ -9714,10 +9732,8 @@ mod tests {
 
     #[tokio::test]
     async fn scan_handles_rename_as_prune_plus_add() {
-        // A rename is the old row pruned + the new path seen by the walk. With
-        // empty placeholder files ffprobe fails (or is absent), so the new
-        // path lands in `errors` rather than `files_added` — the assertion
-        // here is that the OLD path's row is gone and the new path was seen.
+        // A successfully indexed replacement makes this a normal rename. A
+        // failed probe must not justify deleting the last indexed file.
         let tmp = tempdir().unwrap();
         let new_path = tmp.path().join("Renamed (2021).mkv");
         std::fs::write(&new_path, b"bytes").unwrap();
@@ -9733,14 +9749,33 @@ mod tests {
             path: tmp.path().to_path_buf(),
             kind: RootKind::Movies,
         }];
+        let failed = scan_once_with_probe_bin(&db, &roots, &no_tmdb(), "/no/such/probe")
+            .await
+            .unwrap();
+        assert_eq!(
+            failed.files_removed, 0,
+            "an unverified replacement cannot evict the only movie"
+        );
+        let (size, mtime) = file_stat(&new_path).unwrap();
+        let new_id = seed_media_file(&db, new_path.to_str().unwrap()).await;
+        sqlx::query("UPDATE media_files SET size_bytes=?,mtime=? WHERE id=?")
+            .bind(size)
+            .bind(mtime)
+            .bind(new_id)
+            .execute(&db.pool)
+            .await
+            .unwrap();
+        upsert_movie(&db, "Renamed", Some(2021), new_id, "t", None)
+            .await
+            .unwrap();
         let report = scan_once(&db, &roots, &no_tmdb()).await.unwrap();
         assert_eq!(report.files_seen, 1, "the renamed file is walked");
         assert_eq!(report.files_removed, 1, "the old path's row is pruned");
-        let old_rows: i64 =
-            sqlx::query_scalar("SELECT COUNT(*) FROM media_files WHERE path LIKE '%Old%'")
-                .fetch_one(&db.pool)
-                .await
-                .unwrap();
+        let old_rows: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM media_files WHERE path = ?")
+            .bind(tmp.path().join("Old (2021).mkv").to_str().unwrap())
+            .fetch_one(&db.pool)
+            .await
+            .unwrap();
         assert_eq!(old_rows, 0);
     }
 
@@ -10985,6 +11020,11 @@ mod youtube_tests {
         );
 
         std::fs::remove_file(&video).unwrap();
+        let held = scan_youtube_once_with_probe_bin(&db, &roots, stub.to_str().unwrap())
+            .await
+            .unwrap();
+        assert_eq!(held.files_removed, 0);
+        std::fs::write(roots[0].join(prune::CONFIRM), "").unwrap();
         let pruned = scan_youtube_once_with_probe_bin(&db, &roots, stub.to_str().unwrap())
             .await
             .unwrap();
@@ -11217,6 +11257,8 @@ mod art_tests {
             .unwrap();
 
         std::fs::remove_file(&track).unwrap();
+        assert_eq!(scan().await.unwrap().files_removed, 0);
+        std::fs::write(lib.path().join(prune::CONFIRM), "").unwrap();
         assert_eq!(scan().await.unwrap().files_removed, 1);
         let keys: Vec<String> = sqlx::query_scalar("SELECT key FROM images")
             .fetch_all(&db.pool)

@@ -890,7 +890,8 @@ mod tests {
         assert_eq!(status, StatusCode::OK, "{body}");
         let searches = stub.hit_count_containing("/search/");
 
-        // Radarr deletes the file: the prune takes the row and its lock.
+        // This is an intentional removal of the last file, not a lost mount.
+        std::fs::write(root.path().join(".emerald-prune-missing"), "").unwrap();
         std::fs::remove_file(&file).unwrap();
         scan_movies(&state, root.path(), &probe).await;
         assert_eq!(movie_rows(&state).await, vec![]);
