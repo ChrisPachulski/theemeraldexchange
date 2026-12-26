@@ -126,6 +126,21 @@ describe('the opening highlight', () => {
     expect(active()).toBe('card')
   })
 
+  it('gives a late lazy shelf time to fetch its first catalog before falling back', async () => {
+    await open(`<main><p id="wait" class="home-shelf__notice" role="status">Loading library…</p>
+      <button id="search" style="position:fixed" data-box="300,20,100,40">Search</button></main>`)
+    await tick(2200)
+    // A catalog without media-core has no Continue watching loading row.
+    el('wait').remove()
+    void window.fetch('/api/radarr/api/v3/movie')
+    await tick(800)
+    expect(active()).toBe('BODY')
+    el('search').insertAdjacentHTML('beforebegin', '<button id="card" data-box="40,200,200,120">Arrival</button>')
+    answer.shift()?.(new Response('[]'))
+    await tick(600)
+    expect(active()).toBe('card')
+  })
+
   it('starts a new wait when pairing becomes Home without a route change', async () => {
     await open('<main class="tv-pair"><button id="pair" data-box="40,200,200,60">New code</button></main>')
     await tick(600)

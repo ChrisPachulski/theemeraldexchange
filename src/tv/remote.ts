@@ -756,7 +756,7 @@ const ROW_LOADING_SEL = [
   'main .home-shelf__notice[role="status"]',
   'main p.iptv-tab__status[role="status"]',
 ].join(',')
-type Pending = { key: string; since: number; choice: HTMLElement | null; seen: boolean }
+type Pending = { key: string; since: number; lastLoading?: number; choice: HTMLElement | null; seen: boolean }
 let pending: Pending | null = null
 let scopeKey = ''
 let routePending = false
@@ -822,9 +822,12 @@ function resolvePending(scope: HTMLElement | null): boolean {
   // A page that says one of its rows is still loading is not quiet, however
   // long the gap between two requests: the row on its way may be the first.
   const loading = !scope && !!document.querySelector(ROW_LOADING_SEL)
-  const ready = loading
-    ? waited >= LOADING_LIMIT_MS
-    : waited >= SETTLE_MS || (waited >= HOLD_MS && apiQuiet(now, 250, pending.since))
+  // A late chunk can start its first requests as its placeholder disappears.
+  // Give those reads the normal settling window within the screen's hard limit.
+  if (loading) pending.lastLoading = now
+  const settled = now - (pending.lastLoading ?? pending.since) >= SETTLE_MS
+  const ready = waited >= LOADING_LIMIT_MS ||
+    (!loading && (settled || (waited >= HOLD_MS && apiQuiet(now, 250, pending.since))))
   let target: HTMLElement | null
   if (scope) {
     if (!ready) return false
