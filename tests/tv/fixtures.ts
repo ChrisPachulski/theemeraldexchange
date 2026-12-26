@@ -1,5 +1,7 @@
 import { readFileSync } from 'fs'
 import type { Page, Route } from '@playwright/test'
+import type { FavoriteRow } from '../../src/lib/api/iptv'
+import type { TonightRow } from '../../src/lib/api/tonight'
 import { ADMIN_USER, emptyQueue, installBackgroundMocks, mockMe, type MockUser } from '../e2e/helpers/mockApi'
 
 // One populated, fully mocked server for the TV measurement and the
@@ -18,6 +20,13 @@ export const json = (body: unknown, status = 200) => ({
   contentType: 'application/json',
   body: JSON.stringify(body),
 })
+
+// Both hosted and file-based Home read these endpoints on first render.
+export const EMPTY_TONIGHT: TonightRow = { items: [], source: 'none', room: [], household: [] }
+export const liveFavorites = (channels: { stream_id: number }[]): FavoriteRow[] =>
+  channels.map((channel) => ({
+    sub: ADMIN_USER.sub, kind: 'live', item_id: String(channel.stream_id), added_ts: '2026-10-01T00:00:00Z',
+  }))
 
 const MOVIE_TITLES = [
   'Dune', 'Arrival', 'Heat', 'Alien', 'Blade Runner', 'Casablanca', 'Chinatown', 'Drive', 'Fargo', 'Gattaca',
@@ -176,7 +185,7 @@ export async function installTvMocks(page: Page, opts: TvMockOptions = {}): Prom
       })),
     })),
   )
-  await page.route((url) => url.pathname.startsWith('/api/tonight'), (route) => route.fulfill(json({ items: [], source: 'none', room: [], household: [] })))
+  await page.route((url) => url.pathname.startsWith('/api/tonight'), (route) => route.fulfill(json(EMPTY_TONIGHT)))
   await page.route('**/api/suggestions/movie**', (route) =>
     route.fulfill(json({
       source: 'recommender', diag: null,
@@ -349,7 +358,7 @@ export async function installTvMocks(page: Page, opts: TvMockOptions = {}): Prom
       return route.fulfill(json({ self: 'plex:1001', upstream: { activeConnections: 0, maxConnections: 2, status: 'Active' }, ours: [] }))
     }
     if (p.endsWith('/favorites') && method === 'GET') {
-      return route.fulfill(json(CHANNELS.slice(0, 3).map((c) => ({ sub: 'plex:1001', kind: 'live', item_id: String(c.stream_id), added_ts: '2026-10-01T00:00:00Z' }))))
+      return route.fulfill(json(liveFavorites(CHANNELS.slice(0, 3))))
     }
     if (method === 'DELETE') return route.fulfill({ status: 204, body: '' })
     if (p.endsWith('/history') || p.endsWith('/recordings')) return route.fulfill(json([]))

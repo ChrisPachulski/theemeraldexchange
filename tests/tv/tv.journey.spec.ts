@@ -3,7 +3,7 @@ import path from 'path'
 import { pathToFileURL } from 'url'
 import { test, expect, type Page } from '@playwright/test'
 import { REGULAR_USER } from '../e2e/helpers/mockApi'
-import { installTvMocks, json } from './fixtures'
+import { EMPTY_TONIGHT, installTvMocks, json, liveFavorites } from './fixtures'
 import { pickSubtitle, Remote } from './remote'
 
 // Remote-only journeys through TV mode (`?tv=1`) at 1920x1080 against the
@@ -329,6 +329,8 @@ test('the TV build boots from file:// and pairs against a server it is not same-
       return reply(claimed ? { status: 'authorized', token: 'packaged-token', server_id: 's', user: REGULAR_USER } : { status: 'pending' })
     }
     if (p === '/api/limits') return reply({ maxMovieGb: 10, maxSeasonGb: 25 })
+    if (p === '/api/iptv/favorites') return reply(liveFavorites([]))
+    if (p === '/api/tonight') return reply(EMPTY_TONIGHT)
     if (p.endsWith('/queue')) return reply({ page: 1, pageSize: 200, totalRecords: 0, records: [] })
     if (p.includes('/api/v3/')) return reply([])
     return reply({ items: [] })
@@ -346,6 +348,10 @@ test('the TV build boots from file:// and pairs against a server it is not same-
   // Paired: the packaged client reloads itself with the token in place.
   await expect(page.getByLabel(/^Link code/)).toHaveCount(0, { timeout: 15_000 })
   await expect(page.getByRole('button', { name: /^Account/ })).toBeVisible()
+  // The header appears before the lazy shelves. Wait for the responses to
+  // render so a malformed Tonight or favorites reply cannot escape this test.
+  await expect(page.getByText('Nothing to jump back into yet')).toBeVisible()
+  await expect(page.getByRole('region', { name: 'On now' }).getByRole('button', { name: 'Channel guide' })).toBeFocused()
   expect(await page.evaluate(() => window.localStorage.getItem('eex.deviceToken'))).toBe('packaged-token')
   // The bundle is the legacy (SystemJS, non-module) one and its colours are static.
   expect(await page.evaluate(() => document.querySelectorAll('script[type=module]').length)).toBe(0)
