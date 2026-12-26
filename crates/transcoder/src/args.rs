@@ -250,6 +250,8 @@ fn env_rate_ratios() -> CodecRateRatios {
 /// UNMEASURED ratio (`ratios`; defaults 0.70 / 0.60) so the stream carries the
 /// quality the H.264 re-encode would have had at fewer bits. The client cap
 /// then bounds the peak identically for every codec (see [`rate_envelope`]).
+/// Offline SVT-AV1 uses the peak and buffer with a quality target instead
+/// of the first value.
 pub fn rate_control(
     codec: VideoCodec,
     height: Option<i64>,
@@ -872,8 +874,16 @@ pub fn ffmpeg_args_for(spec: &ArgSpec<'_>) -> Vec<String> {
                 client_max_kbps,
                 env_rate_ratios(),
             );
-            push(&mut a, "-b:v");
-            a.push(format!("{br}k"));
+            // SVT-AV1 4 rejects a maximum rate in target-bitrate mode.
+            // Use capped quality for this offline encoder so the same peak
+            // and buffer limits still apply. Live AV1 uses hardware.
+            if codec == VideoCodec::Av1 && !encoder.has_hw_encoder_for(codec) {
+                push(&mut a, "-crf");
+                push(&mut a, "32");
+            } else {
+                push(&mut a, "-b:v");
+                a.push(format!("{br}k"));
+            }
             push(&mut a, "-maxrate");
             a.push(format!("{maxrate}k"));
             push(&mut a, "-bufsize");
@@ -4226,7 +4236,7 @@ mod reencode_codec_tests {
         // same CPU argv. Neither is reachable from a live session (the boot
         // probe never enables AV1 on these families).
         let want = format!(
-            "{HEAD} {INPUT} -c:v libsvtav1 -preset 10 -svtav1-params keyint=2s {RATE_AV1_1080} \
+            "{HEAD} {INPUT} -c:v libsvtav1 -preset 10 -svtav1-params keyint=2s -crf 32 -maxrate 9000k -bufsize 18000k \
              {KEYFRAMES} -vf scale=-2:1080,format=yuv420p {AUDIO} {HLS_FMP4}"
         );
         let av1 = || encode(VideoCodec::Av1, Some(1080), false);
