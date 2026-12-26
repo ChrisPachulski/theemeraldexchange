@@ -14,6 +14,14 @@ export default defineConfig([
   // races Cargo while temporary rmeta directories are being replaced.
   globalIgnores([
     'dist',
+    'dist-tv',
+    'dist-tv-demo',
+    'clients/build/',
+    // Temporary .ts outputs are MPEG transport streams. The player can
+    // release them while ESLint walks the tree. Keep linting the rig code.
+    'rig/.cache/',
+    'rig/out/',
+    'sim/out/',
     'coverage',
     'target',
     '.claude',
