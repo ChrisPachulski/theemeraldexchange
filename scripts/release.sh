@@ -16,8 +16,8 @@
 #   bundle     the self-host bundle pinned to this version's image DIGESTS
 #              (never `latest`), SHA256SUMS, release-manifest.json
 #   sign       Ed25519 signature over release-manifest.json
-#   smoke      install the bundle into a clean directory, boot it, health,
-#              scan a sample title, read its stream bytes back, tear down
+#   smoke      install the bundles and native archive, check the claim screen
+#              in Chromium, scan a sample, read its stream bytes back, tear down
 #   verify     every image the bundle names is pullable WITHOUT credentials
 #              for both architectures
 #   notes      release notes from CHANGELOG.md + commits since the last tag
@@ -212,7 +212,12 @@ stage_binaries() {
   if [[ ${#EMERALD_BINS[@]} -eq 0 ]]; then
     local host; host=$(rustc -vV | sed -n 's/^host: //p')
     log "building emerald for $host (CI builds every target natively and passes them with --emerald-bin)"
-    ( cd "$REPO" && cargo build --release -p emerald ${CARGO_BUILD_JOBS:+-j "$CARGO_BUILD_JOBS"} ) || { err "emerald does not build"; return 1; }
+    (
+      cd "$REPO" || exit 1
+      export EMERALD_BUILD_RELEASE="$VERSION" EMERALD_REQUIRE_WEB=1 EMERALD_DIST_DIR="$REPO/dist"
+      npm ci --ignore-scripts && npm run build &&
+        cargo build --locked --release -p emerald ${CARGO_BUILD_JOBS:+-j "$CARGO_BUILD_JOBS"}
+    ) || { err "the web app or emerald does not build"; return 1; }
     EMERALD_BINS=("$host=${CARGO_TARGET_DIR:-$REPO/target}/release/emerald")
   fi
   for spec in "${EMERALD_BINS[@]}"; do
@@ -280,12 +285,22 @@ stage_sign() {
 stage_smoke() {
   local tarball="$OUT/$BUNDLE_NAME.tar.gz"
   [[ -f "$tarball" ]] || { err "no bundle to smoke-test — run the bundle stage first"; return 1; }
-  local mark; mark="$OUT/.smoke-$(uname -m)"
-  local args=(--bundle "$tarball" --version "$VERSION" --mark "$mark")
+  # Publish accepts .smoke-* marks. Keep partial results outside that glob.
+  local mark pending; mark="$OUT/.smoke-$(uname -m)"; pending="$OUT/.pending-smoke-$(uname -m)"
+  local args=(--bundle "$tarball" --version "$VERSION" --mark "$pending")
   [[ -n "$SMOKE_HELPER" ]] && args+=(--helper "$SMOKE_HELPER")
   args+=(${SMOKE_ARGS[@]+"${SMOKE_ARGS[@]}"})
-  rm -f "$mark"
-  "$REL/smoke.sh" "${args[@]}"
+  rm -f "$mark" "$pending"
+  "$REL/smoke.sh" "${args[@]}" || return 1
+  if [[ -f "$REPO/crates/emerald/Cargo.toml" ]]; then
+    local host archive
+    host=$(rustc -vV | sed -n 's/^host: //p')
+    archive="$OUT/emerald-$VERSION-$host.tar.gz"
+    [[ -s "$archive" ]] || { err "no standalone archive for $host"; return 1; }
+    "$REPO/crates/release-smoke/archive.sh" "$archive" "$VERSION" \
+      "${SMOKE_HELPER:-${CARGO_TARGET_DIR:-$REPO/target}/release/eex-release-smoke}" || return 1
+  fi
+  mv "$pending" "$mark"
 }
 
 stage_verify() {

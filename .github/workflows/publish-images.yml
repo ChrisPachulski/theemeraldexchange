@@ -5,14 +5,14 @@
 #   build       every image the bundle references, each architecture built
 #               NATIVELY (amd64 on ubuntu-latest, arm64 on ubuntu-24.04-arm —
 #               never qemu, never the NAS) and pushed BY DIGEST: no tag moves
+#   web         one locked SPA build shared by both binary jobs
 #   binaries    the single `emerald` program per target, when crates/emerald
 #               exists in the tree (skipped otherwise)
 #   assemble    multi-arch index per image under the version tag, then the
 #               self-host bundle pinned to those digests, SHA256SUMS, the
 #               signed release manifest and the release notes
-#   smoke       on BOTH architectures: install the bundle into a clean
-#               directory, boot it, health, scan a sample title, read its
-#               stream bytes back, tear down
+#   smoke       on BOTH architectures: boot both Docker bundles and the
+#               unpacked native archive, open its claim screen, scan and stream
 #   publish     verify every image the bundle names is anonymously pullable
 #               for both architectures, THEN move latest/vX.Y/vX and create
 #               the GitHub release (what selfhost/install.sh resolves)
@@ -199,10 +199,32 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
+  web:
+    needs: preflight
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '26'
+          cache: npm
+      - name: Build the same-origin web app
+        run: |
+          npm ci --ignore-scripts
+          EMERALD_BUILD_RELEASE="$VERSION" npm run build
+          test -s dist/index.html
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: release-web
+          path: dist/
+          if-no-files-found: error
+          retention-days: 1
+
   binaries:
     # The single-program build. crates/emerald may not exist in a given tree;
     # the job then uploads nothing and the release simply has no binaries.
-    needs: preflight
+    needs: web
     strategy:
       fail-fast: false
       matrix:
@@ -223,10 +245,15 @@ jobs:
         if: steps.has.outputs.emerald == 'yes'
         with:
           toolchain: '1.96'
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: steps.has.outputs.emerald == 'yes'
+        with:
+          name: release-web
+          path: dist
       - name: Build emerald (${{ matrix.target }})
         if: steps.has.outputs.emerald == 'yes'
         run: |
-          cargo build --release --locked -p emerald
+          EMERALD_BUILD_RELEASE="$VERSION" EMERALD_REQUIRE_WEB=1 cargo build --release --locked -p emerald
           mkdir -p /tmp/emerald && cp target/release/emerald "/tmp/emerald/emerald-${{ matrix.target }}"
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         if: steps.has.outputs.emerald == 'yes'
@@ -317,12 +344,20 @@ jobs:
         with:
           name: release-out
           path: ${{ runner.temp }}/release
-      - name: Install, boot, scan, stream, tear down
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '26'
+          cache: npm
+      - name: Install Chromium and the pinned FFmpeg pair for native archive smoke
+        run: |
+          npm ci --ignore-scripts
+          npx playwright install --with-deps chromium
+          scripts/ci-install-ffmpeg.sh "$RUNNER_TEMP/ffmpeg"
+      - name: Boot Docker bundles and native archive, open claim screen, scan and stream
         run: |
           mkdir -p "$RUNNER_TEMP/marks"
-          scripts/release/smoke.sh \
-            --bundle "$RUNNER_TEMP/release/emerald-selfhost-$VERSION.tar.gz" \
-            --version "$VERSION" --mark "$RUNNER_TEMP/marks/.smoke-${{ matrix.platform.arch }}"
+          scripts/release.sh "$VERSION" $REHEARSAL --out "$RUNNER_TEMP/release" --stages smoke
+          mv "$RUNNER_TEMP/release/.smoke-$(uname -m)" "$RUNNER_TEMP/marks/.smoke-${{ matrix.platform.arch }}"
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: smoke-${{ matrix.platform.arch }}

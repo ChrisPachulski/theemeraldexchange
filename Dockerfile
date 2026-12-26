@@ -71,7 +71,8 @@ COPY public ./public
 # publishes the receiver page at /cast/. Empty = no Cast button, no page.
 COPY clients/chromecast/receiver ./clients/chromecast/receiver
 ARG VITE_CAST_APP_ID=
-RUN npx vite build
+ARG EEX_RELEASE=dev
+RUN EMERALD_BUILD_RELEASE="$EEX_RELEASE" npx vite build
 
 # Empty stand-in: BUNDLE_SPA=off yields an empty /spa/dist (no index.html), so
 # SERVE_SPA auto-detection stays off (the owner posture).
@@ -97,7 +98,8 @@ COPY Cargo.toml Cargo.lock LICENSE ./
 COPY crates ./crates
 # crates/emerald/build.rs embeds this directory into the binary.
 COPY --from=spa-on /spa/dist /build/dist
-ENV EMERALD_DIST_DIR=/build/dist
+ARG EEX_RELEASE=dev
+ENV EMERALD_DIST_DIR=/build/dist EMERALD_REQUIRE_WEB=1 EMERALD_BUILD_RELEASE=$EEX_RELEASE
 ARG CARGO_BUILD_JOBS
 RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
     --mount=type=cache,target=/usr/local/cargo/git,sharing=locked \
