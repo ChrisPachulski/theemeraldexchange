@@ -285,6 +285,7 @@ impl SessionManager {
             source_profile: opts.source_profile,
             source_odd_size: opts.source_odd_size,
             source_hdr: opts.source_hdr,
+            hdr_variant: Arc::default(),
             source_avg_kbps: opts.source_avg_kbps,
             client_max_kbps: opts.client_max_kbps,
             duration_secs: opts.duration_secs,
