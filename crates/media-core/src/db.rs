@@ -379,6 +379,9 @@ pub async fn migrate(
     for (version, name, sql) in migrations {
         if *version > current {
             let mut tx = pool.begin().await?;
+            if *version == 26 && *name == "0026_household_collections" {
+                reserve_household_names(&mut tx).await?;
+            }
             // `sql` is a compile-time-constant migration string from an
             // embedded migrations table (never user input). sqlx 0.9 requires
             // an explicit safety assertion for non-'static SQL; audited safe.
@@ -396,6 +399,39 @@ pub async fn migrate(
             tx.commit().await?;
             tracing::info!("applied migration {name} (v{version})");
         }
+    }
+    Ok(())
+}
+
+/// Migration 26 appends an id to duplicate names. A member may already own
+/// that exact name, even under the old per-member uniqueness rule. Allocate
+/// names in the same transaction before running the immutable migration SQL.
+/// SQLite NOCASE folds ASCII only. Reserve *all* original names first.
+async fn reserve_household_names(db: &mut sqlx::SqliteConnection) -> Result<(), sqlx::Error> {
+    use std::collections::HashSet;
+    let rows: Vec<(i64, String)> = sqlx::query_as("SELECT id, name FROM collections ORDER BY id")
+        .fetch_all(&mut *db)
+        .await?;
+    let mut reserved: HashSet<_> = rows
+        .iter()
+        .map(|(_, name)| name.to_ascii_lowercase())
+        .collect();
+    let mut seen = HashSet::new();
+    for (id, name) in rows {
+        if seen.insert(name.to_ascii_lowercase()) {
+            continue;
+        }
+        let mut candidate = format!("{name} ({id})");
+        let mut n = 1usize;
+        while !reserved.insert(candidate.to_ascii_lowercase()) {
+            n += 1;
+            candidate = format!("{name} ({id}-{n})");
+        }
+        sqlx::query("UPDATE collections SET name = ? WHERE id = ?")
+            .bind(candidate)
+            .bind(id)
+            .execute(&mut *db)
+            .await?;
     }
     Ok(())
 }
@@ -865,6 +901,57 @@ mod tests {
             msg.contains("failed to create parent directory"),
             "error should attribute the failure to directory creation, got: {msg}"
         );
+    }
+
+    #[tokio::test]
+    async fn household_collection_upgrade_reserves_existing_suffixes_and_is_restartable() {
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        migrate(&pool, &MIGRATIONS[..25], false).await.unwrap();
+        for (sub, name) in [
+            ("plex:1", "Christmas"),
+            ("plex:2", "christmas"),
+            ("plex:2", "christmas (2)"),
+            ("plex:3", "Christmas (2-2)"),
+            ("plex:4", "CHRISTMAS"),
+        ] {
+            sqlx::query(
+                "INSERT INTO collections(sub,name,created_at,updated_at) VALUES (?,?,'t','t')",
+            )
+            .bind(sub)
+            .bind(name)
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
+        sqlx::query("INSERT INTO collection_items VALUES (2,'movie',7,'t')")
+            .execute(&pool)
+            .await
+            .unwrap();
+        for _ in 0..2 {
+            migrate(&pool, MIGRATIONS, false).await.unwrap();
+            let names: Vec<String> = sqlx::query_scalar("SELECT name FROM collections ORDER BY id")
+                .fetch_all(&pool)
+                .await
+                .unwrap();
+            assert_eq!(
+                names,
+                [
+                    "Christmas",
+                    "christmas (2-3)",
+                    "christmas (2)",
+                    "Christmas (2-2)",
+                    "CHRISTMAS (5)"
+                ]
+            );
+            let owner: String = sqlx::query_scalar(
+                "SELECT sub FROM collections JOIN collection_items ON id = collection_id WHERE media_id = 7"
+            ).fetch_one(&pool).await.unwrap();
+            assert_eq!(owner, "plex:2");
+        }
     }
 
     #[tokio::test]
