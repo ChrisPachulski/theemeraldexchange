@@ -99,7 +99,22 @@ CONTROL
   (cd "$work/control" && tar --owner=0 --group=0 --numeric-owner -czf "$work/control.tar.gz" control)
   (cd "$work/data" && tar --owner=0 --group=0 --numeric-owner -czf "$work/data.tar.gz" usr)
   # Member order matters to the installer: debian-binary first.
-  (cd "$work" && ar -rc "$ipk" debian-binary control.tar.gz data.tar.gz)
+  # Apple's ranlib discards non-object members. IPKs have no symbol table.
+  (cd "$work" && ar -rcS "$ipk" debian-binary control.tar.gz data.tar.gz)
+  if [ "$(ar -t "$ipk")" != "$(printf '%s\n' debian-binary control.tar.gz data.tar.gz)" ]; then
+    echo "[webos] invalid archive member list in $ipk" >&2
+    rm -f "$ipk"
+    exit 1
+  fi
+  mkdir "$work/check"
+  (cd "$work/check" && ar -x "$ipk")
+  for member in debian-binary control.tar.gz data.tar.gz; do
+    if ! cmp -s "$work/$member" "$work/check/$member"; then
+      echo "[webos] invalid archive member $member in $ipk" >&2
+      rm -f "$ipk"
+      exit 1
+    fi
+  done
   echo "[webos] built directly with ar + tar (ares-package not found)" >&2
 fi
 
