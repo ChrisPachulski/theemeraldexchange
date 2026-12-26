@@ -1,7 +1,5 @@
-//!/ Process-wide HTTP client for the outbound transcoder handoff. Built once and
-//!/ reused so each transcode-required request does not spin up a fresh connection
-//!/ pool. A short timeout keeps a slow/dead transcoder from holding the request
-//!/ open — on timeout we fall back to the `503 transcoder required` path.
+//! Process-wide HTTP client for the outbound transcoder handoff. Built once
+//! and reused so each request does not spin up a fresh connection pool.
 
 use super::library::prewarm_next_episode;
 use super::room::{RoomStatus, playable_room};
@@ -14,7 +12,7 @@ pub(super) fn transcoder_http(transcoder_url: &str) -> emerald_fetch::InternalFe
     CLIENT
         .get_or_init(|| {
             emerald_fetch::InternalFetcher::builder()
-                .timeout(std::time::Duration::from_secs(5))
+                .timeout(crate::playback_budget::TRANSCODE_GRANT)
                 // Never take the principal to wherever a redirect points.
                 .no_redirects()
                 .build()
@@ -380,9 +378,7 @@ impl TranscodeHandoff<'_> {
 /// response into the media-core handoff contract. Returns the JSON grant the
 /// client (via the Hono proxy) consumes to start HLS playback.
 ///
-/// Failure handling treats an unreachable/slow/erroring transcoder as "offline"
-/// → `AppError::TranscoderRequired` (503), identical to the no-URL path, so a
-/// transcoder outage degrades to the exact pre-M4 behavior rather than a 500.
+/// A missed deadline (504) is distinct from an unreachable transcoder (503).
 pub(super) async fn handoff_to_transcoder(
     state: &AppState,
     transcoder_url: &str,
@@ -403,15 +399,25 @@ pub(super) async fn handoff_to_transcoder(
 
     let resp = match request.send().await {
         Ok(r) => r,
+        Err(e) if e.is_timeout() => {
+            tracing::warn!(error = %e, "transcoder grant timed out");
+            return Err(AppError::TranscodePlanningTimeout);
+        }
         Err(e) => {
-            // Unreachable/timeout → behave as if no transcoder is configured.
             tracing::warn!(error = %e, url = %url, "transcoder unreachable; treating as offline");
             return Err(AppError::TranscoderRequired);
         }
     };
 
     let status = resp.status();
-    let payload: Value = resp.json().await.unwrap_or_else(|_| json!({}));
+    let payload: Value = match resp.json().await {
+        Ok(payload) => payload,
+        Err(e) if e.is_timeout() => {
+            tracing::warn!(error = %e, "transcoder grant body timed out");
+            return Err(AppError::TranscodePlanningTimeout);
+        }
+        Err(_) => json!({}),
+    };
 
     if status.is_success() {
         // The transcoder echoes directPlay:true only if it somehow disagreed
@@ -476,8 +482,11 @@ pub(super) async fn handoff_to_transcoder(
         return Ok(Json(answer).into_response());
     }
 
+    if status == StatusCode::GATEWAY_TIMEOUT && payload["error"] == "transcode_planning_timeout" {
+        return Err(AppError::TranscodePlanningTimeout);
+    }
     // Surface a genuine "all transcode slots busy" as a 503 the client can
-    // back off on; any other transcoder error also degrades to 503 offline.
+    // back off on. Never forward arbitrary upstream error bodies.
     if payload.get("error").and_then(Value::as_str) == Some("transcoder_busy") {
         tracing::info!("transcoder busy at capacity");
         return Ok((
@@ -1453,6 +1462,28 @@ mod tests {
         let v = body_json(resp).await;
         assert_eq!(v["error"], "transcoder_busy");
         handle.abort();
+    }
+
+    #[tokio::test]
+    async fn stream_handoff_timeout_differs_from_an_unreachable_transcoder() {
+        // The peer accepts TCP connections but never answers the grant.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let state = test_state_with_transcoder(&base).await;
+        let file_id = seed_media_file(&state, "/lib/slow.mkv").await;
+        let movie_id = seed_movie_for_file(&state, file_id).await;
+        let resp = crate::build_router(state)
+            .oneshot(req(
+                "GET",
+                format!("/api/media/stream/movie/{movie_id}?containers=mp4&video_codecs=av1"),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::GATEWAY_TIMEOUT);
+        assert_eq!(
+            body_json(resp).await,
+            json!({"error": "transcode_planning_timeout"})
+        );
     }
 
     #[tokio::test]
