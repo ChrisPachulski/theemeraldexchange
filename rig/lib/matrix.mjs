@@ -105,8 +105,10 @@ add('v-prores-mov', 'video', 'mov', (h) => h.ff([...h.vsrc({ dur: 6 }), ...h.asr
 add('v-h264-interlaced-ts', 'video', 'ts', (h) =>
   h.ff([...h.vsrc({ size: '720x576', rate: '50' }), ...h.asrc(), '-vf', 'interlace=scan=tff', '-c:v', 'libx264', '-preset', 'veryfast', '-pix_fmt', 'yuv420p', '-flags', '+ilme+ildct', '-x264opts', 'tff=1', '-g', '50', ...h.aac(2), ...h.DET, h.out]),
   { note: '576i25 TFF H.264 (broadcast capture)' })
+// The interlace filter sets the bottom field first in both 480i recipes.
+// FFmpeg 9 rejects the old output option -top for MPEG-2.
 add('v-mpeg2-interlaced-480i-mkv', 'video', 'mkv', (h) =>
-  h.ff([...h.vsrc({ size: '720x480', rate: '60000/1001' }), ...h.asrc(), '-vf', 'interlace=scan=bff,setsar=8/9', '-c:v', 'mpeg2video', '-b:v', '4M', '-flags', '+ilme+ildct', '-top', '0', '-g', '15', '-pix_fmt', 'yuv420p', '-c:a', 'ac3', '-b:a', '192k', '-ac', '2', ...h.DET, h.out]),
+  h.ff([...h.vsrc({ size: '720x480', rate: '60000/1001' }), ...h.asrc(), '-vf', 'interlace=scan=bff,setsar=8/9', '-c:v', 'mpeg2video', '-b:v', '4M', '-flags', '+ilme+ildct', '-g', '15', '-pix_fmt', 'yuv420p', '-c:a', 'ac3', '-b:a', '192k', '-ac', '2', ...h.DET, h.out]),
   { note: 'DVD-style NTSC 480i BFF MPEG-2, SAR 8:9, AC-3' })
 add('v-h264-4k-mkv', 'video', 'mkv', (h) =>
   h.ff([...h.vsrc({ size: '3840x2160', dur: 6 }), ...h.asrc({ dur: 6 }), '-c:v', 'libx264', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p', '-g', '48', ...h.aac(2), ...h.DET, h.out]))
@@ -453,7 +455,7 @@ add('seek-long-gop-mkv-at-6', 'seek', 'mkv', (h) =>
 add('seek-large-start-ts-at-5', 'seek', 'ts', (h) =>
   h.ff([...h.vsrc(L), ...h.asrc(L), ...h.x264(), ...h.aac(2), ...h.DET, '-output_ts_offset', '86400', '-muxdelay', '0', h.out]), { request: { start_secs: 5 }, warm: true, note: 'resume into a file whose PTS starts at 24 h' })
 add('seek-mpeg2-interlaced-mkv-at-5', 'seek', 'mkv', (h) =>
-  h.ff([...h.vsrc({ size: '720x480', rate: '60000/1001', dur: 12 }), ...h.asrc(L), '-vf', 'interlace=scan=bff,setsar=8/9', '-c:v', 'mpeg2video', '-b:v', '4M', '-flags', '+ilme+ildct', '-top', '0', '-g', '15', '-pix_fmt', 'yuv420p', '-c:a', 'ac3', '-b:a', '192k', '-ac', '2', ...h.DET, h.out]),
+  h.ff([...h.vsrc({ size: '720x480', rate: '60000/1001', dur: 12 }), ...h.asrc(L), '-vf', 'interlace=scan=bff,setsar=8/9', '-c:v', 'mpeg2video', '-b:v', '4M', '-flags', '+ilme+ildct', '-g', '15', '-pix_fmt', 'yuv420p', '-c:a', 'ac3', '-b:a', '192k', '-ac', '2', ...h.DET, h.out]),
   { request: { start_secs: 5 }, warm: true })
 add('seek-near-end-mkv-at-10', 'seek', 'mkv', (h) => h.baseAv(h.out, L), { request: { start_secs: 10 }, warm: true, note: 'resume 2 s before the end', needAdvance: 0.8 })
 
