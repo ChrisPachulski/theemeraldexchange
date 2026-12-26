@@ -107,10 +107,10 @@ export function ApiKeySettings() {
       </summary>
       <div className="user-menu__disclosure-body">
         <p className="api-key-settings__hint">
-          Personalized picks call the Anthropic API on each refresh. You bring
-          your own key so you only pay for what you use. The key is encrypted
-          and stored with your account on this server; it is never shown again
-          after you save it.
+          When you choose personalized picks, this server sends Anthropic the
+          household library and rejected titles, titles you liked and recent
+          suggestions. Each refresh uses your paid API key. This server stores
+          the key encrypted and never shows it again.
         </p>
 
         {hasKey && (

@@ -33,7 +33,7 @@ admin panels use them.
 
 ## Features
 
-- **You own the box** — self-hosted on your NAS; household signals stay on it.
+- **You own the box** — self-hosted on your NAS, with an on-box recommendation option.
 - **Live + on-demand** — an IPTV core with smoothed live cable, alongside a scanned,
   metadata-rich media library.
 - **One membership list** — the server can offer Plex, Sign in with Apple,
@@ -306,8 +306,10 @@ The web and Apple clients share the services described in [ARCHITECTURE.md](ARCH
   TV, guide, DVR), `transcoder` (ffmpeg-HLS sessions) and `recommender`.
 - **Recommender** (`crates/recommender`, binary `eex-recommender`) — sqlite-vec retrieval, a
   per-household learned ranker and MiniLM embeddings (candle), with its TMDB ingest, featurize
-  and nightly tuner jobs scheduled in process. Local-first: household signals stay on
-  the NAS.
+  and nightly tuner jobs scheduled in process. Use `USE_LOCAL_RECOMMENDER=1` to rank on the NAS.
+  With local ranking off, a member can supply a paid key. Personalized picks
+  then send the household library, rejected titles, the member’s likes and
+  recent suggestions to Anthropic.
 
 ## Authentication
 

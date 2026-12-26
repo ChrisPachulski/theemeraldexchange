@@ -48,6 +48,24 @@ test('the sign-in block signs in by emailed code on the page, invite included', 
   expect(bodies['/api/auth/workos/email/verify']).toEqual({ email: 'ana@example.test', code: '123456', inviteCode: invite })
 })
 
+test('local recommendations do not ask for an external API key', async ({ page }) => {
+  await signedIn(page, REGULAR_USER, { useLocalRecommender: true })
+  const limits = page.waitForResponse('**/api/limits')
+  await openMenu(page, REGULAR_USER)
+  await limits
+  await expect(page.getByText('Your AI key', { exact: true })).toHaveCount(0)
+})
+
+test('the external ranking form explains the shared and personal data sent', async ({ page }) => {
+  await signedIn(page, REGULAR_USER, { useLocalRecommender: false })
+  await openMenu(page, REGULAR_USER)
+  await page.getByText('Your AI key', { exact: true }).click()
+  const notice = page.locator('.api-key-settings__hint')
+  await expect(notice).toContainText('household')
+  await expect(notice).toContainText('rejected')
+  await expect(notice).toContainText('liked')
+})
+
 test('the menu names the sign-in provider', async ({ page }) => {
   await signedIn(page, REGULAR_USER)
   await openMenu(page, REGULAR_USER)
@@ -155,6 +173,7 @@ test('Delete account removes the account, clears local data and signs out', asyn
   })
 
   await page.getByRole('button', { name: 'Delete account' }).click()
+  await expect(page.getByRole('dialog')).toContainText('recommendation history')
   await page.getByRole('dialog').getByRole('button', { name: 'Delete account' }).click()
 
   await expect(page.getByRole('button', { name: 'Sign in with Plex' }).first()).toBeVisible()
