@@ -39,6 +39,7 @@ use media_core::models::AudioTrack;
 /// of the feature under `preencode/`.
 #[path = "preencode/session_hook.rs"]
 mod preencode_hook;
+mod publication;
 
 /// 30s with no heartbeat → reap (mirrors `IDLE_MS` in iptvRemux.ts).
 const IDLE_TIMEOUT: Duration = Duration::from_secs(30);
@@ -399,6 +400,10 @@ struct Session {
     /// Highest main-pipeline segment a client has fetched. A damage repair
     /// never replaces a segment at or below it.
     max_served_segment: Option<u64>,
+    /// An EVENT playlist commits a segment's discontinuity sequence even
+    /// before anyone fetches the segment. Serialize reads with damage repair,
+    /// separately for each timeline, without holding the session map over I/O.
+    announced: Arc<Mutex<Option<u64>>>,
     /// The source has been seen to be damaged and the session's plan was
     /// switched from a stream copy to a re-encode (see
     /// [`SessionManager::begin_damage_repair`]); set once.
@@ -599,6 +604,20 @@ async fn clear_pipeline_outputs(dir: &PathBuf, id: &str) {
 }
 
 impl Session {
+    fn repairable_copy(&self) -> bool {
+        !self.restart_refused
+            && !self.tolerant
+            && !crate::args::is_live_media_kind(&self.info_kind)
+            && matches!(
+                self.plan,
+                TranscodePlan::Transcode {
+                    video: crate::plan::VideoOp::Copy,
+                    segment_format: SegmentFormat::MpegTs,
+                    ..
+                }
+            )
+    }
+
     fn manifest_path(&self) -> PathBuf {
         self.asset_dir("index.m3u8").join("index.m3u8")
     }
@@ -2410,6 +2429,7 @@ impl SessionManager {
             whole_title_playlist_served: false,
             finished: false,
             max_served_segment: None,
+            announced: Default::default(),
             tolerant: false,
             repair_resume_secs: None,
             start_millis: 0,
@@ -2831,11 +2851,21 @@ impl SessionManager {
     ///
     /// `None` = unknown session; `Some(Err)` = the playlist is not written yet.
     pub async fn media_playlist(&self, id: &str) -> Option<std::io::Result<Vec<u8>>> {
-        let (path, finished) = {
+        let (path, finished, copy) = {
             let guard = self.sessions.lock().await;
             let s = guard.get(id)?;
-            (s.manifest_path(), s.finished)
+            let copy = (!s.finished && s.repairable_copy() && !s.whole_title_playlist_served)
+                .then(|| (s.announced.clone(), s.start_number, s.max_served_segment));
+            (s.manifest_path(), s.finished, copy)
         };
+        if let Some((announced, first, fetched)) = copy {
+            let mut last = announced.lock().await;
+            return Some(
+                tokio::fs::read_to_string(path)
+                    .await
+                    .and_then(|text| publication::copy_view(text, first, fetched, &mut last)),
+            );
+        }
         Some(tokio::fs::read(&path).await.map(|bytes| {
             if finished {
                 bytes
@@ -4021,28 +4051,24 @@ impl SessionManager {
         if exit_code.is_none() {
             return false;
         }
-        let (dir, input, current_first, start_secs, start_millis, max_served, keyframe_secs) = {
+        let (
+            dir,
+            input,
+            current_first,
+            start_secs,
+            start_millis,
+            max_served,
+            keyframe_secs,
+            announced,
+        ) = {
             let guard = self.sessions.lock().await;
             let Some(s) = guard.get(id) else {
                 return false;
             };
             let damaged = damage_line || exit_code == Some(crate::args::FFMPEG_EXIT_INVALID_DATA);
-            let ts_copy = matches!(
-                &s.plan,
-                TranscodePlan::Transcode {
-                    video: crate::plan::VideoOp::Copy,
-                    segment_format: SegmentFormat::MpegTs,
-                    ..
-                }
-            );
             // A refused start is retried as a copy first (see
-            // begin_untimed_retry); the repair is for damage that follows media.
-            if s.restart_refused
-                || s.tolerant
-                || !damaged
-                || !ts_copy
-                || crate::args::is_live_media_kind(&s.info_kind)
-            {
+            // begin_untimed_retry). Repair applies to damage after media.
+            if !damaged || !s.repairable_copy() {
                 return false;
             }
             if s.whole_title_playlist_served {
@@ -4063,13 +4089,15 @@ impl SessionManager {
                 s.start_millis,
                 s.max_served_segment,
                 s.keyframe_secs,
+                s.announced.clone(),
             )
         };
+        let last = announced.lock().await;
         let playlist_path = dir.join("index.m3u8");
         let text = tokio::fs::read_to_string(&playlist_path)
             .await
             .unwrap_or_default();
-        let cut = plan_damage_cut(&text, current_first, max_served);
+        let cut = plan_damage_cut(&text, current_first, max_served.max(*last));
         let written = match &cut.playlist {
             Some(kept) => {
                 let partial = dir.join("index.m3u8.repair");
@@ -4083,6 +4111,7 @@ impl SessionManager {
                 _ => Ok(()),
             },
         };
+        drop(last);
         if let Err(e) = written {
             tracing::warn!(session = %id, error = %e, "damage repair could not rewrite the playlist");
             return false;
@@ -4459,6 +4488,8 @@ impl SessionManager {
                 s.crash_junctions.push(next_number);
             } else {
                 s.crash_junctions.clear();
+                s.announced = Default::default();
+                s.max_served_segment = None;
             }
             if let Some(on_grid) = on_grid {
                 s.on_grid = on_grid;
@@ -6452,6 +6483,34 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn damage_repair_keeps_an_announced_segment_before_the_client_fetches_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        let hold = tmp.path().join("sessions/hold");
+        std::fs::create_dir_all(hold.parent().unwrap()).unwrap();
+        std::fs::write(&hold, b"").unwrap();
+        let mgr = manager_with_stub(&tmp, write_damage_stub(tmp.path()));
+        let id = mgr.start(h264_remux_opts("/lib/movie.mkv")).await.unwrap();
+        let dir = session_dir(&mgr, &id).await;
+        let path = dir.join("index.m3u8");
+        wait_for(|| std::fs::read_to_string(&path).is_ok_and(|s| s.contains("#EXT-X-ENDLIST")))
+            .await;
+        // First read announces segment 2. Even before a GET for its bytes,
+        // its discontinuity sequence is part of the client's timeline.
+        let growing = DYING_PLAYLIST.split_once("#EXTINF:1.107").unwrap().0;
+        std::fs::write(&path, growing).unwrap();
+        let read =
+            async || String::from_utf8(mgr.media_playlist(&id).await.unwrap().unwrap()).unwrap();
+        assert_eq!(read().await, growing);
+        std::fs::write(&path, DYING_PLAYLIST).unwrap();
+        std::fs::remove_file(&hold).unwrap();
+        let args = wait_for_args(&dir.join("args2.txt"), |a| a.iter().any(|s| s == "-i")).await;
+        assert!(args.join("\n").contains("-ss\n6\n"), "{args:?}");
+        assert_eq!(read().await, growing);
+        assert!(dir.join("seg_00002.ts").exists());
+        mgr.stop(&id).await;
+    }
+
+    #[tokio::test]
     async fn a_dying_childs_endlist_is_never_served() {
         // The race a loaded box makes wide: ffmpeg has written the truncated
         // segment and #EXT-X-ENDLIST and is on its way out, the supervisor
@@ -6470,7 +6529,9 @@ mod tests {
         })
         .await;
         let served = String::from_utf8(mgr.media_playlist(&id).await.unwrap().unwrap()).unwrap();
-        assert!(served.contains("seg_00003.ts"), "{served}");
+        assert!(served.contains("seg_00001.ts"), "{served}");
+        assert!(!served.contains("seg_00002.ts"), "{served}");
+        assert!(!served.contains("seg_00003.ts"), "{served}");
         assert!(!served.contains("#EXT-X-ENDLIST"), "{served}");
         // Released: the child dies, the session is repaired and goes on. Still
         // no end marker, and the damaged tail is gone.
@@ -7233,8 +7294,10 @@ mod tests {
                 .is_ok_and(|t| t.contains("#EXT-X-ENDLIST"))
         })
         .await;
-        let served = String::from_utf8(mgr.media_playlist(&id).await.unwrap().unwrap()).unwrap();
-        assert!(!served.contains("#EXT-X-ENDLIST"), "{served}");
+        // The only entry is empty and may be replaced. Signal "not ready"
+        // until the retry supplies real bytes, as on initial startup.
+        let pending = mgr.media_playlist(&id).await.unwrap().unwrap_err();
+        assert_eq!(pending.kind(), std::io::ErrorKind::WouldBlock);
         std::fs::remove_file(&hold).unwrap();
         wait_for_args(&dir.join("args.txt"), |_| true).await;
         // The retry's own playlist, not the dead attempt's.

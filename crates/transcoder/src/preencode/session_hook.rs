@@ -266,6 +266,7 @@ impl SessionManager {
             whole_title_playlist_served: false,
             finished: true,
             max_served_segment: None,
+            announced: Default::default(),
             tolerant: false,
             repair_resume_secs: None,
             start_millis: 0,
