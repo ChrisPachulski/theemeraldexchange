@@ -746,6 +746,81 @@ A normal success or a recorded error clears the checkpoint.
 
 ---
 
+## Household backup and restore
+
+The gateway writes one private directory per successful pass under
+`DB_BACKUP_DIR/gateway-<UTC timestamp>/`. The default is 03:30 local time
+with seven generations retained (`DB_BACKUP_CRON`, `DB_BACKUP_KEEP`).
+Use the whole directory. A loose `server-*.db` or `media-*.db` from an older
+release contains only that database. The gateway leaves these files alone.
+Ignore hidden staging directories.
+
+Each set includes `server.db`, `user-policies.json`, `user-watchlist.json`,
+`user-feedback.json`, `rejections.json` and `gateway-v1.json`. The last file
+lists the JSON checksums and indicates whether `media.db` and `exchange.db`
+were visible to the gateway and included. Each SQLite copy passes an integrity
+check. The gateway holds JSON writes during the server snapshot. Database
+snapshots are taken at slightly different times. If a previously included
+database disappears, check its mount. The gateway leaves the earlier sets
+and `last_backup_at` unchanged until the backup succeeds again.
+
+**Keep the following separate copies off the host, encrypted and access restricted.**
+
+- Save every gateway generation that you plan to rely on. These files contain
+  household and sign-in data. Restrict access to the backup directory on
+  Windows as well as the off-host copy.
+- Store generated keys in a protected vault. Standalone `emerald` generates
+  `secrets.env` inside its data folder (`--data`, `EMERALD_DATA_DIR`, or the OS
+  default). In one-container Compose the file lives at `/data/secrets.env`
+  on `emerald-data`. Separate services generate it under `EMERALD_SECRETS_DIR`
+  only when configured. Environment variables override the file. An install
+  that supplies every secret may have no file at all. Save the original
+  environment and deployment configuration in the vault too. Gateway
+  snapshots exclude the secret file and environment.
+  Losing `DEVICE_TOKEN_SECRET` invalidates paired devices. Losing
+  `SESSION_SECRET` invalidates sessions and prevents decryption of stored API keys.
+- Preserve the authoritative `exchange.db` when the recommender uses a separate
+  volume, as in NAS Compose (`recommender-db/exchange.db` under the appdata
+  root). Its catalog and vectors can be rebuilt,
+  but its account history and feedback must be preserved. Likewise, save any
+  externally hosted `media.db` for resume positions. Use SQLite's online
+  `.backup` on the host that owns each live database, or stop its service
+  and copy the full volume including WAL files. Never copy a live database alone.
+- Include the IPTV service's independent `iptv-*.db` snapshots, DVR recordings
+  and source media separately. Audio fingerprints in `media.db` are rebuilt
+  from media files. Keep the actual files and library path configuration.
+
+### Restore drill
+
+1. Keep the original volumes intact. Stop services on the restore target and
+   isolate it from clients and providers. Use empty private data directories
+   with the correct service owners to avoid stale `-wal` or `-shm` files.
+2. Copy one complete gateway generation into those directories, keeping the
+   original backup untouched. Map `server.db`, `media.db` and `exchange.db` to
+   `SERVER_DB_PATH`, `MEDIA_DB_PATH` and `RECOMMENDER_DB_PATH`. Put the four
+   JSON files at `USER_POLICIES_PATH`, `USER_WATCHLIST_PATH`,
+   `USER_FEEDBACK_PATH` and `REJECTIONS_PATH` respectively. Keep their bytes
+   unchanged. Recover external databases and the matching IPTV snapshot at
+   `IPTV_DB_PATH`. Check each SQLite copy with
+   `sqlite3 -readonly "$copy" 'PRAGMA integrity_check'` and require only `ok`.
+3. Restore the original secrets and config **before starting any service**.
+   Use owner-only permissions (0700 directories, 0600 files on Unix) and
+   restore media mounts. A fresh start without the original secrets can generate
+   different keys.
+4. Start the services in isolation. A restored `server.db` checks the exact
+   four JSON files before serving requests. If the check fails, recover a matching
+   set. Never replace a missing policy with an empty file. Older databases
+   cannot distinguish a never-configured policy from a lost one. On the first
+   upgrade, a missing policy with existing members triggers an error log and
+   initializes defaults. Check the original policy and family restrictions
+   before admitting clients.
+5. Verify the server identity, a previously paired device, a restricted
+   profile's rating and section limits, separate watchlists, feedback and a
+   known resume position. Review any revocations or deletions since the
+   snapshot before reconnecting clients. Confirm a new backup succeeds.
+
+---
+
 ## Playback check
 
 The existing NAS Docker watchdog runs [the probe](scripts/playback-probe.py)
