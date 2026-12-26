@@ -122,6 +122,11 @@ a title's content.
 
 A movie or episode playback request first goes to media-core. Compatible
 files can play directly. For HLS, media-core starts a transcode session.
+Optional probes share two seconds within the five-second grant deadline.
+On a damaged copy, the server keeps the segment numbers and discontinuity
+markers it already advertised. See the [client contract](docs/API.md#playback-recovery)
+for conversion, subtitle availability and ordered progress.
+
 The gateway gives manifest readiness and optional preview discovery a
 shared 12-second budget after handoff. Preview discovery gets at most one
 second. If the manifest takes longer, the player still gets the grant so

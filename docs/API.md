@@ -644,7 +644,8 @@ for TMDB can also be available without media-core.
 | Method | Path | Auth | Purpose |
 |---|---|---|---|
 | POST | `/api/media/playback/:kind/:id` | session + rating cap | Orchestrate a media-core playback grant: direct-play token, or start a transcoder HLS session and return a remux token + manifest/heartbeat/stop URLs. |
-| any | `/api/media/*` | per route; stream token (`?t=`) or session + rating cap on `/stream/:kind/:id` | Proxy media-core's routes. Mirrors a `watched` signal to the recommender on a successful `POST /watch`. |
+| POST | `/api/media/watch` | session | Save a progress sample. Only a committed sample can emit a watched signal. |
+| any | `/api/media/*` | per route, stream token (`?t=`) or session + rating cap on `/stream/:kind/:id` | Proxy the media-core routes listed below. |
 
 The proxies for `/api/media`, `/api/transcode`, `/api/iptv` and `/api/dvr`
 forward only the routes in the services' own tables
@@ -655,11 +656,47 @@ matching titles, the duplicate and language reports, downloading or
 transcribing subtitles, the subtitle coverage count, and writing markers are
 admin-only.
 
+### Playback recovery
+
+A grant with `videoCopied: true` uses the source video in HLS. If decoding
+fails, the player can offer one conversion attempt. Release the failed
+session first. Request a new grant at the last title position using
+`start_secs`, `force_hls: true` and `force_reencode: true`. This requests a
+fresh H.264/AAC encode. Plain `force_hls` still allows a video copy. Paired
+devices on one account have separate sessions.
+
+A `504` with `transcode_planning_timeout` means planning ran out of time.
+A `415` with `dolby_vision_unsupported` means the server cannot perform
+the required conversion. Retrying that same conversion will not help.
+
+### Subtitle availability
+
+A grant's optional `pictureSubtitleCount` counts the image-based tracks in
+the file. Compare with the number of offered `ocr` tracks. A gap indicates
+unavailable picture subtitles. Only show a running job when `pending` is
+true. See [nightly preparation](../DEPLOY.md#nightly-subtitle-preparation).
+
 A title's prepared subtitle tracks are listed at
 `/stream/:kind/:id/subtitles` and served at `/stream/:kind/:id/subs/:key.vtt`,
 under the same token or session and rating cap as the bytes. A transcoder
 session has the same two under `/api/transcode/session/:sid/`. Both lists answer
 `{ subtitles, pending }`; `pending` means more tracks are being read.
+
+### Watch history
+
+For movies, episodes and videos, send `ordered_progress: true` with the
+playback request. When the grant includes `watchEpoch`, send that value
+as `watch_epoch` on every progress report along with `watch_sequence`, a
+positive integer increasing within the grant. Assign the sequence when
+taking the sample. Use the same counter for ordinary saves, completion and
+the final keepalive. Omit both fields for an older server or client.
+
+A new grant takes over on its first accepted sample. A later sequence may
+rewind. Duplicates and superseded samples return `202` with
+`{"ok":true,"ignored":true}`. They change no progress or recommendations.
+A committed write returns `200`. A partial or nonpositive pair returns
+`400`. Forgetting a title, clearing history or marking a season invalidates
+the affected cursors. Legacy reports still use arrival order.
 
 Watch state is per member. `GET /watch/next-up` lists the next unwatched
 episode of each show the member is between episodes of. `POST /watch/bulk`
