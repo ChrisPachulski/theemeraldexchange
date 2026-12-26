@@ -77,6 +77,8 @@ services:
       INTERNAL_PRINCIPAL_SECRET: "${INTERNAL_PRINCIPAL_SECRET}"
       # ── everything below is OPTIONAL — leave blank to skip ──
       # Owner/administrator bootstrap: namespaced provider subs.
+      DB_BACKUP_KEEP: "${DB_BACKUP_KEEP:-7}"
+      DB_BACKUP_CRON: "${DB_BACKUP_CRON:-30 3 * * *}"
       ADMIN_SUBS: "${ADMIN_SUBS:-}"
       # Plex login (one optional provider; WorkOS/Apple/Google are the others)
       PLEX_CLIENT_ID: "${PLEX_CLIENT_ID:-}"
@@ -216,6 +218,8 @@ services:
       HDHOMERUN_HOSTS: "${HDHOMERUN_HOSTS:-}"
       HDHOMERUN_DISCOVER: "${HDHOMERUN_DISCOVER:-0}"
       # Warm tuners, stream rings and the tuner encoder: see .env.example.
+      DB_BACKUP_KEEP: "${DB_BACKUP_KEEP:-7}"
+      DB_BACKUP_CRON: "${DB_BACKUP_CRON:-30 3 * * *}"
       IPTV_TUNER_WARM: "${IPTV_TUNER_WARM:-3}"
       IPTV_TUNER_WARM_SPARE: "${IPTV_TUNER_WARM_SPARE:-0}"
       IPTV_TUNER_WHOLE: "${IPTV_TUNER_WHOLE:-0}"
@@ -274,6 +278,8 @@ services:
       # Off by default; verify on your own clients before enabling (DEPLOY.md
       # "HEVC / AV1 re-encode"). On the CPU encoder hevc means libx265, which
       # is several times slower than libx264.
+      TRANSCODER_HDR_MASTER: "${TRANSCODER_HDR_MASTER:-1}"
+      TRANSCODER_DV_PASSTHROUGH: "${TRANSCODER_DV_PASSTHROUGH:-1}"
       TRANSCODER_REENCODE_CODECS: "${TRANSCODER_REENCODE_CODECS:-h264}"
       INTERNAL_PRINCIPAL_SECRET: "${INTERNAL_PRINCIPAL_SECRET}"
       MEDIA_INTERNAL_PRINCIPAL_MODE: "enforce"

@@ -67,6 +67,8 @@ services:
       # The five boot secrets are NOT listed: emerald generates them into
       # /data/secrets.env. Export one here only to pin it yourself.
       # Owner/administrator bootstrap: namespaced provider subs.
+      DB_BACKUP_KEEP: "${DB_BACKUP_KEEP:-7}"
+      DB_BACKUP_CRON: "${DB_BACKUP_CRON:-30 3 * * *}"
       ADMIN_SUBS: "${ADMIN_SUBS:-}"
       PLEX_CLIENT_ID: "${PLEX_CLIENT_ID:-}"
       PLEX_SERVER_ID: "${PLEX_SERVER_ID:-}"
@@ -100,6 +102,8 @@ services:
       MOMENTS_ENABLED: "${MOMENTS_ENABLED:-}"
       MEDIA_IMAGE_CACHE_MB: "${MEDIA_IMAGE_CACHE_MB:-2048}"
       MEDIA_SECOND_READING: "${MEDIA_SECOND_READING:-dry-run}"
+      TRANSCODER_HDR_MASTER: "${TRANSCODER_HDR_MASTER:-1}"
+      TRANSCODER_DV_PASSTHROUGH: "${TRANSCODER_DV_PASSTHROUGH:-1}"
       TRANSCODER_REENCODE_CODECS: "${TRANSCODER_REENCODE_CODECS:-h264}"
       # Scheduled preparation and first-play OCR are separate opt-ins.
       MEDIA_SUBTITLE_WINDOW: "${MEDIA_SUBTITLE_WINDOW:-}"

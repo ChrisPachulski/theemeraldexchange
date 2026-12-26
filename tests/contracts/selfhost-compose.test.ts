@@ -27,11 +27,18 @@ describe.skipIf(!compose && !process.env.CI)('self-host settings reach the servi
       expect(service('media-core')).toMatchObject({
         MEDIA_SECOND_READING: 'dry-run', MEDIA_IMAGE_CACHE_MB: '2048', MEDIA_SUBTITLE_WINDOW: '', TZ: 'UTC',
       })
-      expect(service('transcoder').TRANSCODER_PLAY_OCR_MBPS).toBe('off')
+      expect(service('transcoder')).toMatchObject({
+        TRANSCODER_PLAY_OCR_MBPS: 'off', TRANSCODER_HDR_MASTER: '1', TRANSCODER_DV_PASSTHROUGH: '1',
+      })
+      for (const name of ['backend', 'iptv']) {
+        expect(service(name)).toMatchObject({ DB_BACKUP_KEEP: '7', DB_BACKUP_CRON: '30 3 * * *' })
+      }
     })
 
     it(`${file} routes shared preferences and keeps the model and hardware options services-only`, () => {
+      const backup = { DB_BACKUP_KEEP: '12', DB_BACKUP_CRON: '15 5 * * *' }
       const gateway = {
+        ...backup,
         TONIGHT_SHARED_PICKER: '1', ORIGINAL_DECODERS: 'dts,truehd', ROOM_CORRECTION_ENABLED: '1',
         DVR_ENABLED: '1', MOMENTS_ENABLED: '1',
       }
@@ -41,9 +48,9 @@ describe.skipIf(!compose && !process.env.CI)('self-host settings reach the servi
       }
       const transcoder = {
         TRANSCODER_PLAY_OCR_MBPS: '24', TRANSCODER_OCR_THREADS: '1', TRANSCODER_SUBCACHE_MAX_MB: '1536',
-        TRANSCODER_REENCODE_CODECS: 'hevc',
+        TRANSCODER_REENCODE_CODECS: 'hevc', TRANSCODER_HDR_MASTER: '0', TRANSCODER_DV_PASSTHROUGH: '0',
       }
-      const tuner = { DVR_ENABLED: '1', IPTV_TUNER_RING_MB: '21', IPTV_TUNER_WARM: '2' }
+      const tuner = { ...backup, DVR_ENABLED: '1', IPTV_TUNER_RING_MB: '21', IPTV_TUNER_WARM: '2' }
       const service = render(file, {
         ...gateway, ...media, ...transcoder, ...tuner, SUBTITLE_LANGUAGES: 'spa,eng',
         PLAIN_SEARCH_ENABLED: '1', TRANSCODER_HW_ENCODER: 'vaapi',

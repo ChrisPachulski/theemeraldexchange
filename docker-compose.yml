@@ -111,6 +111,8 @@ services:
       # Owner-bootstrap + admin namespaced subs (plex:/local:/apple:/google:/workos:).
       # Without this passthrough the value lives in .env yet never reaches the
       # container, which silently locks the owner out.
+      DB_BACKUP_KEEP: "${DB_BACKUP_KEEP:-7}"
+      DB_BACKUP_CRON: "${DB_BACKUP_CRON:-30 3 * * *}"
       ADMIN_SUBS: "${ADMIN_SUBS:-}"
       # Sign in with Apple — setting the Services ID enables SIWA. The ENABLE
       # value is an optional deployment assertion that makes a missing ID fatal.
@@ -479,6 +481,8 @@ services:
       HDHOMERUN_HOSTS: "${HDHOMERUN_HOSTS:-}"
       HDHOMERUN_DISCOVER: "${HDHOMERUN_DISCOVER:-0}"
       # Warm tuners, stream rings and the tuner encoder: see .env.example.
+      DB_BACKUP_KEEP: "${DB_BACKUP_KEEP:-7}"
+      DB_BACKUP_CRON: "${DB_BACKUP_CRON:-30 3 * * *}"
       IPTV_TUNER_WARM: "${IPTV_TUNER_WARM:-3}"
       IPTV_TUNER_WARM_SPARE: "${IPTV_TUNER_WARM_SPARE:-0}"
       IPTV_TUNER_WHOLE: "${IPTV_TUNER_WHOLE:-0}"
