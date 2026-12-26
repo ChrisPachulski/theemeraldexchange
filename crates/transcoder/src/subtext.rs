@@ -227,8 +227,13 @@ mod tests {
         assert_eq!(s.copy("/a", &[1], &sessions).await, Err("transcoding"));
         drop(permit);
 
-        let loaded = Subtext::new("ffmpeg", -1.0);
-        assert_eq!(loaded.copy("/a", &[1], &sessions).await, Err("box_busy"));
+        // The load average is read from /proc/loadavg, so only Linux has
+        // one to be over: elsewhere nothing is put off for load.
+        #[cfg(target_os = "linux")]
+        {
+            let loaded = Subtext::new("ffmpeg", -1.0);
+            assert_eq!(loaded.copy("/a", &[1], &sessions).await, Err("box_busy"));
+        }
 
         let (first, second) = tokio::join!(s.copy("/a", &[1], &sessions), async {
             tokio::time::sleep(Duration::from_millis(200)).await;

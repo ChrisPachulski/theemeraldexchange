@@ -1912,7 +1912,17 @@ async fn session_stop(
         if !session_authorized(&claims, owner.as_deref()) {
             return forbidden();
         }
-        state.sessions.stop(&id).await;
+        // The owner's stop is one device closing its player: it gives up that
+        // device's hold, and the session ends when no device holds it any
+        // more. An admin stopping someone else's session ends it outright.
+        let own = claims
+            .as_ref()
+            .is_none_or(|c| owner.as_deref() == Some(c.sub.as_str()));
+        if own {
+            state.sessions.release(&id).await;
+        } else {
+            state.sessions.stop(&id).await;
+        }
     }
     Json(json!({ "ok": true })).into_response()
 }
@@ -3478,6 +3488,86 @@ mod tests {
         assert_eq!(dead.status(), StatusCode::NOT_FOUND);
     }
 
+    #[tokio::test]
+    async fn a_stop_from_one_of_two_devices_leaves_the_session_for_the_other() {
+        // 2026-12-26: a second device of one account was granted a film an
+        // Apple TV was already playing. Identical grants share a session, so
+        // both held the same id, and the second device's stop ended the film
+        // on the TV. A stop gives up one device's hold; the last one ends it.
+        let tmp = tempfile::tempdir().unwrap();
+        let state = state_with(
+            &tmp,
+            Caps {
+                max_total: 4,
+                max_cpu: 4,
+            },
+            PrincipalMode::Off,
+        );
+        let post = |uri: String, body: Body| {
+            let state = state.clone();
+            async move {
+                let resp = router(state)
+                    .oneshot(
+                        HttpRequest::builder()
+                            .method("POST")
+                            .uri(uri)
+                            .header("content-type", "application/json")
+                            .body(body)
+                            .unwrap(),
+                    )
+                    .await
+                    .unwrap();
+                let status = resp.status();
+                let bytes = axum::body::to_bytes(resp.into_body(), 64 * 1024)
+                    .await
+                    .unwrap();
+                let v: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+                (status, v)
+            }
+        };
+        let grant = || {
+            post(
+                "/api/transcode/grant".into(),
+                Body::from(grant_body(&h264_file())),
+            )
+        };
+        let (_, tv) = grant().await;
+        let (_, phone) = grant().await;
+        let sid = tv["sessionId"].as_str().unwrap().to_string();
+        assert_eq!(
+            phone["sessionId"], tv["sessionId"],
+            "identical grants share one session"
+        );
+        let stop = format!("/api/transcode/session/{sid}/stop");
+
+        let (status, _) = post(stop.clone(), Body::empty()).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            state.sessions.len().await,
+            1,
+            "the other device is still playing it"
+        );
+        assert_eq!(state.sessions.limiter().active().0, 1);
+        let (status, _) = post(
+            format!("/api/transcode/session/{sid}/heartbeat"),
+            Body::empty(),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "its heartbeat still lands");
+
+        let (status, _) = post(stop, Body::empty()).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(
+            state.sessions.is_empty().await,
+            "the last device's stop ends the session"
+        );
+        assert_eq!(
+            state.sessions.limiter().active(),
+            (0, 0),
+            "and frees its slot at once"
+        );
+    }
+
     /// Mint a verifiable internal-principal Bearer for `sub`/`role` — the same
     /// shape media-core's `mint_transcoder_principal` produces.
     fn mint(secret: &str, sub: &str, role: &str) -> String {
@@ -3590,6 +3680,39 @@ mod tests {
             &admin_tok,
         )
         .await;
+        assert_eq!(resp.status(), StatusCode::OK);
+        assert!(state.sessions.is_empty().await);
+    }
+
+    #[tokio::test]
+    async fn an_admin_stop_of_someone_elses_session_ends_it_for_every_device() {
+        // The owner's own stop gives up one device's hold. An admin stopping
+        // another member's session means to end it, however many devices of
+        // that member are on it.
+        let tmp = tempfile::tempdir().unwrap();
+        let state = enforce_state(&tmp);
+        let owner_tok = mint(TEST_SECRET, "plex:42", "user");
+        let admin_tok = mint(TEST_SECRET, "plex:1", "admin");
+        let mut sid = String::new();
+        for _ in 0..2 {
+            let resp = authed(&state, "POST", "/api/transcode/grant", &owner_tok).await;
+            let body = axum::body::to_bytes(resp.into_body(), 64 * 1024)
+                .await
+                .unwrap();
+            let v: Value = serde_json::from_slice(&body).unwrap();
+            sid = v["sessionId"].as_str().unwrap().to_string();
+        }
+        assert_eq!(state.sessions.len().await, 1, "both grants share a session");
+        let stop = format!("/api/transcode/session/{sid}/stop");
+
+        let resp = authed(&state, "POST", &stop, &owner_tok).await;
+        assert_eq!(resp.status(), StatusCode::OK);
+        assert_eq!(state.sessions.len().await, 1, "one device left, one plays");
+        // The second device comes back, so two hold it again.
+        authed(&state, "POST", "/api/transcode/grant", &owner_tok).await;
+        assert_eq!(state.sessions.len().await, 1);
+
+        let resp = authed(&state, "POST", &stop, &admin_tok).await;
         assert_eq!(resp.status(), StatusCode::OK);
         assert!(state.sessions.is_empty().await);
     }

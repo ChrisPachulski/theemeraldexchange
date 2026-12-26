@@ -307,7 +307,7 @@ pub fn keyframe_csv(data: &[u8]) {
                 check_playlist(&vod::mark_discontinuities(m, &[0, 1, start]));
             }
         }
-        let _ = vod::copy_segment_start(&kf, total, start);
+        let _ = vod::copy_segment_root(&kf, total, start, start);
     }
     for m in [
         trickplay::iframe_playlist(total),

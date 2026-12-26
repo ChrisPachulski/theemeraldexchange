@@ -305,6 +305,18 @@ pub(crate) const VAAPI_RENDER_NODE: &str = "/dev/dri/renderD128";
 /// target just floors at the source GOP).
 pub(crate) const HLS_SEGMENT_SECS: u32 = 2;
 
+/// Make a built argv cut its segments every `secs` instead of every
+/// [`HLS_SEGMENT_SECS`]. Only a copy-remux restarted inside a title is given
+/// another value, the one that makes it cut where its playlist says (see
+/// `vod_manifest::copy_grid`); every other argv keeps the default.
+pub(crate) fn set_hls_time(args: &mut [String], secs: f64) {
+    if let Some(at) = args.iter().position(|a| a == "-hls_time")
+        && let Some(value) = args.get_mut(at + 1)
+    {
+        *value = secs.to_string();
+    }
+}
+
 /// mov-muxer options (`-hls_segment_options`) for a RE-ENCODED fMP4 session.
 ///
 /// By default ffmpeg's fMP4 HLS output starts every track's first `tfdt` at
@@ -3394,6 +3406,21 @@ mod tests {
             media_kind: kind,
             start_number: 0,
         })
+    }
+
+    #[test]
+    fn set_hls_time_changes_the_segment_length_and_nothing_else() {
+        let plan = transcode(VideoOp::Copy, AudioOp::Copy, SubtitleOp::None);
+        let built = ffmpeg_args(&plan, "/in.mkv", "/s", 0, HwEncoder::Cpu);
+        let mut args = built.clone();
+        set_hls_time(&mut args, 0.001);
+        let at = built.iter().position(|a| a == "-hls_time").unwrap();
+        assert_eq!(
+            (built[at + 1].as_str(), args[at + 1].as_str()),
+            ("2", "0.001")
+        );
+        args[at + 1] = built[at + 1].clone();
+        assert_eq!(args, built);
     }
 
     #[test]
