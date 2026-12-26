@@ -27,7 +27,7 @@ described in [the playback guide](../rig/README.md). Review failed and
 blocked cases separately. Run `node rig/tools/repair.mjs` to exercise
 interactive recovery through the built web client.
 
-1. Set `"version"` in `package.json` to `X.Y.Z` (the gate refuses a tag that disagrees).
+1. Set `"version"` in `package.json` and the matching root fields in `package-lock.json` to `X.Y.Z` (the gate refuses a tag that disagrees).
 2. Optionally rename the changelog's `[Unreleased]` section to `[X.Y.Z]`; notes are taken from either.
 3. Commit, push to `main`, let CI finish.
 4. `scripts/release.sh vX.Y.Z --dry-run`, then `git tag vX.Y.Z && git push origin vX.Y.Z`.
@@ -55,7 +55,7 @@ release refuses to sign unless the key matches the committed public key.
 | `smoke` | installs the bundle into a clean directory with its own `install.sh`, `docker compose up -d --wait`, then `/api/health`, `/api/version` equals the version, the web app is served, a sample title is scanned, its stream bytes equal the file; tears down | any of those fail |
 | `verify` | asks the registry, without credentials, for every image in the bundle on both architectures | an image is missing, private or single-arch |
 | `notes` | release notes from `CHANGELOG.md` (`[X.Y.Z]`, else `[Unreleased]`) and commits since the last tag | |
-| `publish` | moves `latest`/`vX.Y`/`vX`, pushes the tag, creates the GitHub release with every artifact | smoke or verify did not pass for this exact bundle |
+| `publish` | verifies the upload list, checksums, release notes, manifest expiry, and Ed25519 signature with `scripts/release/publish_check.py`, then moves `latest`/`vX.Y`/`vX`, pushes the tag, and creates the GitHub release with those verified files | any required asset is missing or mismatched, the manifest is expired, signature verification fails, or smoke/verify did not pass for this bundle |
 
 Each Linux runner also unpacks its native archive, starts it in an empty
 directory and checks the release label, entry module, Chromium claim
@@ -68,8 +68,14 @@ release needs attention.
 Nothing a user resolves (`latest`, the GitHub release `install.sh` downloads
 from) is written before `smoke` and `verify` have passed.
 
-`--dry-run` pushes and publishes nothing and reports every stage. On a
-machine that cannot build or pull the images:
+`--dry-run` pushes and publishes nothing and reports every stage. Both
+`--dry-run` and `--rehearsal` run `scripts/release/publish_check.py` in
+`publish`, failing on missing, expired, or mismatched files. Local `--dry-run`
+without a signing key creates a throwaway signature and verifies it against
+`signed-with.pub`. Only `--dry-run` accepts `DRY-RUN-SIGNATURE`. Both
+`--rehearsal` and real publication reject `DRY-RUN-SIGNATURE` and require a
+signature from a key in `selfhost/release-signing.pub`. On a machine that
+cannot build or pull the images:
 
 ```sh
 scripts/release.sh v1.2.3 --dry-run --pin-from-tag main        # bundle/sign/verify/notes against real registry digests
