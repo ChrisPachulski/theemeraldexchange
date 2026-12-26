@@ -196,6 +196,15 @@ jobs:
           toolchain: '1.96'
           components: clippy, rustfmt
 
+      # The line tables above are for our own crates. The crates we depend on
+      # get no debug info: with it the cache below was 2,358 MB and took a
+      # median of 66 s to restore in each of seven jobs; without it 1,232 MB
+      # (scripts/ci-cargo-dev-profile.sh has the measurements). Every job that
+      # restores this cache runs the same step, or cargo would compile every
+      # dependency again; `nd` in the key marks the setting.
+      - name: Dependencies compile without debug info
+        run: scripts/ci-cargo-dev-profile.sh
+
       # The cache rolls forward: every main commit restores the newest one and
       # saves its own, so the compiled output is never older than the previous
       # commit. (It used to be keyed on the manifests alone, which froze it at
@@ -208,9 +217,9 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             target
-          key: ${{ runner.os }}-cargo-dev-1.96-${{ github.sha }}
+          key: ${{ runner.os }}-cargo-dev-1.96-nd-${{ github.sha }}
           restore-keys: |
-            ${{ runner.os }}-cargo-dev-1.96-
+            ${{ runner.os }}-cargo-dev-1.96-nd-
 
       # A fresh checkout stamps every file "now", which made cargo rebuild all
       # eight workspace crates on every run. This sets files whose content is
@@ -281,7 +290,7 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             target
-          key: ${{ runner.os }}-cargo-dev-1.96-${{ github.sha }}
+          key: ${{ runner.os }}-cargo-dev-1.96-nd-${{ github.sha }}
 
       - name: Drop the caches this one replaces
         # One live cache instead of one per commit (10 GB cap per repository).
@@ -291,6 +300,8 @@ jobs:
         if: steps.save.outcome == 'success'
         env:
           GH_TOKEN: ${{ github.token }}
+        # The prefix stops before `nd-` on purpose: the first save on the new
+        # line also drops the last cache of the old one (2.4 GB).
         run: scripts/ci-prune-caches.sh "${{ runner.os }}-cargo-dev-1.96-"
 
       - name: Surface fmt / clippy / test failures as annotations
@@ -336,6 +347,10 @@ jobs:
         with:
           toolchain: '1.96'
 
+      # As in rust-lint: without it every dependency would compile again.
+      - name: Dependencies compile without debug info
+        run: scripts/ci-cargo-dev-profile.sh
+
       # Read-only: rust-lint saves the cache.
       - name: Restore cargo cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -344,9 +359,9 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             target
-          key: ${{ runner.os }}-cargo-dev-1.96-${{ github.sha }}
+          key: ${{ runner.os }}-cargo-dev-1.96-nd-${{ github.sha }}
           restore-keys: |
-            ${{ runner.os }}-cargo-dev-1.96-
+            ${{ runner.os }}-cargo-dev-1.96-nd-
 
       # As in rust-lint: only the crates this commit touched recompile.
       - name: Mark unchanged sources as unchanged
@@ -885,6 +900,11 @@ jobs:
       # they evict each other and the next run compiles from nothing.
       - name: Cache pruning test
         run: scripts/test-ci-prune-caches.sh
+
+      # A job that restored the dev cache without the setting it was built
+      # with would compile every dependency again on each run and stay green.
+      - name: Dev cache profile test
+        run: scripts/test-ci-cargo-dev-profile.sh
 
       # The rule that decides which edits to ci.yml throw away the compiled
       # workspace: too narrow and a stale binary could pass for fresh, too

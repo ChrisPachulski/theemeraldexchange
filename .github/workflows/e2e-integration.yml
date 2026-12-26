@@ -76,6 +76,10 @@ jobs:
         with:
           toolchain: '1.96'
 
+      # As in ci.yml's rust jobs: the cache below was built with this setting.
+      - name: Dependencies compile without debug info
+        run: scripts/ci-cargo-dev-profile.sh
+
       # The cache ci.yml's rust-lint job keeps (read-only here): every test
       # binary and the service binaries beside them, never older than the
       # previous main commit. This job used to keep its own, keyed on the
@@ -89,9 +93,9 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             target
-          key: ${{ runner.os }}-cargo-dev-1.96-${{ github.sha }}
+          key: ${{ runner.os }}-cargo-dev-1.96-nd-${{ github.sha }}
           restore-keys: |
-            ${{ runner.os }}-cargo-dev-1.96-
+            ${{ runner.os }}-cargo-dev-1.96-nd-
 
       # As in ci.yml: only the crates this commit touched recompile. The scope
       # is the one ci.yml's Rust jobs use (scripts/ci-rust-scope.sh), because
