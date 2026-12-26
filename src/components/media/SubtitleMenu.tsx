@@ -35,7 +35,11 @@ export function SubtitleMenu({ menu, name }: { menu: SubtitleMenuState; name: st
         {options.map((o) => row(o.key, o.name, o.origin))}
       </div>
       <p className="subtitle-menu__pending" role="status">
-        {pending ? 'Preparing more subtitles…' : ''}
+        {pending
+          ? 'Preparing more subtitles…'
+          : menu.picturesUnavailable
+            ? 'Some picture subtitles need server preparation before you can use them.'
+            : ''}
       </p>
     </>
   )

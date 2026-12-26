@@ -175,7 +175,9 @@ async fn proxy(State(st): State<AppState>, req: Request) -> Response {
     if res.status() == StatusCode::UNAUTHORIZED {
         return err(StatusCode::BAD_GATEWAY, "media_core_auth_failed");
     }
-    if res.status().is_success()
+    // Ordered saves that already lost to another sample return 202.
+    // Only a committed watch update earns a recommendation event.
+    if res.status() == StatusCode::OK
         && let Some((kind, tmdb_id)) = watched
         && st.config.use_local_recommender
     {
@@ -383,6 +385,7 @@ struct Caps {
     /// `ClientCaps::original_file`). Part of the grant only, never of the
     /// transcoder handoff.
     original_file: bool,
+    ordered_progress: bool,
     max_bitrate: Option<f64>,
     room_profile: Option<String>,
 }
@@ -396,6 +399,7 @@ impl Caps {
         let flag = |k: &str| r.get(k).is_some_and(truthy);
         let number = |k: &str| r.get(k).and_then(Value::as_f64);
         Caps {
+            ordered_progress: r.get("ordered_progress").and_then(Value::as_bool) == Some(true),
             containers: list("containers", "mp4"),
             video_codecs: list("video_codecs", "h264"),
             max_height: match r.get("max_height") {
@@ -435,6 +439,9 @@ impl Caps {
             "hls_fmp4_hevc": self.hls_fmp4_hevc,
             "dolby_vision": self.dolby_vision,
         });
+        if self.ordered_progress {
+            b["ordered_progress"] = Value::Bool(true);
+        }
         if self.original_file {
             b["original_file"] = Value::Bool(true);
         }
@@ -686,6 +693,7 @@ async fn playback(State(st): State<AppState>, req: Request) -> Response {
         return played(
             &caps,
             &grant,
+            None,
             json!({
                 "delivery": "progressive",
                 "url": format!("/api/media/stream/{place}?t={token}"),
@@ -818,19 +826,58 @@ async fn playback(State(st): State<AppState>, req: Request) -> Response {
     if !repair && handoff.get("videoCopied").and_then(Value::as_bool) == Some(true) {
         answer["videoCopied"] = Value::Bool(true);
     }
-    played(&caps, &handoff, answer)
+    played(&caps, &grant, Some(&handoff), answer)
 }
 
 /// The playback answer. A client that named a room profile also learns what
 /// became of it, from the media-core reply that decided the delivery.
-fn played(caps: &Caps, decided: &Value, mut answer: Value) -> Response {
+fn played(caps: &Caps, grant: &Value, handoff: Option<&Value>, mut answer: Value) -> Response {
+    add_grant_details(caps, grant, &mut answer);
     if caps.room_profile.is_some() {
+        let decided = handoff.unwrap_or(grant);
         answer["room_correction"] = decided
             .get("room_correction")
             .cloned()
             .unwrap_or_else(|| json!("unavailable"));
     }
     Json(answer).into_response()
+}
+
+/// Only the library knows the watch cursor and the tracks present before
+/// subtitle preparation. Carry those facts through both delivery paths.
+fn add_grant_details(caps: &Caps, grant: &Value, answer: &mut Value) {
+    if caps.ordered_progress
+        && let Some(epoch) = grant
+            .get("watchEpoch")
+            .and_then(Value::as_u64)
+            .filter(|e| *e > 0)
+    {
+        answer["watchEpoch"] = json!(epoch);
+    }
+    let pictures = grant
+        .pointer("/file/subtitle_tracks")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|track| {
+            matches!(
+                text(track, "codec"),
+                Some(
+                    "hdmv_pgs_subtitle"
+                        | "pgssub"
+                        | "pgs"
+                        | "dvd_subtitle"
+                        | "dvdsub"
+                        | "vobsub"
+                        | "dvb_subtitle"
+                        | "dvbsub"
+                )
+            )
+        })
+        .count();
+    if pictures > 0 {
+        answer["pictureSubtitleCount"] = json!(pictures);
+    }
 }
 
 /// Poll the manifest until it lists a segment (`.ts` or fMP4 `.m4s`), within
@@ -917,6 +964,25 @@ mod caps_tests {
 
     fn caps(body: Value) -> Caps {
         Caps::from_request(body.as_object().expect("object"))
+    }
+
+    #[test]
+    fn progress_is_opt_in_and_only_picture_tracks_need_conversion() {
+        let legacy = caps(json!({"ordered_progress": "false"}));
+        assert!(legacy.grant_body().get("ordered_progress").is_none());
+        let opted = caps(json!({"ordered_progress": true}));
+        assert_eq!(opted.grant_body()["ordered_progress"], true);
+        assert!(!opted.query(None, true).contains("ordered_progress"));
+        let grant = json!({"watchEpoch": 71, "file": {"subtitle_tracks": [
+            {"codec":"subrip"}, {"codec":"hdmv_pgs_subtitle","forced":true},
+            {"codec":"dvd_subtitle"}, {"codec":"dvb_subtitle"}, {"codec":null}
+        ]}});
+        let mut answer = json!({});
+        add_grant_details(&opted, &grant, &mut answer);
+        assert_eq!(answer, json!({"watchEpoch":71,"pictureSubtitleCount":3}));
+        let mut answer = json!({});
+        add_grant_details(&legacy, &json!({"watchEpoch": 12}), &mut answer);
+        assert_eq!(answer, json!({}));
     }
 
     #[test]

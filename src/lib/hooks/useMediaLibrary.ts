@@ -1,7 +1,8 @@
 import { showIndex, uniqueRows } from '../libraryIdentity'
-import { useCallback, useEffect, useRef } from 'react'
+import { useCallback, useEffect, useRef, type RefObject } from 'react'
+import { nextWatchOrder, type WatchCursor } from '../watchOrder'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { mediaApi, type PlayableKind, type WatchEntry } from '../api/media'
+import { mediaApi, type PlayableKind, type WatchEntry, type WatchSaveEntry } from '../api/media'
 
 // tmdbId -> local media-core movie id, for matching a discover/Radarr title to
 // a locally-available file (powers the DetailModal "Play Direct here" button).
@@ -74,17 +75,11 @@ export function resumePosition(row: WatchEntry | undefined): number | undefined 
 // so the final resume point is always accurate.
 const WATCH_REPORT_INTERVAL_MS = 10_000
 
-export function useReportWatch(kind: PlayableKind, id: number) {
+export function useReportWatch(kind: PlayableKind, id: number, cursor: RefObject<WatchCursor | null>) {
   const qc = useQueryClient()
   const lastReportTs = useRef(0)
   const { mutate } = useMutation({
-    mutationFn: (input: {
-      kind: PlayableKind
-      id: number
-      positionSecs: number
-      durationSecs?: number | null
-      completed?: boolean
-    }) => mediaApi.saveWatch(input),
+    mutationFn: (input: WatchSaveEntry) => mediaApi.saveWatch(input),
     onSuccess: () => qc.invalidateQueries({ queryKey: ['media', 'watch'] }),
   })
 
@@ -102,8 +97,8 @@ export function useReportWatch(kind: PlayableKind, id: number) {
       const now = Date.now()
       if (!force && now - lastReportTs.current < WATCH_REPORT_INTERVAL_MS) return
       lastReportTs.current = now
-      mutate({ kind, id, positionSecs, durationSecs, completed })
+      mutate({ kind, id, positionSecs, durationSecs, completed, ...nextWatchOrder(cursor.current) })
     },
-    [kind, id, mutate],
+    [kind, id, mutate, cursor],
   )
 }

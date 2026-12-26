@@ -442,6 +442,18 @@ describe('MediaPlayer (mounted) — stop lifecycle', () => {
     })
   })
 
+  it('numbers successive keepalive saves for the granted playback', async () => {
+    playbackMock.mockResolvedValue({ ...progressiveGrant(), watchEpoch: 86 })
+    render(<MediaPlayer kind="movie" id={9} title="300" onClose={() => {}} />)
+    await flush()
+    act(() => engineProps.current?.onPositionUpdate?.(500, 7200))
+    fireEvent(window, new Event('pagehide'))
+    fireEvent(window, new Event('pagehide'))
+    expect(flushWatchMock.mock.calls.map(([entry]) => entry.order)).toEqual([
+      { epoch: 86, sequence: 1 }, { epoch: 86, sequence: 2 },
+    ])
+  })
+
   it('closing the resume prompt cannot overwrite a newer watch row', async () => {
     const { unmount } = render(<MediaPlayer kind="movie" id={9} title="300" startPositionSecs={300} onClose={() => {}} />)
     await flush()
@@ -828,6 +840,28 @@ describe('MediaPlayer (mounted) — subtitles', () => {
     expect(playbackMock).toHaveBeenCalledTimes(1)
     await tick(600_000)
     expect(subtitleTracksMock).toHaveBeenCalledTimes(4)
+  })
+
+  it('explains unprepared picture subtitles without claiming a job is running', async () => {
+    playbackMock.mockResolvedValue(hlsGrant({ subtitles: [], pictureSubtitleCount: 1, subtitlesUrl: LIST_URL }))
+    subtitleTracksMock.mockResolvedValue({ tracks: [], pending: false })
+    mount()
+    await tick(0)
+    attachVideo()
+    await tick(0)
+    expect(screen.getByRole('button', { name: 'Subtitles: Off' })).toBeInTheDocument()
+    expect(screen.getByText(/picture subtitles/i)).toBeInTheDocument()
+    expect(screen.queryByText(/Preparing more subtitles/)).not.toBeInTheDocument()
+  })
+
+  it('removes the picture subtitle notice when the prepared track is available', async () => {
+    playbackMock.mockResolvedValue(hlsGrant({
+      subtitles: [track('ocr-1', { source: 'ocr' })], pictureSubtitleCount: 1,
+    }))
+    mount()
+    await tick(0)
+    attachVideo()
+    expect(screen.queryByText(/picture subtitles/i)).not.toBeInTheDocument()
   })
 
   it('a late track does not override the viewer, and closing the player stops asking', async () => {

@@ -96,6 +96,7 @@ beforeEach(() => {
     const s = `${window.location.origin}/api/transcode/session/s${++grants}`
     return {
       delivery: 'hls',
+      watchEpoch: 321,
       url: `${s}/index.m3u8?t=tok`,
       heartbeatUrl: `${s}/heartbeat?t=tok`,
       stopUrl: `${s}/stop?t=tok`,
@@ -308,7 +309,11 @@ describe('the bar', () => {
     const client = await casting(FILM, 60)
     const refreshed = vi.spyOn(client, 'invalidateQueries')
     await tick(11_000)
-    expect(saveWatch).toHaveBeenCalledWith(expect.objectContaining({ kind: 'movie', id: 42 }))
+    expect(saveWatch).toHaveBeenCalledWith(expect.objectContaining({
+      kind: 'movie', id: 42, order: { epoch: 321, sequence: 1 },
+    }))
+    window.dispatchEvent(new Event('pagehide'))
+    expect(mediaApi.flushWatch).toHaveBeenCalledWith(expect.objectContaining({ order: { epoch: 321, sequence: 2 } }))
     expect(refreshed).toHaveBeenCalledWith({ queryKey: ['media', 'watch'] })
   })
 

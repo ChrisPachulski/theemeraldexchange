@@ -584,6 +584,24 @@ describe('mediaApi playback + watch', () => {
     })
   })
 
+  it('orders watch writes without changing the legacy save shape', async () => {
+    fetchMock.mockResolvedValueOnce(jsonRes({
+      delivery: 'progressive', url: '/film', watchEpoch: 23, pictureSubtitleCount: 2,
+    })).mockImplementation(async () => jsonRes({ ok: true }))
+    const grant = await mediaApi.playback('movie', 7, browserCaps())
+    expect(JSON.parse(fetchMock.mock.calls[0][1].body).ordered_progress).toBe(true)
+    expect(grant).toMatchObject({ watchEpoch: 23, pictureSubtitleCount: 2 })
+    const entry = { kind: 'movie' as const, id: 7, positionSecs: 65 }
+    await mediaApi.saveWatch({ ...entry, order: { epoch: 23, sequence: 1 } })
+    mediaApi.flushWatch({ ...entry, order: { epoch: 23, sequence: 2 } })
+    await mediaApi.saveWatch(entry)
+    const bodies = fetchMock.mock.calls.map(([, init]) => JSON.parse(init.body))
+    expect(bodies[1]).toMatchObject({ watch_epoch: 23, watch_sequence: 1 })
+    expect(bodies[2]).toMatchObject({ watch_epoch: 23, watch_sequence: 2 })
+    expect(bodies[3]).not.toHaveProperty('watch_epoch')
+    expect(bodies[3]).not.toHaveProperty('watch_sequence')
+  })
+
   it('saveWatch() POSTs floored snake_case progress', async () => {
     fetchMock.mockResolvedValueOnce(jsonRes({ ok: true }))
 

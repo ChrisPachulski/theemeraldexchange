@@ -15,6 +15,7 @@ import {
   type PlaybackGrant,
 } from '../../lib/api/media'
 import { useReportWatch } from '../../lib/hooks/useMediaLibrary'
+import { nextWatchOrder, watchCursor, type WatchCursor } from '../../lib/watchOrder'
 import { useFamilyFilters } from '../../lib/hooks/usePolicy'
 import { buildCutPlan, summarizePlan, type ContentMarks, type FilterCategory } from '../../lib/familyFilters'
 import type { NewMark } from '../../lib/contentReview'
@@ -388,7 +389,8 @@ export function MediaPlayer({
   // grant so later seeks, quality changes and retries use the normal plan.
   const [repair, setRepair] = useState<{ at: number } | { sessionKey: number } | null>(null)
   const repairing = repair != null && 'sessionKey' in repair && repair.sessionKey === sessionKey
-  const saveWatch = useReportWatch(kind, id)
+  const cursor = useRef<WatchCursor | null>(null)
+  const saveWatch = useReportWatch(kind, id, cursor)
   const report = reviewing ? noWatchReport : saveWatch
   // Where the CURRENT session starts in title time. null = a saved resume
   // point exists and the user hasn't chosen resume-or-start-over yet (no
@@ -525,7 +527,10 @@ export function MediaPlayer({
       forceHls: repairing ? 'reencode' : forceHlsRef.current,
       api: mediaApi,
       handlers: {
-        onGrant: setGrant,
+        onGrant: (next) => {
+          cursor.current = watchCursor(next.watchEpoch)
+          setGrant(next)
+        },
         onGrantError: setError,
         onSessionLost: () => {
           // The stream is a corpse (transcoder 404). Tear the player down and
@@ -729,7 +734,9 @@ export function MediaPlayer({
       const { pos, dur } = latest.current
       if (!latest.current.sampled || pos <= 0) return
       const completed = latest.current.ended || isPlaybackComplete(pos, dur)
-      mediaApi.flushWatch({ kind, id, positionSecs: pos, durationSecs: dur, completed })
+      mediaApi.flushWatch({
+        kind, id, positionSecs: pos, durationSecs: dur, completed, ...nextWatchOrder(cursor.current),
+      })
     }
     const onPageHide = () => {
       flushProgress()
