@@ -1348,6 +1348,7 @@ mod reencode_codecs {
             client_max_kbps: None,
             duration_secs: Some(i64::from(CLIP_SECS)),
             owner: None,
+            device: None,
             subtitle: None,
             subtitle_tracks: Vec::new(),
             audio_tracks: row(clip).audio_tracks(),

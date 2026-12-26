@@ -301,6 +301,14 @@ pub struct StartOpts {
     /// `None` only in the Off/log postures where no verified identity exists
     /// (routes skip enforcement accordingly).
     pub owner: Option<String>,
+    /// The device the grant came from, when the VERIFIED principal names one
+    /// (a paired device's id; a browser's cookie session has none). A grant
+    /// coalesces with or supersedes only a session of the same device, so two
+    /// devices of one account each play their own (see
+    /// [`SessionManager::start`]). `None` is a device of its own kind: such a
+    /// grant shares with other grants that name none, as every grant did
+    /// before devices were told apart.
+    pub device: Option<String>,
     /// The TEXT subtitle to pre-extract to a sidecar `subtitles.vtt` (from
     /// [`crate::plan::plan_sidecar_subtitle`]), or `None` when the title has no
     /// text subtitle. Drives a one-shot, detached ffmpeg pass at session start,
@@ -361,9 +369,10 @@ struct Session {
     /// identical off-grid resume grant must match its own session.
     requested_start_secs: u64,
     /// Grants now playing this session: the one that started it plus every
-    /// identical grant coalesced onto it (a second device of the same account
-    /// is handed the same session id). A client's stop gives up one, and the
-    /// session is torn down when none is left (see
+    /// identical grant coalesced onto it (a retry, or a second player the
+    /// principal does not tell from the first, is handed the same session
+    /// id). A client's stop gives up one, and the session is torn down when
+    /// none is left (see
     /// [`SessionManager::release`]). A holder that vanishes without stopping
     /// is never counted out; the idle reap ends the session once nobody
     /// heartbeats or pulls from it.
@@ -457,6 +466,8 @@ struct Session {
     duration_secs: Option<i64>,
     /// Verified principal sub that created the session (owner-or-admin gate).
     owner: Option<String>,
+    /// The device whose grant created the session (see `StartOpts::device`).
+    device: Option<String>,
     /// The sidecar subtitle being extracted for this session, if any — lets
     /// native manifests advertise it as an HLS SUBTITLES rendition.
     subtitle: Option<SidecarSubtitle>,
@@ -1992,17 +2003,20 @@ impl SessionManager {
     }
 
     /// Identity key for grant coalescing: a new grant matching a live session's
-    /// (owner, media kind/id, sub, source path) is the same logical playback —
-    /// the same title the same principal is already streaming — regardless of
-    /// resume offset. The offset decides reuse-vs-supersede inside [`start`].
+    /// (owner, device, media kind/id, sub, source path) is the same logical
+    /// playback — the same title the same principal is already streaming on
+    /// the same device — regardless of resume offset. The offset decides
+    /// reuse-vs-supersede inside [`start`].
     ///
     /// [`start`]: SessionManager::start
     fn coalesce_key(opts: &StartOpts) -> String {
         // \u{1} (SOH) cannot appear in a filesystem path or these id fields, so
         // it is an unambiguous, collision-free field separator.
         format!(
-            "{}\u{1}{}\u{1}{}\u{1}{}\u{1}{}",
+            "{}\u{1}{}\u{1}{}\u{1}{}\u{1}{}\u{1}{}",
             opts.owner.as_deref().unwrap_or(""),
+            // Devices start side by side: no one waits at another's gate.
+            opts.device.as_deref().unwrap_or(""),
             opts.media_kind,
             opts.media_id,
             opts.sub,
@@ -2024,6 +2038,8 @@ impl SessionManager {
                 && s.info_id == opts.media_id
                 && s.sub == opts.sub
                 && s.owner.as_deref() == opts.owner.as_deref()
+                // Another device's session is neither joined nor superseded.
+                && s.device == opts.device
                 && s.input_path == opts.input_path
                 // Its last holder has left: it is being torn down.
                 && s.holders > 0
@@ -2048,9 +2064,15 @@ impl SessionManager {
     /// its slot frees) before starting fresh. This is what turns a re-tap of a
     /// still-draining CPU-capped title from a 503 into instant playback.
     ///
-    /// Each grant that reuses a session is one more HOLDER of it, because the
-    /// transcoder cannot tell a retry from a second device of the same account
-    /// playing the same title: both are handed the same id, and a stop from
+    /// All of this is within ONE device (`StartOpts::device`). A grant from
+    /// another device of the account neither reuses nor supersedes: it starts
+    /// a session of its own, and when no slot is free it is refused with
+    /// [`StartError::Busy`] while the first device plays on. Grants that name
+    /// no device share among themselves.
+    ///
+    /// Each grant that reuses a session is one more HOLDER of it, because a
+    /// retry cannot be told from a second player (a second browser of the
+    /// account names no device): both are handed the same id, and a stop from
     /// one must not end playback on the other (see [`release`](Self::release)).
     pub async fn start(&self, opts: StartOpts) -> Result<SessionId, StartError> {
         // Defense-in-depth path confinement (§ audit 1-3). When media roots are
@@ -2321,6 +2343,7 @@ impl SessionManager {
             client_max_kbps: opts.client_max_kbps,
             duration_secs: opts.duration_secs,
             owner: opts.owner,
+            device: opts.device,
             subtitle: opts.subtitle,
             subs,
             audio_tracks: opts.audio_tracks,
@@ -2645,8 +2668,8 @@ impl SessionManager {
 
     /// A client's stop: give up ONE holder of the session, and tear it down
     /// (see [`stop`](Self::stop)) only when that was the last. Identical grants
-    /// share a session (see [`start`](Self::start)), so two devices of one
-    /// account playing the same title hold the same id; stopping it outright
+    /// share a session (see [`start`](Self::start)), so two players the
+    /// principal does not tell apart hold the same id; stopping it outright
     /// when one closed its player ended the film on the other. A session with
     /// a single holder is torn down at once, so its slot frees as before. A
     /// holder that never stops is not waited for: the idle reap ends the
@@ -4767,6 +4790,7 @@ mod tests {
             source_hdr: false,
             duration_secs: None,
             owner: None,
+            device: None,
             subtitle: None,
             audio_tracks: Vec::new(),
             subtitle_tracks: Vec::new(),
@@ -5759,6 +5783,190 @@ mod tests {
             "exactly one CPU slot held after supersede"
         );
         mgr.stop(&second).await;
+    }
+
+    /// `opts` as granted to the paired device `device`.
+    fn on_device(device: &str, opts: StartOpts) -> StartOpts {
+        StartOpts {
+            device: Some(device.into()),
+            ..opts
+        }
+    }
+
+    #[tokio::test]
+    async fn another_device_resuming_elsewhere_leaves_the_first_devices_session() {
+        // 2026-12-26: a phone that opened the film an Apple TV was playing, at
+        // another resume point, superseded the TV's session and ended the
+        // film there. A supersede is within one device: the phone gets a
+        // session of its own.
+        let tmp = tempfile::tempdir().unwrap();
+        let mgr = manager_with_stub(&tmp, write_stub(tmp.path(), "run"));
+        let tv = mgr
+            .start(on_device("tv", opts("/lib/a.mkv")))
+            .await
+            .unwrap();
+        let dir = mgr.manifest_path(&tv).await.unwrap();
+        let pid = read_stub_pid(dir.parent().unwrap()).await;
+
+        let resumed = StartOpts {
+            start_secs: 120,
+            ..opts("/lib/a.mkv")
+        };
+        let phone = mgr.start(on_device("phone", resumed)).await.unwrap();
+        assert_ne!(tv, phone, "the phone plays a session of its own");
+        // Other options (a bitrate cap) are another plan, not a supersede.
+        let capped = StartOpts {
+            client_max_kbps: Some(2_000),
+            ..opts("/lib/a.mkv")
+        };
+        let tablet = mgr.start(on_device("tablet", capped)).await.unwrap();
+        assert_eq!(mgr.len().await, 3, "nobody's session was replaced");
+        assert!(process_alive(pid), "the TV's encoder keeps running");
+        assert!(mgr.heartbeat(&tv).await, "and its session is still there");
+        for id in [tv, phone, tablet] {
+            mgr.stop(&id).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn two_devices_granted_alike_do_not_share_a_session() {
+        // Identical grants from two devices used to be handed one session, so
+        // a scrub on one (a backfill restarts the encoder) moved the stream
+        // under the other. Each device has its own encoder to restart, and
+        // its stop ends its own session at once.
+        let tmp = tempfile::tempdir().unwrap();
+        let mgr = manager_with_stub(&tmp, write_stub(tmp.path(), "run"));
+        let tv = mgr
+            .start(on_device("tv", opts("/lib/a.mkv")))
+            .await
+            .unwrap();
+        let phone = mgr
+            .start(on_device("phone", opts("/lib/a.mkv")))
+            .await
+            .unwrap();
+        assert_ne!(tv, phone, "one session per device");
+        let pid_of = async |id: &str| {
+            let dir = mgr.manifest_path(id).await.unwrap();
+            read_stub_pid(dir.parent().unwrap()).await
+        };
+        let (tv_pid, phone_pid) = (pid_of(&tv).await, pid_of(&phone).await);
+        assert_ne!(tv_pid, phone_pid, "and one encoder per device");
+        assert_eq!(mgr.limiter().active().0, 2);
+
+        assert!(
+            mgr.seek(&phone, 300).await,
+            "the phone moves its own encoder"
+        );
+        assert_eq!(pid_of(&tv).await, tv_pid, "the TV's was not restarted");
+
+        mgr.release(&phone).await;
+        assert_eq!(mgr.len().await, 1, "the phone's stop ends its session");
+        assert!(process_alive(tv_pid), "and leaves the TV's running");
+        assert_eq!(mgr.limiter().active().0, 1);
+        mgr.stop(&tv).await;
+    }
+
+    #[tokio::test]
+    async fn a_second_device_is_refused_when_no_slot_is_free_and_the_first_plays_on() {
+        // ONE CPU slot and a CPU re-encode. The second device's grant used to
+        // take the slot by superseding the first device's session; now it is
+        // refused as busy (503 transcoder_busy on the route), like a grant
+        // for any other title, and the first device plays on.
+        let tmp = tempfile::tempdir().unwrap();
+        let mgr = SessionManager::new(
+            Limiter::new(Caps {
+                max_total: 4,
+                max_cpu: 1,
+            }),
+            write_stub(tmp.path(), "run").to_string_lossy().into_owned(),
+            tmp.path().join("s"),
+            HwEncoder::Cpu,
+        );
+        let tv = mgr
+            .start(on_device("tv", encode_opts_id("/lib/a.mkv", 7)))
+            .await
+            .unwrap();
+        let dir = mgr.manifest_path(&tv).await.unwrap();
+        let pid = read_stub_pid(dir.parent().unwrap()).await;
+
+        let resumed = StartOpts {
+            start_secs: 120,
+            ..encode_opts_id("/lib/a.mkv", 7)
+        };
+        let err = mgr.start(on_device("phone", resumed)).await.unwrap_err();
+        assert!(
+            matches!(err, StartError::Busy(Busy { cpu_cap: true })),
+            "the second device is told the house is full: {err:?}"
+        );
+        assert!(process_alive(pid), "the TV's encoder keeps running");
+        assert!(mgr.heartbeat(&tv).await);
+        assert_eq!(mgr.len().await, 1);
+        assert_eq!(mgr.limiter().active(), (1, 1));
+        mgr.stop(&tv).await;
+    }
+
+    #[tokio::test]
+    async fn one_device_still_reuses_and_supersedes_its_own_session() {
+        // Within a device nothing changes: a repeated grant reuses the
+        // session, and one at a new offset replaces it and takes its slot.
+        let tmp = tempfile::tempdir().unwrap();
+        let mgr = SessionManager::new(
+            Limiter::new(Caps {
+                max_total: 4,
+                max_cpu: 1,
+            }),
+            write_stub(tmp.path(), "run").to_string_lossy().into_owned(),
+            tmp.path().join("s"),
+            HwEncoder::Cpu,
+        );
+        let tv = || on_device("tv", encode_opts_id("/lib/a.mkv", 7));
+        let first = mgr.start(tv()).await.unwrap();
+        assert_eq!(mgr.start(tv()).await.unwrap(), first, "a retry reuses it");
+        let resumed = StartOpts {
+            start_secs: 120,
+            ..tv()
+        };
+        let second = mgr
+            .start(resumed)
+            .await
+            .expect("the device's own new offset supersedes, not 503");
+        assert_ne!(first, second);
+        assert_eq!(mgr.len().await, 1);
+        assert_eq!(mgr.limiter().active(), (1, 1));
+        mgr.stop(&second).await;
+    }
+
+    #[tokio::test]
+    async fn a_grant_naming_no_device_leaves_a_devices_session_alone() {
+        // A browser's cookie session names no device. Its grant shares and
+        // supersedes among grants like it, as before, and never touches the
+        // session of a paired device.
+        let tmp = tempfile::tempdir().unwrap();
+        let mgr = manager_with_stub(&tmp, write_stub(tmp.path(), "run"));
+        let tv = mgr
+            .start(on_device("tv", opts("/lib/a.mkv")))
+            .await
+            .unwrap();
+        let browser = mgr.start(opts("/lib/a.mkv")).await.unwrap();
+        assert_ne!(tv, browser, "the browser does not join the TV's session");
+        let other_tab = mgr.start(opts("/lib/a.mkv")).await.unwrap();
+        assert_eq!(browser, other_tab, "two grants without a device share");
+
+        let resumed = || StartOpts {
+            start_secs: 120,
+            ..opts("/lib/a.mkv")
+        };
+        let moved = mgr.start(resumed()).await.unwrap();
+        assert_ne!(moved, browser);
+        assert_eq!(mgr.len().await, 2, "the browser's own session was replaced");
+        assert!(mgr.heartbeat(&tv).await, "the TV's was not");
+
+        // And the TV's grant at that offset does not join the browser's.
+        let tv_again = mgr.start(on_device("tv", resumed())).await.unwrap();
+        assert_ne!(tv_again, moved);
+        assert!(!mgr.heartbeat(&tv).await, "it replaced the TV's own");
+        mgr.stop(&moved).await;
+        mgr.stop(&tv_again).await;
     }
 
     #[test]
@@ -8126,6 +8334,7 @@ mod tests {
             source_hdr: false,
             duration_secs: None,
             owner: None,
+            device: None,
             subtitle: None,
             audio_tracks: Vec::new(),
             subtitle_tracks: Vec::new(),
