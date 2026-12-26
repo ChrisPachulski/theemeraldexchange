@@ -5,7 +5,9 @@
 //! cache; every mutation runs under a single async mutex, builds the next
 //! snapshot, persists it (temp file + rename, pretty-printed, trailing
 //! newline) and only then swaps the cache, so a failed write leaves no
-//! ghost entry for a later write to adopt. A missing file is an empty store;
+//! ghost entry for a later write to adopt. Only the first boot may initialize
+//! a missing file as an empty store. After the gateway checks its recovery set,
+//! a missing file fails closed even on a cold read. As before,
 //! a file that does not parse fails closed (every call errors) instead of
 //! being overwritten with empty state. Reads go through the same mutex, so a
 //! cold load can never race a write's rename.
@@ -14,8 +16,9 @@
 //! sanitized on read too, since they later reach an LLM prompt.
 
 use std::collections::HashSet;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use aes_gcm::Aes256Gcm;
 use aes_gcm::aead::{Aead, Generate, KeyInit, Nonce, Payload};
@@ -28,9 +31,13 @@ use indexmap::IndexMap;
 use serde::Serialize;
 use serde_json::{Value, json};
 use sqlx::SqlitePool;
+use tokio::io::AsyncWriteExt;
 use tokio::sync::Mutex;
 
 use crate::config::Config;
+
+mod snapshot;
+pub(crate) use snapshot::StoreImages;
 
 /// Every store call fails with this; a route answers the generic 500.
 #[derive(Debug, thiserror::Error)]
@@ -55,6 +62,7 @@ pub struct JsonStore<T> {
     label: &'static str,
     parse: fn(Raw) -> T,
     cell: Mutex<Option<Arc<T>>>,
+    required: AtomicBool,
     /// Test hook: consulted before each persist; true fails that write.
     #[cfg(test)]
     #[allow(clippy::type_complexity)]
@@ -68,6 +76,7 @@ impl<T: Serialize> JsonStore<T> {
             label,
             parse,
             cell: Mutex::new(None),
+            required: AtomicBool::new(false),
             #[cfg(test)]
             fail: std::sync::Mutex::new(None),
         }
@@ -108,19 +117,16 @@ impl<T: Serialize> JsonStore<T> {
         let bytes = match tokio::fs::read(&self.path).await {
             Ok(b) => b,
             // Legit first run.
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            Err(e)
+                if e.kind() == std::io::ErrorKind::NotFound
+                    && !self.required.load(Ordering::Relaxed) =>
+            {
                 return Ok((self.parse)(Raw::new()));
             }
             // Permission, EIO: surface, never overwrite with empty state.
             Err(e) => return Err(StoreError(format!("[{}] {path}: {e}", self.label))),
         };
-        match serde_json::from_str::<Raw>(&String::from_utf8_lossy(&bytes)) {
-            Ok(raw) => Ok((self.parse)(raw)),
-            Err(e) => Err(StoreError(format!(
-                "[{}] cannot parse {path} (corrupted?): {e}",
-                self.label
-            ))),
-        }
+        self.decode(&bytes).map_err(StoreError)
     }
 
     async fn persist(&self, next: &T) -> Result<(), StoreError> {
@@ -137,12 +143,11 @@ impl<T: Serialize> JsonStore<T> {
         if let Some(dir) = self.path.parent().filter(|d| !d.as_os_str().is_empty()) {
             tokio::fs::create_dir_all(dir).await.map_err(|e| fail(&e))?;
         }
-        let millis = chrono::Utc::now().timestamp_millis();
         let mut tmp = self.path.clone().into_os_string();
-        tmp.push(format!(".tmp-{}-{millis}", std::process::id()));
+        tmp.push(format!(".tmp-{}", uuid::Uuid::new_v4()));
         let tmp = PathBuf::from(tmp);
         let written = async {
-            tokio::fs::write(&tmp, text).await?;
+            write_private(&tmp, text.as_bytes()).await?;
             tokio::fs::rename(&tmp, &self.path).await
         }
         .await;
@@ -154,8 +159,22 @@ impl<T: Serialize> JsonStore<T> {
     }
 }
 
+/// Create with private permissions from the first byte, including temporary
+/// store files and copies in the backup's private staging directory.
+pub(crate) async fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let mut options = tokio::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    options.mode(0o600);
+    let mut file = options.open(path).await?;
+    file.write_all(bytes).await?;
+    file.flush().await?;
+    file.sync_all().await
+}
+
 /// The four JSON stores, at their configured paths.
 pub struct Stores {
+    pub(crate) feedback_writes: tokio::sync::RwLock<()>,
     pub feedback: JsonStore<FeedbackFile>,
     pub rejections: JsonStore<Rejections>,
     pub watchlist: JsonStore<WatchlistFile>,
@@ -165,6 +184,7 @@ pub struct Stores {
 impl Stores {
     pub fn new(c: &Config) -> Stores {
         Stores {
+            feedback_writes: tokio::sync::RwLock::new(()),
             feedback: JsonStore::new(&c.user_feedback_path, "userFeedback", parse_feedback),
             rejections: JsonStore::new(&c.rejections_path, "rejections", parse_rejections),
             watchlist: JsonStore::new(&c.user_watchlist_path, "userWatchlist", parse_watchlist),

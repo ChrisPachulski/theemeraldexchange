@@ -56,6 +56,14 @@ pub async fn serve(
     }
 
     let pool = auth::db::open(&config.auth.server_db_path).await?;
+    let state = AppState::new(pool.clone(), config);
+    let config = state.config.as_ref();
+    backup::prepare(&state).await.inspect_err(|e| {
+        tracing::error!(
+            event = "recovery",
+            "gateway recovery check failed: {e}. Restore one complete gateway set (see DEPLOY.md)"
+        );
+    })?;
     let server_id = auth::ensure_server_id(&pool).await?;
     tracing::info!(server_id, "server_id resolved");
     tracing::info!(
@@ -71,7 +79,7 @@ pub async fn serve(
         );
     }
     let sweep = auth::spawn_sweep(pool.clone(), &config.auth.token_sweep_cron);
-    let snapshots = backup::spawn(pool.clone(), std::sync::Arc::new(config.clone()));
+    let snapshots = backup::spawn(state.clone());
     {
         // A DSN host the docker network cannot resolve would drop every event
         // silently; say so loudly at boot, without holding the boot up.
@@ -98,7 +106,6 @@ pub async fn serve(
         "backend listening on http://localhost:{}",
         listener.local_addr()?.port()
     );
-    let state = AppState::new(pool.clone(), config);
     // Members' finished titles reach the recommender without anyone asking.
     let history = crate::tonight::spawn_reconcile(state.clone());
     let cleanup = crate::account::spawn_retry(state.clone()).await?;
