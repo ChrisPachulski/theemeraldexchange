@@ -72,7 +72,7 @@ impl Subtext {
         if transcoding() {
             return Err("transcoding");
         }
-        if load_average().is_some_and(|l| l > self.max_load) {
+        if crate::subs::background::load().is_some_and(|l| l > self.max_load) {
             return Err("box_busy");
         }
         let _slot = self.slot.try_acquire().map_err(|_| "subtext_busy")?;
@@ -137,12 +137,8 @@ async fn read(path: &Path) -> Option<String> {
     Some(String::from_utf8_lossy(&bytes).into_owned())
 }
 
-fn load_average() -> Option<f64> {
-    let text = std::fs::read_to_string("/proc/loadavg").ok()?;
-    text.split_whitespace().next()?.parse().ok()
-}
-
-/// The machine's, not this container's share.
+/// The machine's, not this container's share; without /proc (macOS) what the
+/// system reports.
 fn machine_threads() -> usize {
     std::fs::read_to_string("/proc/stat")
         .map(|s| {
@@ -152,7 +148,7 @@ fn machine_threads() -> usize {
         })
         .ok()
         .filter(|n| *n > 0)
-        .unwrap_or(4)
+        .unwrap_or_else(|| std::thread::available_parallelism().map_or(1, |n| n.get()))
 }
 
 /// A private directory in the temp dir, removed on drop.
@@ -227,13 +223,10 @@ mod tests {
         assert_eq!(s.copy("/a", &[1], &sessions).await, Err("transcoding"));
         drop(permit);
 
-        // The load average is read from /proc/loadavg, so only Linux has
-        // one to be over: elsewhere nothing is put off for load.
-        #[cfg(target_os = "linux")]
-        {
-            let loaded = Subtext::new("ffmpeg", -1.0);
-            assert_eq!(loaded.copy("/a", &[1], &sessions).await, Err("box_busy"));
-        }
+        // No load average is below zero, so this limit is over on any
+        // machine that has one: Linux and macOS both do.
+        let loaded = Subtext::new("ffmpeg", -1.0);
+        assert_eq!(loaded.copy("/a", &[1], &sessions).await, Err("box_busy"));
 
         let (first, second) = tokio::join!(s.copy("/a", &[1], &sessions), async {
             tokio::time::sleep(Duration::from_millis(200)).await;
@@ -250,6 +243,14 @@ mod tests {
                 .iter()
                 .all(|r| media_core::moments::NOT_NOW.contains(r))
         );
+    }
+
+    #[test]
+    fn the_default_load_limit_counts_the_threads_this_machine_has() {
+        // Never fewer than this process may use: off Linux it was a guess of
+        // 4, a limit of 3 whatever the machine.
+        let usable = std::thread::available_parallelism().map_or(1, |n| n.get());
+        assert!(machine_threads() >= usable, "{}", machine_threads());
     }
 
     #[test]

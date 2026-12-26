@@ -4242,7 +4242,10 @@ impl SessionManager {
     ///   position (`spawn offset + segments_written × segment length`, derived
     ///   from the highest segment index in the session dir). Respawning at the
     ///   stale grant/seek offset silently rewound playback to the session's
-    ///   start on every crash.
+    ///   start on every crash. A copy-remux on the grid, whose segments are as
+    ///   long as the source's keyframes are apart, resumes instead on the
+    ///   keyframe its playlist starts the next segment on (see
+    ///   [`backfill_start`](Self::backfill_start)).
     ///
     /// Either way segment numbering continues from the furthest segment
     /// (`-start_number`), so numbering is MONOTONIC across respawns and a
@@ -4275,6 +4278,7 @@ impl SessionManager {
             start_millis,
             prev_hls_secs,
             backfill,
+            copy_playlist_start,
         ) = {
             let mut guard = self.sessions.lock().await;
             let Some(s) = guard.get_mut(id) else {
@@ -4308,12 +4312,21 @@ impl SessionManager {
                         .map(|index| (s.playlist_start_secs.unwrap_or(s.start_secs), index)),
                     RespawnMode::Crash => None,
                 },
+                // The offset the playlist of a copy on the grid is made for:
+                // a crashed one goes on with that playlist's next segment.
+                match mode {
+                    RespawnMode::Crash if s.on_grid && !s.plan.reencodes_video() => {
+                        Some(s.playlist_start_secs.unwrap_or(s.start_secs))
+                    }
+                    _ => None,
+                },
             )
         };
         let crash = matches!(mode, RespawnMode::Crash);
         let retry_untimed = crash && retry_untimed;
         let mut keyframe_secs = None;
         let mut hls_secs = None;
+        let mut crashed_playlist_start = None;
         let grid = if crash {
             None
         } else if let Some((playlist_start, index)) = backfill {
@@ -4330,17 +4343,32 @@ impl SessionManager {
             (prev_number, prev_number, start_secs, None)
         } else if crash {
             let (start_arg, next) = crash_resume(&dir, prev_number, id).await;
-            (
-                start_arg,
-                next,
+            // A copy's segments run from keyframe to keyframe, not every
+            // HLS_SEGMENT_SECS: it goes on at the keyframe its playlist starts
+            // segment `next` on, cut as a backfill of that segment is, so the
+            // files stay the ones the playlist names.
+            let copy = match copy_playlist_start {
+                Some(playlist_start) => {
+                    self.backfill_start(&input, duration_secs, playlist_start, next)
+                        .await
+                }
+                None => None,
+            };
+            let spawn_secs = match copy {
+                Some(g) => {
+                    keyframe_secs = g.keyframe_secs;
+                    hls_secs = g.hls_secs;
+                    crashed_playlist_start = copy_playlist_start;
+                    g.secs
+                }
                 // A damage repair resumes where the playlist it cut ends;
                 // any other crash at the encoder frontier.
-                repair_resume_secs.map_or_else(
+                None => repair_resume_secs.map_or_else(
                     || crash_resume_secs(start_secs, prev_number, next),
                     |at| at as u64,
                 ),
-                None,
-            )
+            };
+            (start_arg, next, spawn_secs, None)
         } else if let Some(g) = grid {
             // A seek lands on the same absolute grid the native manifest lists.
             keyframe_secs = g.keyframe_secs;
@@ -4358,6 +4386,8 @@ impl SessionManager {
         // Whole milliseconds, rounded down so the frame at the join is kept. A
         // later crash of the same child counts on from the same fraction.
         let start_millis = match repair_resume_secs {
+            // On its playlist's keyframe, which no fraction of a second names.
+            _ if crashed_playlist_start.is_some() => 0,
             Some(at) if crash => (at.fract() * 1000.0) as u32,
             _ if crash => start_millis,
             _ => 0,
@@ -4384,6 +4414,11 @@ impl SessionManager {
             }
             if let Some(on_grid) = on_grid {
                 s.on_grid = on_grid;
+            }
+            // `start_secs` has moved on, and the files written so far are
+            // that playlist's: it is the one made from here on too.
+            if let Some(playlist_start) = crashed_playlist_start {
+                s.playlist_start_secs.get_or_insert(playlist_start);
             }
         }
         // A seek starts another timeline: clear the main pipeline's outputs so
@@ -8222,6 +8257,210 @@ mod tests {
             );
         }
         assert_eq!(mgr.vod_manifest(&id).await, Some(playlist));
+        mgr.stop(&id).await;
+    }
+
+    // A copy's segments run from one source keyframe to the next, so they are
+    // seldom HLS_SEGMENT_SECS long. A crash respawn counted 2 s for each one
+    // the dead child had finished: here it went on at 4 s under the number of
+    // the segment that starts at 12 s, and cut every 2 s from there.
+    #[tokio::test]
+    async fn a_crashed_copy_goes_on_at_the_keyframe_of_its_next_playlist_segment() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mgr = manager_with_stub(&tmp, write_crash_once_stub(tmp.path()));
+        let input = tmp.path().join("ragged.mkv");
+        std::fs::write(&input, b"x").unwrap();
+        let kf = vec![0.0, 10.0, 12.0, 13.2, 18.0, 26.0, 27.5, 30.0];
+        crate::keyframes::seed_for_test(&mgr.cache_root, &input, kf.clone()).await;
+        let id = mgr
+            .start(StartOpts {
+                duration_secs: Some(32),
+                ..opts(input.to_str().unwrap())
+            })
+            .await
+            .unwrap();
+        let dir = session_dir(&mgr, &id).await;
+        // The first child listed segments 0 and 1 and died; the second records
+        // its argv. Segment 2 is [12, 13.2): shorter than the default segment
+        // length, so the copy that starts there cuts at every keyframe.
+        let args = wait_for_args(&dir.join("args.txt"), |_| true).await;
+        assert_eq!(arg_after(&args, "-ss"), Some("11.998"), "{args:?}");
+        assert_eq!(arg_after(&args, "-hls_time"), Some("0.001"), "{args:?}");
+        // It appends to the list that starts with segment 0 (see crash_resume).
+        assert!(args.iter().any(|s| s.contains("append_list")), "{args:?}");
+        assert_eq!(arg_after(&args, "-start_number"), None, "{args:?}");
+        assert_eq!(mgr.sessions.lock().await[&id].start_number, 2);
+        assert_eq!(mgr.list().await[0].start_secs, 12);
+        // The playlist is still the one a play from the start lists, with the
+        // seam marked.
+        let whole = crate::vod_manifest::synthesize_copy(&kf, 32.0, 0, false).unwrap();
+        assert_eq!(
+            mgr.vod_manifest(&id).await,
+            Some(crate::vod_manifest::mark_discontinuities(whole, &[2]))
+        );
+        mgr.stop(&id).await;
+    }
+
+    #[tokio::test]
+    async fn a_resumed_copy_that_crashes_twice_stays_on_the_playlist_its_client_holds() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mgr = manager_with_stub(&tmp, write_stub(tmp.path(), "run"));
+        let input = tmp.path().join("ragged.mkv");
+        std::fs::write(&input, b"x").unwrap();
+        crate::keyframes::seed_for_test(
+            &mgr.cache_root,
+            &input,
+            vec![0.0, 10.0, 12.0, 13.2, 18.0, 26.0, 27.5, 30.0],
+        )
+        .await;
+        // Resumed at 13 s: in segment 2, which starts at 12 s.
+        let id = mgr
+            .start(StartOpts {
+                start_secs: 13,
+                duration_secs: Some(32),
+                ..opts(input.to_str().unwrap())
+            })
+            .await
+            .unwrap();
+        let dir = session_dir(&mgr, &id).await;
+        let args = wait_for_args(&dir.join("args.txt"), |_| true).await;
+        assert_eq!(arg_after(&args, "-ss"), Some("11.998"), "{args:?}");
+        assert_eq!(arg_after(&args, "-start_number"), Some("2"), "{args:?}");
+        let playlist = mgr.vod_manifest(&id).await.expect("a whole-title playlist");
+
+        // The child dies with segments 2..=`last` listed and the next one
+        // half-written; the argv of the one that takes over, and that child.
+        let crash_after = async |last: u64| {
+            // The stub writes seg_00000.ts last: once it is there, the stub
+            // overwrites nothing of what is laid out here.
+            wait_for(|| dir.join("seg_00000.ts").exists()).await;
+            for name in ["seg_00000.ts", "args.txt"] {
+                std::fs::remove_file(dir.join(name)).unwrap();
+            }
+            let mut listed = String::from("#EXTM3U\n");
+            for i in 2..=last + 1 {
+                std::fs::write(dir.join(format!("seg_{i:05}.ts")), b"seg").unwrap();
+                if i <= last {
+                    listed.push_str(&format!("#EXTINF:2.0,\nseg_{i:05}.ts\n"));
+                }
+            }
+            std::fs::write(dir.join("index.m3u8"), listed).unwrap();
+            let Respawn::Ok(child) = mgr.respawn(&id, RespawnMode::Crash).await else {
+                panic!("crash respawn failed")
+            };
+            (wait_for_args(&dir.join("args.txt"), |_| true).await, child)
+        };
+
+        // Segments 2 [12, 13.2) and 3 [13.2, 18) are 6 s together, not 4:
+        // segment 4 starts on the keyframe at 18 s, and the default
+        // -hls_time cuts at 26, 27.5 and 30 s from there, as the list says.
+        let (args, mut first) = crash_after(3).await;
+        assert_eq!(arg_after(&args, "-ss"), Some("17.998"), "{args:?}");
+        assert_eq!(arg_after(&args, "-start_number"), Some("2"), "{args:?}");
+        assert_eq!(arg_after(&args, "-hls_time"), Some("2"), "{args:?}");
+        assert_eq!(mgr.list().await[0].start_secs, 18);
+
+        // It dies in turn with segment 4 [18, 26) finished. Segment 5 is
+        // [26, 27.5), which only a copy that cuts at every keyframe writes.
+        let (args, mut second) = crash_after(4).await;
+        assert_eq!(arg_after(&args, "-ss"), Some("25.998"), "{args:?}");
+        assert_eq!(arg_after(&args, "-start_number"), Some("2"), "{args:?}");
+        assert_eq!(arg_after(&args, "-hls_time"), Some("0.001"), "{args:?}");
+        assert_eq!(mgr.sessions.lock().await[&id].start_number, 5);
+
+        // The client does not read its playlist again: a later copy of it
+        // differs only by the two seams.
+        assert_eq!(
+            mgr.vod_manifest(&id).await,
+            Some(crate::vod_manifest::mark_discontinuities(playlist, &[4, 5]))
+        );
+        kill_child(&mut first, &id).await;
+        kill_child(&mut second, &id).await;
+        mgr.stop(&id).await;
+    }
+
+    // The same against real media, by what is in the files: after each crash
+    // every segment number, old and new, holds the frames the playlist gives it.
+    #[cfg(feature = "requires-ffmpeg")]
+    #[tokio::test]
+    async fn real_ffmpeg_a_crashed_copy_goes_on_writing_the_segments_the_playlist_lists() {
+        let Some(ffmpeg) = real_ffmpeg() else { return };
+        let tmp = tempfile::tempdir().unwrap();
+        let src = tmp.path().join("ragged.mkv");
+        // 20 s at 24 fps, keyframes at 0, 5, 6.25, 7, 11, 12.5 and 16 s.
+        let made = std::process::Command::new(&ffmpeg)
+            .args(["-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi"])
+            .args(["-i", "testsrc=size=320x240:rate=24:duration=20"])
+            .args(["-f", "lavfi", "-i", "sine=frequency=440:duration=20"])
+            .args(["-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt"])
+            .args(["yuv420p", "-bf", "2", "-g", "480", "-keyint_min", "480"])
+            .args(["-sc_threshold", "0", "-force_key_frames"])
+            .args(["5,6.25,7,11,12.5,16", "-c:a", "aac"])
+            .arg(&src)
+            .status()
+            .expect("spawn ffmpeg to build the fixture");
+        assert!(made.success(), "ffmpeg failed to build the fixture");
+        let mgr = SessionManager::new(
+            Limiter::new(Caps {
+                max_total: 4,
+                max_cpu: 4,
+            }),
+            ffmpeg.clone(),
+            tmp.path().join("sessions"),
+            HwEncoder::Cpu,
+        );
+        crate::keyframes::ensure(&mgr.cache_root, &ffmpeg, &src)
+            .await
+            .expect("keyframe probe");
+        let id = mgr
+            .start(StartOpts {
+                duration_secs: Some(20),
+                ..opts(src.to_str().unwrap())
+            })
+            .await
+            .unwrap();
+        let manifest = mgr.manifest_path(&id).await.unwrap();
+        let playlist = mgr.vod_manifest(&id).await.expect("a whole-title playlist");
+        // The frames from each keyframe to the next: the segments from 0.
+        const FRAMES: [usize; 7] = [120, 30, 18, 96, 36, 84, 96];
+        let on_disk = || std::fs::read_to_string(&manifest).unwrap_or_default();
+        let written = || {
+            on_disk()
+                .lines()
+                .filter_map(|l| segment_index(l).map(|i| (i, l.to_string())))
+                .map(|(i, name)| {
+                    let file = manifest.parent().unwrap().join(name);
+                    (i as usize, packet_times(&ffmpeg, &file, "v:0").len())
+                })
+                .collect::<Vec<_>>()
+        };
+        let whole: Vec<(usize, usize)> = FRAMES.into_iter().enumerate().collect();
+        wait_for(|| on_disk().contains("#EXT-X-ENDLIST")).await;
+        assert_eq!(written(), whole, "the copy from the start");
+
+        // A child that dies with `next` segments listed leaves that list and
+        // a half-written file. Segment 2 is 0.75 s long, so the copy that goes
+        // on there cuts at every keyframe; the one for segment 5 need not.
+        for next in [2u64, 5] {
+            let mut listed = String::new();
+            for line in on_disk().lines() {
+                listed.push_str(line);
+                listed.push('\n');
+                if segment_index(line) == Some(next - 1) {
+                    break;
+                }
+            }
+            std::fs::write(&manifest, listed).unwrap();
+            let Respawn::Ok(mut child) = mgr.respawn(&id, RespawnMode::Crash).await else {
+                panic!("crash respawn failed")
+            };
+            assert!(child.wait().await.unwrap().success(), "segment {next}");
+            assert_eq!(written(), whole, "after a crash before segment {next}");
+        }
+        assert_eq!(
+            mgr.vod_manifest(&id).await,
+            Some(crate::vod_manifest::mark_discontinuities(playlist, &[2, 5]))
+        );
         mgr.stop(&id).await;
     }
 
