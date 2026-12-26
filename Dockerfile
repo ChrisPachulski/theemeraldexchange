@@ -111,9 +111,16 @@ FROM debian:bookworm-slim@sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd512fc0
 # the HEALTHCHECK is `emerald --healthcheck`. No python3/yt-dlp/eex-ytresolve
 # either: those only resolve trailers, which this image leaves off (the
 # trailer route answers its normal "unavailable"); library playback needs
-# none of them.
+# none of them. The nightly subtitle pass needs time zone data and the same
+# small OCR language packs as crates/transcoder/Dockerfile. Single-block OCR
+# never uses Tesseract's orientation model. Live OCR stays opt-in.
 RUN apt-get update \
- && apt-get install -y --no-install-recommends ca-certificates \
+ && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+      ca-certificates tzdata \
+      tesseract-ocr tesseract-ocr-eng tesseract-ocr-spa tesseract-ocr-fra \
+      tesseract-ocr-deu tesseract-ocr-ita tesseract-ocr-por \
+      tesseract-ocr-rus tesseract-ocr-jpn \
+ && rm -f /usr/share/tesseract-ocr/5/tessdata/osd.traineddata \
  && rm -rf /var/lib/apt/lists/*
 # The same pinned static ffmpeg/ffprobe 7.x as the gateway image below.
 COPY --from=mwader/static-ffmpeg:7.1@sha256:a8090df5f5608daef387e1b2e93b98aaacb4d92153ad904e7d715c725724fca4 /ffmpeg /ffprobe /usr/local/bin/
@@ -123,6 +130,9 @@ RUN mkdir -p /data /media \
  && useradd --system --uid 10001 --gid emerald --home-dir /data --no-create-home emerald \
  && chown -R emerald:emerald /data
 USER emerald
+ENV TRANSCODER_TESSERACT_BIN=/usr/bin/tesseract
+# Confirm the runtime user can execute the OCR engine and find its data.
+RUN "$TRANSCODER_TESSERACT_BIN" --list-langs 2>&1 | grep -qx eng
 # /data: databases, the generated secrets.env, caches (a named volume).
 # /media: your library, mounted read-only.
 ENV EMERALD_DATA_DIR=/data
