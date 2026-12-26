@@ -276,15 +276,20 @@ fn cpu_budget(meter: &CpuMeter, encoders: usize) -> f64 {
             Some(q.parse::<f64>().ok()? / p.parse::<f64>().ok()?)
         })
         .unwrap_or(all);
-    let load = || {
-        std::fs::read_to_string("/proc/loadavg")
-            .ok()
-            .and_then(|s| s.split(' ').next()?.parse::<f64>().ok())
-    };
     match meter.read() {
         Some((idle, own)) => measured_budget(quota, idle, own, encoders),
         None => budget(all, quota, load(), encoders),
     }
+}
+
+/// The machine's one-minute load average, from `getloadavg(3)`: glibc reads
+/// the first number of /proc/loadavg, and macOS has one too. `None` when the
+/// platform cannot say.
+fn load() -> Option<f64> {
+    let mut avg = [0f64; 1];
+    // SAFETY: getloadavg writes at most the one double asked for.
+    let n = unsafe { libc::getloadavg(avg.as_mut_ptr(), 1) };
+    (n >= 1).then_some(avg[0])
 }
 
 /// The encoder being started takes the place of one that ran in the measured

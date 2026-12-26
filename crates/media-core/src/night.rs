@@ -177,7 +177,7 @@ impl Watch {
         if watched_since(&self.state.db, Utc::now()).await {
             return Some("watching");
         }
-        if load_is_high(&std::fs::read_to_string("/proc/loadavg").unwrap_or_default()) {
+        if load_is_high(load()) {
             return Some("load");
         }
         if let Some(url) = self.state.config.transcoder_url.as_deref()
@@ -246,16 +246,22 @@ async fn watched_since(db: &crate::db::Db, now: DateTime<Utc>) -> bool {
     !matches!(newest, Ok(None))
 }
 
+/// The machine's one-minute load average, from `getloadavg(3)`: glibc reads
+/// the first number of /proc/loadavg, and macOS has one too. `None` when the
+/// platform cannot say.
+fn load() -> Option<f64> {
+    let mut avg = [0f64; 1];
+    // SAFETY: getloadavg writes at most the one double asked for.
+    let n = unsafe { libc::getloadavg(avg.as_mut_ptr(), 1) };
+    (n >= 1).then_some(avg[0])
+}
+
 /// The one-minute load above half the machine's processors (and above 2: the
 /// pass itself is one).
-fn load_is_high(loadavg: &str) -> bool {
+fn load_is_high(load: Option<f64>) -> bool {
     // SAFETY: sysconf takes no pointers.
     let cpus = unsafe { libc::sysconf(libc::_SC_NPROCESSORS_ONLN) }.max(1) as f64;
-    loadavg
-        .split_whitespace()
-        .next()
-        .and_then(|v| v.parse::<f64>().ok())
-        .is_some_and(|load| load > (cpus / 2.0).max(2.0))
+    load.is_some_and(|load| load > (cpus / 2.0).max(2.0))
 }
 
 #[cfg(test)]
@@ -315,9 +321,16 @@ mod tests {
 
     #[test]
     fn a_loaded_machine_is_in_use() {
-        assert!(load_is_high("99999.0 1.0 1.0 1/2 3"));
-        assert!(!load_is_high("0.40 9.0 9.0 1/2 3"));
-        assert!(!load_is_high(""));
+        assert!(load_is_high(Some(99999.0)));
+        assert!(!load_is_high(Some(0.40)));
+        assert!(!load_is_high(None));
+    }
+
+    /// Linux and macOS both have a load average to compare; only its being
+    /// there is checked, what it is depends on the machine.
+    #[test]
+    fn the_load_is_read_on_this_machine() {
+        assert!(load().is_some_and(|load| load.is_finite() && load >= 0.0));
     }
 
     #[tokio::test]
