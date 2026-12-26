@@ -63,6 +63,10 @@ jobs:
         with:
           toolchain: '1.96'
 
+      # As in ci.yml's rust jobs: the cache below was built with this setting.
+      - name: Dependencies compile without debug info
+        run: scripts/ci-cargo-dev-profile.sh
+
       - name: Restore cargo cache (read-only; the rust-lint job in ci.yml owns it)
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -70,9 +74,9 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             target
-          key: ${{ runner.os }}-cargo-dev-1.96-${{ github.sha }}
+          key: ${{ runner.os }}-cargo-dev-1.96-nd-${{ github.sha }}
           restore-keys: |
-            ${{ runner.os }}-cargo-dev-1.96-
+            ${{ runner.os }}-cargo-dev-1.96-nd-
 
       - name: Hunt
         env:
