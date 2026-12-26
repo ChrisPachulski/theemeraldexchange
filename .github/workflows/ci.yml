@@ -158,7 +158,7 @@ jobs:
         run: |
           npm --prefix clients/roku ci --ignore-scripts
           npm --prefix clients/roku test
-          git diff --exit-code -- clients/roku/contract
+          git diff --exit-code -- clients/roku/requests.json clients/roku/contract
 
       - name: Family filter with generated clips
         if: steps.clients.outputs.family == 'true'

@@ -7,6 +7,17 @@ screens, focus, playback, captions and audio switching are unproven until you
 run this script on real hardware. Each step says what to expect and what to
 write down.
 
+## Development dependencies
+
+Run `npm ci` and `npm test` in `clients/roku`. The test checks the saved
+request list. If the channel intentionally changes a request, use
+`npm run requests` and inspect the diff before committing it.
+
+The BrightScript interpreter uses `nanomatch` and `snapdragon`. The scoped
+`source-map-resolve` pin keeps their CommonJS interface without pulling in
+the flagged URI decoder. Revisit it when the interpreter drops that chain.
+Use `npm audit` in this directory to check the separate lockfile.
+
 ## Before you start
 
 You need:
