@@ -73,7 +73,8 @@ jobs:
         with:
           fetch-depth: 0 # tags: the version must be newer than every release
       - name: Release gate
-        run: scripts/release.sh "$VERSION" $REHEARSAL --stages preflight
+        run: |
+          scripts/release.sh "$VERSION" ${REHEARSAL:+"$REHEARSAL"} --stages preflight
 
   build:
     needs: preflight
@@ -311,7 +312,7 @@ jobs:
             chmod +x "$f"
             bins+=(--emerald-bin "${f##*/emerald-}=$f")
           done
-          scripts/release.sh "$VERSION" $REHEARSAL --out "$RUNNER_TEMP/release" \
+          scripts/release.sh "$VERSION" ${REHEARSAL:+"$REHEARSAL"} --out "$RUNNER_TEMP/release" \
             --stages build,binaries,bundle,sign,notes \
             --digests-dir /tmp/digests "${bins[@]}"
 
@@ -358,7 +359,7 @@ jobs:
       - name: Boot Docker bundles and native archive, open claim screen, scan and stream
         run: |
           mkdir -p "$RUNNER_TEMP/marks"
-          scripts/release.sh "$VERSION" $REHEARSAL --out "$RUNNER_TEMP/release" --stages smoke
+          scripts/release.sh "$VERSION" ${REHEARSAL:+"$REHEARSAL"} --out "$RUNNER_TEMP/release" --stages smoke
           mv "$RUNNER_TEMP/release/.smoke-$(uname -m)" "$RUNNER_TEMP/marks/.smoke-${{ matrix.platform.arch }}"
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
@@ -417,8 +418,10 @@ jobs:
         run: |
           # `verify` talks to the registry over plain HTTP with an anonymous
           # token — it never sees this job's registry login.
-          test "$(ls "$RUNNER_TEMP"/release/.smoke-* | wc -l)" -ge 2 || { echo "expected a smoke mark per architecture" >&2; exit 1; }
-          scripts/release.sh "$VERSION" $REHEARSAL --out "$RUNNER_TEMP/release" --stages verify,publish
+          for arch in amd64 arm64; do
+            test -s "$RUNNER_TEMP/release/.smoke-$arch" || { echo "missing smoke mark for $arch" >&2; exit 1; }
+          done
+          scripts/release.sh "$VERSION" ${REHEARSAL:+"$REHEARSAL"} --out "$RUNNER_TEMP/release" --stages verify,publish
 
   public-install:
     # No checkout, registry login or credentials from the publishing job. A

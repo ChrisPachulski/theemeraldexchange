@@ -15,6 +15,18 @@ machine (the multi-arch build then runs under emulation and is slow).
 
 ## Cutting a release
 
+For a local build and archive check, install Node.js 26, Rust with Cargo,
+Python 3, Docker Compose v2, FFmpeg 6 or later with ffprobe, and Chromium
+(`npm ci --ignore-scripts` followed by `npx playwright install chromium`).
+The static check also recognizes the standalone Compose v2 executable.
+The deployment simulator runs against local stand-ins. It never contacts
+the NAS.
+
+Run `rig/run.sh` on the candidate with the codecs and subtitle tools
+described in [the playback guide](../rig/README.md). Review failed and
+blocked cases separately. Run `node rig/tools/repair.mjs` to exercise
+interactive recovery through the built web client.
+
 1. Set `"version"` in `package.json` to `X.Y.Z` (the gate refuses a tag that disagrees).
 2. Optionally rename the changelog's `[Unreleased]` section to `[X.Y.Z]`; notes are taken from either.
 3. Commit, push to `main`, let CI finish.
@@ -37,13 +49,21 @@ release refuses to sign unless the key matches the committed public key.
 |---|---|---|
 | `preflight` | `scripts/release/preflight.sh` (see below) | the tree is one that has broken a deploy before |
 | `build` | every image the bundle references, `linux/amd64` + `linux/arm64`, pushed under the version tag only | an image does not build, or the bundle names one the build matrix lacks |
-| `binaries` | per-target archives of the single `emerald` program | (skipped when `crates/emerald` is absent) |
+| `binaries` | embed the versioned SPA in the single `emerald` program and package each target | missing web build or failed compile |
 | `bundle` | `selfhost/` template → `emerald-selfhost-vX.Y.Z` with first-party images rewritten to digests; `SHA256SUMS`; `release-manifest.json` | any image is left unpinned |
 | `sign` | Ed25519 signature over `release-manifest.json` (`openssl`), verified against the public key | no key, wrong key |
 | `smoke` | installs the bundle into a clean directory with its own `install.sh`, `docker compose up -d --wait`, then `/api/health`, `/api/version` equals the version, the web app is served, a sample title is scanned, its stream bytes equal the file; tears down | any of those fail |
 | `verify` | asks the registry, without credentials, for every image in the bundle on both architectures | an image is missing, private or single-arch |
 | `notes` | release notes from `CHANGELOG.md` (`[X.Y.Z]`, else `[Unreleased]`) and commits since the last tag | |
 | `publish` | moves `latest`/`vX.Y`/`vX`, pushes the tag, creates the GitHub release with every artifact | smoke or verify did not pass for this exact bundle |
+
+Each Linux runner also unpacks its native archive, starts it in an empty
+directory and checks the release label, entry module, Chromium claim
+screen, scan and streamed bytes. The smoke mark is written only after the
+archive and both bundles pass. Publication checks for both architecture
+marks. After publication two clean runners download the signed files and
+exercise both public installer layouts. A failure there means a published
+release needs attention.
 
 Nothing a user resolves (`latest`, the GitHub release `install.sh` downloads
 from) is written before `smoke` and `verify` have passed.
@@ -109,8 +129,8 @@ openssl pkeyutl -verify -pubin -inkey release-signing.pub -rawin -in release-man
 
 A household installs once. After that a small second container
 (`selfhost/docker-compose.updater.yml`, image `theemeraldexchange-updater`)
-looks for a release every six hours, installs it at a quiet moment and goes
-back by itself when it does not work. `install.sh` sets it up. **Until
+looks for a release every six hours. After seven days it can interrupt
+playback or recording during a quiet hour. It rolls back a failed update. `install.sh` sets it up. **Until
 `selfhost/release-signing.pub` is committed it is off**: `install.sh` does not
 start it, and an updater image built without the key looks for nothing.
 

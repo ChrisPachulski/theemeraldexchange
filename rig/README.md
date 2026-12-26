@@ -19,6 +19,18 @@ is committed.
 What it found on `main` is in [FINDINGS.md](FINDINGS.md). The evidence blocks
 there come from `node rig/tools/evidence.mjs rig/out/results.json [id-glob …]`.
 
+### Interactive recovery
+
+Run `node rig/tools/repair.mjs` after compiling the gateway, media-core and
+transcoder. Use the same browser and FFmpeg settings as the matrix. Set
+`RIG_SERVER_FFMPEG` to the absolute FFmpeg path if it is outside `/usr/bin`.
+The tool checks two damaged copies through the production player. It clicks
+**Try video conversion** once and checks decoded audio, the source clock,
+the scrubber and the saved position after a delayed progress event. The
+raw matrix still reports a damaged copy that stops before this viewer action.
+
+### Runtime
+
 A full run took 20–27 minutes on a shared 4-core machine with the fixtures
 cached. The first run also encodes them, roughly a quarter of an hour more
 (the two-hour and 4K clips dominate).
