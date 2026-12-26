@@ -56,6 +56,15 @@ test('local recommendations do not ask for an external API key', async ({ page }
   await expect(page.getByText('Your AI key', { exact: true })).toHaveCount(0)
 })
 
+test('an unavailable recommendation setting never displays a paid key form', async ({ page }) => {
+  await signedIn(page, REGULAR_USER)
+  await page.route('**/api/limits', (route) => route.fulfill(json({}, 503)))
+  const limits = page.waitForResponse('**/api/limits')
+  await openMenu(page, REGULAR_USER)
+  await limits
+  await expect(page.getByText('Your AI key', { exact: true })).toHaveCount(0)
+})
+
 test('the external ranking form explains the shared and personal data sent', async ({ page }) => {
   await signedIn(page, REGULAR_USER, { useLocalRecommender: false })
   await openMenu(page, REGULAR_USER)

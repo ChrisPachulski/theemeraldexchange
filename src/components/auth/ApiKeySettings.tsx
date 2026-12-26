@@ -34,8 +34,8 @@ async function fetchUsageMe(): Promise<UsageMe | null> {
   return (await r.json()) as UsageMe
 }
 
-export function ApiKeySettings() {
-  const { hasKey, fingerprint, setKey, clearKey } = useUserApiKey()
+export function ApiKeySettings({ allowSetup = true }: { allowSetup?: boolean }) {
+  const { hasKey, fingerprint, setKey, clearKey } = useUserApiKey({ migrate: allowSetup })
   const sub = useAuth().user?.sub
   const [draft, setDraft] = useState('')
   // "Replace" flow: show the entry form even while a key is set. The
@@ -60,7 +60,7 @@ export function ApiKeySettings() {
     setDraft('')
     setTypeReveal(false)
     setReplacing(false)
-  }, [hasKey, fingerprint, sub])
+  }, [hasKey, fingerprint, sub, allowSetup])
 
   const usage = useQuery({
     queryKey: ['usage', 'me'],
@@ -97,20 +97,22 @@ export function ApiKeySettings() {
     ? `Set · ${usage.data?.calls ?? 0} calls · ${fmtCost(usage.data?.costCents ?? 0)}`
     : 'Not set'
 
-  const showForm = !hasKey || replacing
+  // A household can switch to local ranking after someone saved a key.
+  // Keep removal available without asking them to supply or replace one.
+  if (!allowSetup && !hasKey) return null
+  const showForm = allowSetup && (!hasKey || replacing)
 
   return (
     <details className="api-key-settings user-menu__disclosure">
       <summary className="user-menu__disclosure-summary">
-        <span className="user-menu__eyebrow">Your AI key</span>
+        <span className="user-menu__eyebrow">{allowSetup ? 'Your AI key' : 'Saved AI key'}</span>
         <span className="user-menu__disclosure-status">{summaryStatus}</span>
       </summary>
       <div className="user-menu__disclosure-body">
         <p className="api-key-settings__hint">
-          When you choose personalized picks, this server sends Anthropic the
-          household library and rejected titles, titles you liked and recent
-          suggestions. Each refresh uses your paid API key. This server stores
-          the key encrypted and never shows it again.
+          {allowSetup
+            ? 'When you choose personalized picks, this server sends Anthropic the household library and rejected titles, titles you liked and recent suggestions. Each refresh uses your paid API key. This server stores the key encrypted and never shows it again.'
+            : 'This server ranks recommendations locally and no longer uses this key. You can clear it from your account.'}
         </p>
 
         {hasKey && (
@@ -124,7 +126,7 @@ export function ApiKeySettings() {
                 <span className="api-key-settings__masked-tail">{fingerprint ?? ''}</span>
                 <span className="api-key-settings__masked-tag">saved to your account</span>
               </span>
-              {!replacing && (
+              {allowSetup && !replacing && (
                 <button
                   type="button"
                   className="api-key-settings__small-btn"
@@ -206,7 +208,6 @@ export function ApiKeySettings() {
                 {hasKey ? 'Replace' : 'Save'}
               </button>
             </div>
-            {error && <p className="api-key-settings__error">{error}</p>}
             {!hasKey && (
               <p className="api-key-settings__cta">
                 Need one?{' '}
@@ -221,6 +222,7 @@ export function ApiKeySettings() {
             )}
           </div>
         )}
+        {error && <p className="api-key-settings__error" role="alert">{error}</p>}
       </div>
     </details>
   )

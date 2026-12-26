@@ -232,7 +232,9 @@ export function UserMenu() {
                 <UpdatesPanel />
               </>
             )}
-            {limits && !limits.useLocalRecommender && <ApiKeySettings />}
+            {typeof limits?.useLocalRecommender === 'boolean' && (
+              <ApiKeySettings allowSetup={!limits.useLocalRecommender} />
+            )}
             <DevicesPanel />
             <PreferencesPanel />
             <PlaybackSettings />

@@ -81,6 +81,18 @@ describe('useUserApiKey — server state', () => {
 })
 
 describe('useUserApiKey — one-time silent localStorage migration', () => {
+  it('keeps a legacy key on the device while external ranking is off or unknown', async () => {
+    localStorage.setItem(SCOPED, 'legacy-fixture')
+    const { result, rerender } = renderHook((allowed: boolean) => useUserApiKey({ migrate: allowed }), {
+      initialProps: false, wrapper: wrapperWithClient(new QueryClient()),
+    })
+    await waitFor(() => expect(result.current.loading).toBe(false))
+    expect(putKeyMock).not.toHaveBeenCalled()
+    expect(localStorage.getItem(SCOPED)).toBe('legacy-fixture')
+    rerender(true)
+    await waitFor(() => expect(putKeyMock).toHaveBeenCalledTimes(1))
+  })
+
   it('PUTs a scoped localStorage key to the server and removes it locally', async () => {
     localStorage.setItem(SCOPED, 'sk-ant-local-key-abcd')
     const { result } = renderHook(() => useUserApiKey(), { wrapper })

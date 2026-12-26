@@ -61,7 +61,7 @@ const DEFAULT_LIMITS: Limits = {
   minFreeGb: 100,
   maxMovieGb: 10,
   maxTvGbPerEpisode: 5,
-  useLocalRecommender: false,
+  // Unknown during startup or a failed read. A paid key needs an explicit false.
   defaultProfileName: 'choose me',
   defaultSonarrRootFolderPath: null,
   defaultRadarrRootFolderPath: null,

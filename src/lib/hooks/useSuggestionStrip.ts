@@ -61,15 +61,16 @@ export function useSuggestionStrip(
    *  backend filters too; this catches races (just-added title, etc.). */
   libraryTmdbIds: ReadonlySet<number>,
 ): SuggestionStrip {
-  const userKey = useUserApiKey()
   const limits = useLimits()
   const localRecommender = limits.data?.useLocalRecommender === true
+  const external = limits.data?.useLocalRecommender === false
+  const userKey = useUserApiKey({ migrate: external })
   // Personalization is achievable when the free on-NAS recommender runs,
   // or the user supplied a BYO Anthropic key. The Recommended <-> Trending
   // toggle is only meaningful when it is. Default to Recommended only when
   // it's free (local recommender); BYO-key-only deployments default to
   // Trending so they don't spend tokens until the user opts in.
-  const personalizedAchievable = localRecommender || userKey.hasKey
+  const personalizedAchievable = localRecommender || (external && userKey.hasKey)
   const { mode: suggestionMode, setMode: setSuggestionMode } = useSuggestionMode(
     localRecommender ? 'recommended' : 'trending',
   )
