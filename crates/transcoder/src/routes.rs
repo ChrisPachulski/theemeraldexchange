@@ -3144,17 +3144,8 @@ exit 1
         assert!(state.sessions.is_empty().await);
     }
 
-    #[tokio::test]
-    async fn grant_recovery_supersedes_a_copy_and_preserves_the_title_position() {
-        let tmp = tempfile::tempdir().unwrap();
-        let mut state = state_confined(&tmp, vec![]);
-        state
-            .sessions
-            .set_reencode_policy(crate::plan::ReencodePolicy {
-                codecs: vec![crate::plan::VideoCodec::Hevc],
-            });
-        let app = router(state.clone());
-        let mut request = json!({
+    fn recovery_request() -> Value {
+        json!({
             "file": {
                 "path": "/lib/recovery.mkv",
                 "container": "mkv",
@@ -3170,7 +3161,20 @@ exit 1
             },
             "media_kind": "movie", "media_id": 41,
             "start_secs": 95, "force_transcode": true,
-        });
+        })
+    }
+
+    #[tokio::test]
+    async fn grant_recovery_supersedes_a_copy_and_preserves_the_title_position() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut state = state_confined(&tmp, vec![]);
+        state
+            .sessions
+            .set_reencode_policy(crate::plan::ReencodePolicy {
+                codecs: vec![crate::plan::VideoCodec::Hevc],
+            });
+        let app = router(state.clone());
+        let mut request = recovery_request();
         let first = grant_json(&app, request.clone()).await;
         assert_eq!(first["plan"]["video"], "Copy");
         assert_eq!(first["plan"]["audio"], "Copy");
@@ -4069,6 +4073,15 @@ esac
             grant["start_secs"] = json!(start_secs);
             Body::from(grant.to_string())
         });
+        post_body_as(state, uri, bearer, body).await
+    }
+
+    async fn post_body_as(
+        state: &AppState,
+        uri: &str,
+        bearer: &str,
+        body: Body,
+    ) -> (StatusCode, Value) {
         let req = HttpRequest::builder()
             .method("POST")
             .uri(uri)
@@ -4085,6 +4098,46 @@ esac
             status,
             serde_json::from_slice(&bytes).unwrap_or(Value::Null),
         )
+    }
+
+    #[tokio::test]
+    async fn a_phone_repair_cannot_replace_the_tv_copy_on_the_same_account() {
+        let tmp = tempfile::tempdir().unwrap();
+        let state = enforce_state(&tmp);
+        let tv = mint_on_device("plex:42", "01TV");
+        let phone = mint_on_device("plex:42", "01PHONE");
+        let play = async |device: &str, repair: bool| {
+            let mut request = recovery_request();
+            if repair {
+                request["force_reencode"] = json!(true);
+            }
+            let (status, grant) = post_body_as(
+                &state,
+                "/api/transcode/grant",
+                device,
+                Body::from(request.to_string()),
+            )
+            .await;
+            assert_eq!(status, StatusCode::OK, "{grant}");
+            if repair {
+                assert!(grant["plan"]["video"]["EncodeH264"].is_object());
+            } else {
+                assert_eq!(grant["plan"]["video"], "Copy");
+            }
+            grant["sessionId"].as_str().unwrap().to_owned()
+        };
+        let tv_copy = play(&tv, false).await;
+        let phone_copy = play(&phone, false).await;
+        assert_ne!(tv_copy, phone_copy);
+        let fixed = play(&phone, true).await;
+        assert_ne!(fixed, phone_copy);
+        assert!(!state.sessions.heartbeat(&phone_copy).await);
+        assert!(state.sessions.heartbeat(&tv_copy).await);
+        assert_eq!(state.sessions.limiter().active(), (2, 1));
+        state.sessions.stop(&fixed).await;
+        assert!(state.sessions.heartbeat(&tv_copy).await);
+        state.sessions.stop(&tv_copy).await;
+        assert!(state.sessions.is_empty().await);
     }
 
     #[tokio::test]
