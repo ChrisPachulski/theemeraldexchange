@@ -1,9 +1,9 @@
 # The Emerald Exchange — automatic updates, in a container of their own.
 #
 # install.sh sets this up beside the server (either bundle) and starts it as a
-# project of its own; it is not meant to be started by hand. It installs new
-# releases at a quiet hour when nobody is watching or recording, and goes back
-# by itself, databases included, when one does not work.
+# project of its own. Updates normally wait for idle time during quiet hours.
+# After 3 days behind, any idle hour works. After 7 days, quiet-hour updates
+# can interrupt playback or recording. A failed update rolls back automatically.
 #
 #   Off:     EMERALD_UPDATES=off in .env (counts at once, no restart needed)
 #   When:    EMERALD_UPDATE_HOURS=2-6 in .env

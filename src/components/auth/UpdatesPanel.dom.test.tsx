@@ -34,6 +34,8 @@ describe('UpdatesPanel', () => {
     })
     expect(el).toHaveTextContent('Updated to 1.2.0 on')
     expect(el).toHaveTextContent('Up to date, as of')
+    expect(el).toHaveTextContent(/3 days.*idle/)
+    expect(el).toHaveTextContent(/7 days.*quiet hours.*recording/)
   })
 
   it('says so, closed as well as open, when an update was sent back', async () => {
@@ -60,11 +62,24 @@ describe('UpdatesPanel', () => {
     expect(el).not.toHaveTextContent('Up to date')
   })
 
+  it('warns when quiet hours may interrupt an active recording, measured from first falling behind', async () => {
+    const el = await show({
+      ...base,
+      waiting: { version: '1.3.0', since: 1_797_900_000, reason: 'a recording is running or about to start' },
+    })
+    expect(el).toHaveTextContent('a recording is running or about to start')
+    const deadline = new Date(1_798_504_800_000).toLocaleString()
+    expect(el).toHaveTextContent(deadline)
+    expect(el).toHaveTextContent(/interrupt.*recording/)
+  })
+
   it.each([
     [null, 'not set up'],
     [{ ...base, automatic: 'off' }, 'switched off'],
     [{ ...base, automatic: 'unavailable' }, 'not signed'],
   ])('is plain about being off (%#)', async (updates, text) => {
-    expect(await show(updates)).toHaveTextContent(text)
+    const el = await show(updates)
+    expect(el).toHaveTextContent(text)
+    expect(el).not.toHaveTextContent('7 days')
   })
 })

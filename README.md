@@ -47,30 +47,61 @@ admin panels use them.
 
 ## Quick start: run your own Emerald server
 
-Like running a Jellyfin server: one prebuilt multi-arch image (amd64 + arm64), one container, no
-accounts, no domain, no build. On any box with Docker 19.03 or newer (and a POSIX shell with curl); without a recent Compose plugin the installer uses one from a container:
+### Build from source
+
+**Use the source build for now.** The public Docker installer is unavailable until a
+[signed release](https://github.com/ChrisPachulski/theemeraldexchange/releases) includes
+the self-host bundle. Both Docker layouts need those files.
+
+Install Git, Node.js 26 with npm, Rust 1.96 or newer with Cargo, a C/C++ build
+toolchain, and FFmpeg 6 or newer with `ffprobe`. Replace `/path/to/media` with
+the folder containing your films and shows.
+
+```bash
+git clone https://github.com/ChrisPachulski/theemeraldexchange.git
+cd theemeraldexchange
+export EMERALD_BUILD_RELEASE="source-$(git rev-parse --short HEAD)"
+npm ci --ignore-scripts
+npm run build
+EMERALD_REQUIRE_WEB=1 cargo build --locked --release -p emerald
+./target/release/emerald --media "/path/to/media"
+```
+
+This builds the web app first and embeds it in one program with all five services.
+Leave the process running and open [localhost:3001](http://localhost:3001).
+The server saves its configuration and databases in your per-user data folder.
+On the next start, `./target/release/emerald` remembers the media folder.
+From another terminal, check that the server responds with `{"ok":true}`.
+
+```bash
+curl -fsS http://localhost:3001/api/health
+```
+
+**Claim your server.** Enter the one-time code printed by the server, choose a name
+and password, and invite your household from the avatar menu. No sign-in provider
+is needed. Until it is claimed the server answers nothing but health, its version, the
+claim screen and the claim itself. (Listing a provider sub (`workos:user_…`, `plex:<id>`,
+`apple:<subject>` or `google:<subject>`) in `ADMIN_SUBS` still works and turns the claim off.)
+
+<details>
+<summary>Docker installation and updates (requires a published signed bundle)</summary>
+
+After a signed bundle is available, run these commands in a POSIX shell with curl
+and Docker 19.03 or newer. The installer downloads the release’s digest-pinned
+Compose file, starts one container by default, and prints the owner claim code.
 
 ```bash
 mkdir emerald && cd emerald
 curl -fsSL https://raw.githubusercontent.com/ChrisPachulski/theemeraldexchange/main/selfhost/install.sh | sh -s -- /path/to/media
 ```
 
-One command, one input (your media folder; leave it off and the installer asks). It pulls the
-image, starts the server and waits until it is healthy; nothing in
-`.env` needs a hand edit.
+Use [the self-host settings](selfhost/.env.example) in the installed `.env` file.
+Both layouts can prepare picture subtitles, including forced translations, during
+`MEDIA_SUBTITLE_WINDOW`. Set `TZ` for local hours. Until the first pass, these tracks
+may be missing. First-play OCR is off by default to avoid competing for disk reads.
 
-```bash
-$ curl -fsS http://localhost:3001/api/health
-{"ok":true}
-```
-
-Then **make yourself the owner**: the installer ends by printing a one-time claim code. Open the
-server in a browser, enter the code, choose a name and password, and invite your household from
-the avatar menu. No sign-in provider is needed. Until it is claimed the server answers nothing but health, its version, the
-claim screen and the claim itself. (Listing a provider sub (`workos:user_…`, `plex:<id>`,
-`apple:<subject>` or `google:<subject>`) in `ADMIN_SUBS` still works and turns the claim off.)
-
-**Watch away from home.** Put `EMERALD_REMOTE=1` before `sh`, now, or later in the folder of a server you already have:
+**Watch away from home.** From the Docker installation folder, run the installer
+again with `EMERALD_REMOTE=1`.
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/ChrisPachulski/theemeraldexchange/main/selfhost/install.sh | EMERALD_REMOTE=1 sh
@@ -82,29 +113,24 @@ open and no domain to buy, and only your own devices can reach it. If your Tails
 HTTPS certificates switched off, the installer says so and where to switch them on.
 (On a new server add the media folder as above: `... | EMERALD_REMOTE=1 sh -s -- /path/to/media`.)
 
-**It keeps itself up to date.** The installer sets up a second, small container that installs new
-releases at night when nobody is watching or recording, and goes back by itself, databases
-included, when one does not work. The avatar menu shows the running version and how the last update
-ended. `EMERALD_UPDATES=off` in `.env` turns it off; a server you already have gets it by running
-the installer again with `EMERALD_UPDATES=on` before `sh`. It accepts signed releases only, and
-stays off until this project has published its first one.
+**Automatic Docker updates.** On a new install with a local Docker daemon, a second
+container installs signed releases and restores the previous version if startup fails.
+Updates normally wait until nobody is watching or recording during quiet hours
+(`EMERALD_UPDATE_HOURS=2-6` by default). After 3 days behind, any idle hour works.
+**After 7 days behind, an update during quiet hours can interrupt playback or a recording.**
+The avatar menu’s Server version panel shows what’s waiting and when that rule takes effect.
+Set `EMERALD_UPDATES=off` in `.env` to disable updates. To opt in on an existing server,
+run the installer again with `EMERALD_UPDATES=on` before `sh`.
 
-<details>
-<summary>Other ways to run it: five containers, or one program with no Docker</summary>
+**Five containers.** Set `EMERALD_BUNDLE=services` before `sh` to run
+[`selfhost/docker-compose.yml`](selfhost/docker-compose.yml). Only that bundle has trailers,
+Whisper subtitles, the recommender's text model and Intel hardware conversion. The installer
+keeps the original layout unless you explicitly move from five containers to one. To move
+the library, people, sign-ins and live TV, run the installer in the same folder with
+`EMERALD_BUNDLE=one`. It keeps the old volumes as a backup. This is also the upgrade path
+from version 0.9.
 
-- **Five containers** instead of one: `EMERALD_BUNDLE=services` before `sh` runs
-  [`selfhost/docker-compose.yml`](selfhost/docker-compose.yml). Only it has trailers, Whisper
-  subtitles, the recommender's text model and Intel hardware conversion. An install keeps the
-  bundle it was made with, with one exception: `EMERALD_BUNDLE=one` in its folder moves
-  everything (library, people, sign-ins, live TV) into one container and keeps the old volumes
-  as a backup. That is also the way up from version 0.9.
-- **One program, no Docker**: `emerald --media /path/to/media` (the `emerald` crate) runs the
-  gateway, media-core, transcoder, IPTV and recommender in one process, serves the web app it
-  embeds, keeps its data in your per-user data folder and prints the address to open. It needs
-  `ffmpeg` and `ffprobe` installed or beside it. Build it with
-  `npm ci && npm run build && cargo build --release -p emerald`.
-- `scripts/measure-install.sh` times a fresh install of either, from start command to the first
-  bytes of a film.
+`scripts/measure-install.sh` times a fresh install from start command to the first bytes of a film.
 </details>
 
 
@@ -162,8 +188,8 @@ Everything else is opt-in, one row each:
 | WorkOS AuthKit (hosted login page) | `WORKOS_CLIENT_ID` + `WORKOS_API_KEY` + `WORKOS_REDIRECT_URI` (`ENABLE_WORKOS_SIGN_IN=1` optional assertion) |
 | Error telemetry (self-hosted Glitchtip) | `COMPOSE_PROFILES=telemetry` + `EEX_TELEMETRY_DSN` (`TELEMETRY_ENABLED=1` is an optional fail-fast assertion), plus the `GLITCHTIP_*` secrets in [DEPLOY.md](DEPLOY.md) — **owner deployment only** (root `docker-compose.yml`); not in the self-host bundle |
 
-With everything off you still get the core product: library browsing + playback, owner-controlled
-invites, and local-first recommendations — but at least one sign-in provider must be configured.
+With these options off, local sign-in still gives you library browsing and playback,
+owner-controlled invites and local-first recommendations.
 
 <details>
 <summary><strong>Artwork</strong>: with media-core on, posters and thumbnails come from your own box</summary>

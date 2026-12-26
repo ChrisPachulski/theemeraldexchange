@@ -159,7 +159,7 @@ pub fn apply(w: &Wiring) -> Result<(), String> {
     default("RECOMMENDER_INTERNAL_PRINCIPAL_MODE", "enforce");
     default(
         "EEX_RELEASE",
-        concat!("emerald-", env!("CARGO_PKG_VERSION")),
+        crate::BUILD_RELEASE.unwrap_or(concat!("emerald-", env!("CARGO_PKG_VERSION"))),
     );
     default(
         "RUST_LOG",

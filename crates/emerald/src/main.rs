@@ -24,6 +24,8 @@ use std::process::ExitCode;
 use std::time::Duration;
 
 const DEFAULT_PORT: u16 = 3001;
+/// The version of a packaged application can differ from the workspace crate.
+const BUILD_RELEASE: Option<&str> = option_env!("EMERALD_BUILD_RELEASE");
 /// Services get this long to drain after the stop signal.
 const SHUTDOWN_GRACE: Duration = Duration::from_secs(15);
 
@@ -127,7 +129,7 @@ fn parse_args(argv: impl Iterator<Item = String>) -> Result<Parsed, String> {
             "-V" | "--version" => {
                 return Ok(Parsed::Print(format!(
                     "emerald {}\n",
-                    env!("CARGO_PKG_VERSION")
+                    BUILD_RELEASE.unwrap_or(env!("CARGO_PKG_VERSION"))
                 )));
             }
             "--media" => args.media.push(PathBuf::from(value("--media")?)),
@@ -385,7 +387,10 @@ fn run(args: Args) -> Result<(), String> {
         verbose: args.verbose,
     })?;
 
-    println!("The Emerald Exchange {}", env!("CARGO_PKG_VERSION"));
+    println!(
+        "The Emerald Exchange {}",
+        BUILD_RELEASE.unwrap_or(env!("CARGO_PKG_VERSION"))
+    );
     println!("  media   {}", display_list(&media));
     println!("  data    {}", data.display());
     println!("  ffmpeg  {}", tools.describe());

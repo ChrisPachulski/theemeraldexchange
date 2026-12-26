@@ -71,7 +71,8 @@ COPY public ./public
 # publishes the receiver page at /cast/. Empty = no Cast button, no page.
 COPY clients/chromecast/receiver ./clients/chromecast/receiver
 ARG VITE_CAST_APP_ID=
-RUN npx vite build
+ARG EEX_RELEASE=dev
+RUN EMERALD_BUILD_RELEASE="$EEX_RELEASE" npx vite build
 
 # Empty stand-in: BUNDLE_SPA=off yields an empty /spa/dist (no index.html), so
 # SERVE_SPA auto-detection stays off (the owner posture).
@@ -97,7 +98,8 @@ COPY Cargo.toml Cargo.lock LICENSE ./
 COPY crates ./crates
 # crates/emerald/build.rs embeds this directory into the binary.
 COPY --from=spa-on /spa/dist /build/dist
-ENV EMERALD_DIST_DIR=/build/dist
+ARG EEX_RELEASE=dev
+ENV EMERALD_DIST_DIR=/build/dist EMERALD_REQUIRE_WEB=1 EMERALD_BUILD_RELEASE=$EEX_RELEASE
 ARG CARGO_BUILD_JOBS
 RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
     --mount=type=cache,target=/usr/local/cargo/git,sharing=locked \
@@ -111,9 +113,16 @@ FROM debian:bookworm-slim@sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd512fc0
 # the HEALTHCHECK is `emerald --healthcheck`. No python3/yt-dlp/eex-ytresolve
 # either: those only resolve trailers, which this image leaves off (the
 # trailer route answers its normal "unavailable"); library playback needs
-# none of them.
+# none of them. The nightly subtitle pass needs time zone data and the same
+# small OCR language packs as crates/transcoder/Dockerfile. Single-block OCR
+# never uses Tesseract's orientation model. Live OCR stays opt-in.
 RUN apt-get update \
- && apt-get install -y --no-install-recommends ca-certificates \
+ && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+      ca-certificates tzdata \
+      tesseract-ocr tesseract-ocr-eng tesseract-ocr-spa tesseract-ocr-fra \
+      tesseract-ocr-deu tesseract-ocr-ita tesseract-ocr-por \
+      tesseract-ocr-rus tesseract-ocr-jpn \
+ && rm -f /usr/share/tesseract-ocr/5/tessdata/osd.traineddata \
  && rm -rf /var/lib/apt/lists/*
 # The same pinned static ffmpeg/ffprobe 7.x as the gateway image below.
 COPY --from=mwader/static-ffmpeg:7.1@sha256:a8090df5f5608daef387e1b2e93b98aaacb4d92153ad904e7d715c725724fca4 /ffmpeg /ffprobe /usr/local/bin/
@@ -123,6 +132,9 @@ RUN mkdir -p /data /media \
  && useradd --system --uid 10001 --gid emerald --home-dir /data --no-create-home emerald \
  && chown -R emerald:emerald /data
 USER emerald
+ENV TRANSCODER_TESSERACT_BIN=/usr/bin/tesseract
+# Confirm the runtime user can execute the OCR engine and find its data.
+RUN "$TRANSCODER_TESSERACT_BIN" --list-langs 2>&1 | grep -qx eng
 # /data: databases, the generated secrets.env, caches (a named volume).
 # /media: your library, mounted read-only.
 ENV EMERALD_DATA_DIR=/data
