@@ -40,6 +40,8 @@ serde.workspace = true
 indexmap = { version = "2", features = ["serde"] }
 # raw_value: grab-log lines are served as written.
 serde_json = { workspace = true, features = ["raw_value"] }
+# Bind a restored server.db to the exact household JSON files in its snapshot.
+sha2.workspace = true
 regex.workspace = true
 # The user_api_keys AES-256-GCM rows.
 aes-gcm.workspace = true
