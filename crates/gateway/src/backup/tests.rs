@@ -24,6 +24,7 @@ async fn open(dir: &tempfile::TempDir, keep: &str) -> AppState {
     let mut config = testutil::config(&[("DB_BACKUP_KEEP", keep)]);
     let path = |name: &str| dir.path().join(name).to_str().unwrap().to_owned();
     config.auth.server_db_path = path("server.db");
+    config.auth.iptv_service_url = "http://127.0.0.1:9".into();
     config.media_db_path = path("media.db");
     config.recommender_db_path = path("exchange.db");
     config.db_backup_dir = path("backups");
@@ -248,6 +249,12 @@ async fn two_members_paired_device_filters_and_resume_survive_an_empty_directory
     assert_eq!(
         serde_json::from_str::<Value>(&policy.body).unwrap(),
         restricted
+    );
+    let blocked = child_get("/api/iptv/categories").await;
+    assert_eq!(blocked.status, 403, "{}", blocked.body);
+    assert_eq!(
+        serde_json::from_str::<Value>(&blocked.body).unwrap()["error"],
+        "section_blocked"
     );
     let child_list = child_get("/api/watchlist").await;
     assert_eq!(
@@ -485,4 +492,39 @@ async fn missing_previously_backed_up_database_prevents_rotation() {
     assert!(run(&st, at(2)).await.is_err());
     assert_eq!(names(first.parent().unwrap()), [generation::name(at(1))]);
     assert_eq!(stamp(&st).await, expected);
+}
+
+#[tokio::test]
+async fn a_snapshot_waits_for_both_halves_of_a_feedback_change() {
+    let dir = tempfile::tempdir().unwrap();
+    let st = state(&dir, "1").await;
+    // Model the gap inside routes::locked, after the veto but before the
+    // member's signal. The backup must not capture the half-written change.
+    let mutation = st.stores.feedback_writes.read().await;
+    st.stores
+        .rejections
+        .add(Kind::Movie, 12, "Title")
+        .await
+        .unwrap();
+    let capture = st.stores.snapshot(false, std::future::ready(Ok(())));
+    tokio::pin!(capture);
+    // Poll the snapshot once. A queued writer must also hold back later
+    // transactions, without taking either store away from the active one.
+    tokio::select! {
+        biased;
+        _ = &mut capture => panic!("snapshot finished during an active transaction"),
+        _ = std::future::ready(()) => {}
+    }
+    assert!(st.stores.feedback_writes.try_read().is_err());
+    st.stores
+        .feedback
+        .set(BOB, Kind::Movie, 12, "Title", Some(Signal::Dislike))
+        .await
+        .unwrap();
+    drop(mutation);
+    let (_, images) = capture.await.unwrap();
+    let veto: Value = serde_json::from_slice(&images["rejections.json"]).unwrap();
+    let signal: Value = serde_json::from_slice(&images["user-feedback.json"]).unwrap();
+    assert_eq!(veto["movie"][0]["id"], 12);
+    assert_eq!(signal[BOB]["movie"]["disliked"][0]["id"], 12);
 }
