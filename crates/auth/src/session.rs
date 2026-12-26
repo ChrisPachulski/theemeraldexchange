@@ -6,6 +6,12 @@
 //! can dispatch by kid, and jose ignores the kid when given the key directly.
 //! A Plex sign-in carries the user's plex.tv token as the `plexAuthToken`
 //! claim (encrypted, never readable from the cookie, never in `/api/me`).
+//! Rust also mints a `login_id` claim, a fresh ULID per sign-in, so two
+//! browsers signed in to one account can be told apart and each keeps its own
+//! playback session. It is not a credential and not a security boundary:
+//! nothing is authorized by it, no store holds it, it cannot be revoked, and
+//! a cookie without one (minted by TS, or before the claim existed) verifies
+//! as it always did, with none.
 
 use axum::http::{HeaderMap, HeaderValue, header};
 use base64::Engine;
@@ -50,15 +56,19 @@ struct Claims<'a> {
     session: &'a Session,
     #[serde(rename = "plexAuthToken", skip_serializing_if = "Option::is_none")]
     plex_auth_token: Option<&'a str>,
+    login_id: &'a str,
     iat: i64,
     exp: i64,
 }
 
-/// Mint a cookie value issued at unix time `now`.
+/// Mint a cookie value issued at unix time `now`. Every mint is a sign-in,
+/// and gets a `login_id` of its own.
 pub fn mint(key: &SessionKey, session: &Session, now: i64) -> String {
+    let login_id = ulid::Ulid::generate().to_string();
     let claims = Claims {
         session,
         plex_auth_token: session.plex_auth_token.as_deref(),
+        login_id: &login_id,
         iat: now,
         exp: now + TTL_SECS,
     };
@@ -72,6 +82,13 @@ pub fn mint(key: &SessionKey, session: &Session, now: i64) -> String {
 /// iat/nbf/exp; exp <= now or nbf > now rejects). A non-string or empty
 /// `plexAuthToken` reads as none, as in TS.
 pub fn verify(key: &SessionKey, token: &str, now: i64) -> Option<Session> {
+    verify_login(key, token, now).map(|(session, _)| session)
+}
+
+/// [`verify`], and the cookie's `login_id`: which sign-in of the account
+/// this is. A cookie minted without one, or with anything but a ULID there,
+/// verifies all the same and has none.
+pub fn verify_login(key: &SessionKey, token: &str, now: i64) -> Option<(Session, Option<String>)> {
     let header: Map<String, Value> =
         serde_json::from_slice(&URL_SAFE_NO_PAD.decode(token.split('.').next()?).ok()?).ok()?;
     let field = |k: &str| header.get(k).and_then(Value::as_str);
@@ -109,13 +126,17 @@ pub fn verify(key: &SessionKey, token: &str, now: i64) -> Option<Session> {
     let plex_auth_token = text("plexAuthToken")
         .filter(|t| !t.is_empty())
         .map(String::from);
-    Some(Session {
+    let login_id = text("login_id")
+        .filter(|id| ulid::Ulid::from_string(id).is_ok())
+        .map(String::from);
+    let session = Session {
         sub,
         username,
         role,
         auth_mode,
         plex_auth_token,
-    })
+    };
+    Some((session, login_id))
 }
 
 /// The `eex.session` value from the Cookie header(s), parsed the way Hono's

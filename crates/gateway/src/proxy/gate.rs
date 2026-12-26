@@ -58,6 +58,7 @@ impl Actor {
                 plex_auth_token: None,
             },
             device_id: None,
+            login_id: None,
         }
     }
 
@@ -65,6 +66,7 @@ impl Actor {
         Caller {
             role: self.session.role.as_str(),
             device_id: self.device_id.as_deref(),
+            login_id: self.login_id.as_deref(),
             ..token_caller(&self.session.sub)
         }
     }
@@ -75,6 +77,7 @@ pub async fn session(st: &AppState, headers: &HeaderMap) -> Result<Who, Response
     match auth::authenticate(&st.auth, headers).await {
         Ok(p) => Ok(Who::Member(Actor {
             device_id: p.device.map(|d| d.device_id),
+            login_id: p.login_id,
             session: p.session,
         })),
         Err(auth::Rejection::Internal) => Err(auth::Rejection::Internal.into_response()),

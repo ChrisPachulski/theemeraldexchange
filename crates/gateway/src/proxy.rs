@@ -233,6 +233,7 @@ pub fn token_caller(sub: &str) -> Caller<'_> {
         role: "user",
         auth_mode: sub.split(':').next().unwrap_or_default(),
         device_id: None,
+        login_id: None,
     }
 }
 
@@ -395,6 +396,7 @@ pub async fn search_moments(
         role: "service",
         auth_mode: "service",
         device_id: None,
+        login_id: None,
     };
     let mut headers = HeaderMap::new();
     headers.insert(
@@ -417,6 +419,8 @@ pub async fn search_moments(
     Ok(sent.await.ok())
 }
 
+#[cfg(test)]
+mod login_test;
 #[cfg(test)]
 mod room_e2e_test;
 #[cfg(test)]

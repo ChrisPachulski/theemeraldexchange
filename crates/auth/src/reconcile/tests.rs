@@ -522,6 +522,37 @@ async fn a_plex_cookie_keeps_its_token_through_reconcile_but_api_me_never_shows_
     assert!(!body.to_string().contains("plex-token-secret"));
 }
 
+#[tokio::test]
+async fn a_cookie_names_its_sign_in_and_a_bearer_names_its_device() {
+    let (db, st) = state().await;
+    add_member(&db, LOCAL, "user", "local").await;
+    let session = cookie_session(LOCAL, AuthMode::Local, Role::User);
+    let sign_in = || {
+        let token = session::mint(&st.session_key, &session, unix_now());
+        let mut h = HeaderMap::new();
+        h.insert(
+            header::COOKIE,
+            format!("eex.session={token}").parse().unwrap(),
+        );
+        h
+    };
+    let (laptop, desktop) = (sign_in(), sign_in());
+    let who = async |h: &HeaderMap| authenticate(&st, h).await.unwrap();
+    let (a, b) = (who(&laptop).await, who(&desktop).await);
+    assert_eq!(
+        (&a.session.sub, &b.session.sub),
+        (&session.sub, &session.sub)
+    );
+    assert!(a.device.is_none() && b.device.is_none());
+    assert!(a.login_id.is_some() && a.login_id != b.login_id);
+    assert_eq!(who(&laptop).await.login_id, a.login_id, "the same browser");
+
+    let (token, claims) = device(&st, LOCAL, AuthMode::Local, "Apple TV").await;
+    let tv = who(&with_bearer(&token)).await;
+    assert_eq!(tv.device, Some(claims));
+    assert_eq!(tv.login_id, None);
+}
+
 // ── sessionGate: the plex.tv token check ──
 
 const PLEX_SUB: &str = "plex:42";

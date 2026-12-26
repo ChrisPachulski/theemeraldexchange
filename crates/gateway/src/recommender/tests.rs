@@ -57,6 +57,7 @@ async fn caller(st: &AppState, sub: &str, role: &str) -> Caller {
             plex_auth_token: None,
         },
         device: None,
+        login_id: None,
     };
     Caller {
         principal,

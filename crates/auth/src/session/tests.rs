@@ -84,12 +84,16 @@ fn cookies_minted_by_rust_verify_in_jose() {
         let at = r["minted_at"].as_i64().unwrap();
         let got = verify(&key(), token, at);
         assert_eq!(ts_view(got.clone()), r["session"], "{name}");
-        // Today's mint still has the shape jose accepted: same header, same claims.
+        // Today's mint still has the shape jose accepted: same header, same
+        // claims, plus the login id, a claim verifySession never read.
         let fresh = mint(&key(), &got.unwrap(), NOW);
         let fresh_claims = jwe::decrypt_with_key(&key().0, &fresh).unwrap();
         assert_eq!(token.split('.').next(), fresh.split('.').next(), "{name}");
         let claims = jwe::decrypt_with_key(&key().0, token).unwrap();
-        assert_eq!(keys_of(&claims), keys_of(&fresh_claims), "{name}");
+        let mut fresh_keys = keys_of(&fresh_claims);
+        fresh_keys.retain(|k| k != "login_id");
+        assert_eq!(keys_of(&claims), fresh_keys, "{name}");
+        assert_eq!(keys_of(&fresh_claims).len(), fresh_keys.len() + 1, "{name}");
     }
 }
 
@@ -161,6 +165,59 @@ fn the_plex_token_rides_in_the_cookie_but_not_in_the_api_me_shape() {
         .to_string();
         let s = verify(&key(), &jwe::encrypt(&key().0, KID, claims.as_bytes()), NOW).unwrap();
         assert_eq!(s.plex_auth_token, None, "{bad}");
+    }
+}
+
+#[test]
+fn every_sign_in_has_a_login_id_of_its_own() {
+    // 2026-12-26: two browsers signed in to one account were one device to
+    // the transcoder, so the second one's film joined or replaced the first's.
+    let s = sample(APPLE, AuthMode::Apple, Role::User);
+    let (laptop, desktop) = (mint(&key(), &s, NOW), mint(&key(), &s, NOW));
+    let login = |token: &str| verify_login(&key(), token, NOW).unwrap();
+    let ((who, a), (also, b)) = (login(&laptop), login(&desktop));
+    assert_eq!((&who, &also), (&s, &s), "the same account");
+    let (a, b) = (a.expect("a login id"), b.expect("a login id"));
+    assert_ne!(a, b, "two sign-ins");
+    assert!(ulid::Ulid::from_string(&a).is_ok(), "{a}");
+    // A cookie names the same sign-in on every request.
+    assert_eq!(login(&laptop).1, Some(a));
+}
+
+#[test]
+fn a_cookie_without_a_login_id_verifies_as_before_with_none() {
+    // Every cookie TS minted, and every one Rust minted before the claim.
+    let g = goldens();
+    let ts = g["cookies"].as_array().unwrap().iter();
+    let rust = g["rust_minted"].as_array().unwrap().iter();
+    let mut verified = 0;
+    for c in ts.chain(rust) {
+        let at = c["minted_at"].as_i64().or(g["minted_at"].as_i64()).unwrap();
+        let token = c["token"].as_str().unwrap();
+        let session = verify(&key(), token, at);
+        let login = verify_login(&key(), token, at);
+        assert_eq!(login.clone().map(|(s, _)| s), session, "{}", c["name"]);
+        if let Some((_, id)) = login {
+            assert_eq!(id, None, "{}", c["name"]);
+            verified += 1;
+        }
+    }
+    assert!(verified > 10, "{verified}");
+    // Anything but a ULID there reads as none, and the session still holds.
+    for bad in [
+        json!(42),
+        json!(""),
+        json!(null),
+        json!("login:01ARZ3NDEKTSV4RRFFQ69G5FAV"),
+        json!("x".repeat(4096)),
+    ] {
+        let claims = json!({ "sub": APPLE, "username": "someone", "role": "user",
+                             "auth_mode": "apple", "login_id": bad, "exp": NOW + 60 })
+        .to_string();
+        let token = jwe::encrypt(&key().0, KID, claims.as_bytes());
+        let (s, id) = verify_login(&key(), &token, NOW).unwrap();
+        assert_eq!(s, sample(APPLE, AuthMode::Apple, Role::User), "{bad}");
+        assert_eq!(id, None, "{bad}");
     }
 }
 
