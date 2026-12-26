@@ -919,6 +919,15 @@ async fn watch_rows(db: &Db, kind: &str, id: i64) -> Result<usize, AppError> {
 /// foreign key cannot enforce it (§7-8); this GC — wired into the end of every
 /// scan pass — is how orphans are reaped.
 pub async fn gc_orphan_watch_state(db: &Db) -> Result<u64, sqlx::Error> {
+    // A grant that never played has no watch row, so sweep its cursor too.
+    sqlx::query(
+        "DELETE FROM watch_order \
+         WHERE (media_kind = 'movie' AND media_id NOT IN (SELECT id FROM movies)) \
+            OR (media_kind = 'episode' AND media_id NOT IN (SELECT id FROM episodes)) \
+            OR (media_kind = 'video' AND media_id NOT IN (SELECT id FROM youtube_videos))",
+    )
+    .execute(&db.pool)
+    .await?;
     let res = sqlx::query(
         "DELETE FROM media_watch_state \
          WHERE (media_kind = 'movie'           AND media_id NOT IN (SELECT id FROM movies)) \

@@ -87,16 +87,24 @@ pub(super) struct GrantBody {
     caps: ClientCaps,
     #[serde(default)]
     room_profile: Option<String>,
+    #[serde(default)]
+    ordered_progress: bool,
 }
 
 pub(super) async fn play_grant(
     State(state): State<AppState>,
     claims: Option<Extension<InternalClaims>>,
     Path((kind, id)): Path<(String, i64)>,
+    Query(query): Query<WatchQuery>,
     body: Option<Json<GrantBody>>,
 ) -> AppResult<Json<Value>> {
     let file = resolve_media_file(&state, &kind, id).await?;
-    let GrantBody { caps, room_profile } = body.map(|Json(b)| b).unwrap_or_default();
+    let GrantBody {
+        caps,
+        room_profile,
+        ordered_progress,
+    } = body.map(|Json(b)| b).unwrap_or_default();
+    let claims = claims.map(|Extension(c)| c);
     // Audio always direct-plays (never transcoded); video runs the capability
     // decision against the advertised client caps.
     let (mut direct_play, mut reason) = if !can_transcode(&kind) {
@@ -121,11 +129,7 @@ pub(super) async fn play_grant(
     // Autoplay-next: warm the next episode's keyframes now so its first play scrubs
     // too (best-effort, fire-and-forget; no-op for movies / the last episode).
     if kind == "episode" {
-        tokio::spawn(prewarm_next_episode(
-            state.clone(),
-            claims.map(|Extension(c)| c),
-            id,
-        ));
+        tokio::spawn(prewarm_next_episode(state.clone(), claims.clone(), id));
     }
 
     let mut answer = json!({
@@ -144,6 +148,10 @@ pub(super) async fn play_grant(
         },
         "streamUrl": stream_url,
     });
+    if ordered_progress && can_transcode(&kind) && (claims.is_some() || query.sub.is_some()) {
+        let sub = acting_sub(&claims, query.sub, &state.config.principal_mode)?;
+        answer["watchEpoch"] = json!(super::watch::reserve_epoch(&state, &sub, &kind, id).await?);
+    }
     if let Some(status) = room_status {
         answer["room_correction"] = json!(status);
     }
