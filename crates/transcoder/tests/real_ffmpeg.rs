@@ -17,8 +17,11 @@
 //!      (reports a real video stream) — i.e. decoded media, not the 3 stub
 //!      bytes (`b"seg"`) the unit harness writes.
 //!
-//! CI runs this inside the `mwader/static-ffmpeg` image already pinned in the
-//! Dockerfile:  `cargo test -p transcoder --features requires-ffmpeg`.
+//! CI runs this in `.github/workflows/transcoder-ffmpeg.yml`: inside the same
+//! digest-pinned `debian:bookworm-slim` as the transcoder image's runtime stage,
+//! against Debian's own ffmpeg, the one that image ships (not the
+//! `mwader/static-ffmpeg` build the gateway and media-core images copy in):
+//! `cargo test -p transcoder --features requires-ffmpeg`.
 //!
 //! If the feature is enabled on a host with no ffmpeg/ffprobe on PATH the test
 //! SKIPs (prints why) rather than failing — a missing toolchain is an
@@ -617,7 +620,7 @@ fn production_argv_produces_playable_hls() {
         eprintln!(
             "SKIP production_argv_produces_playable_hls: ffmpeg/ffprobe not runnable \
              (ffmpeg={ffmpeg:?}, ffprobe={ffprobe:?}). Enable the toolchain to run the \
-             real-ffmpeg gate (CI uses the static-ffmpeg image)."
+             real-ffmpeg gate (CI uses the transcoder image's Debian ffmpeg)."
         );
         return;
     }
