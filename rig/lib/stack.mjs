@@ -164,7 +164,6 @@ class Service {
 }
 
 export function stripAnsi(s) {
-  // eslint-disable-next-line no-control-regex
   return s.replace(/\u001b\[[0-9;]*m/g, '')
 }
 

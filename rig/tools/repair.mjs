@@ -57,6 +57,7 @@ async function check({ fixture, title, file }, row, wrapper) {
   await page.route('**/api/media/movies*', (r) => r.fulfill(json({ items: [{ ...row, title, tmdb_id: 77 }], total: 1 })))
 
   const grants = []
+  const watch = []
   let stopped = 0
   const forward = async (route) => {
     const req = route.request()
@@ -65,12 +66,16 @@ async function check({ fixture, title, file }, row, wrapper) {
     const body = Buffer.from(await response.arrayBuffer())
     if (url.pathname.endsWith('/stop') && response.ok) stopped++
     if (url.pathname.includes('/playback/')) {
-      const { delivery, videoCopied, startSecs, durationSecs } = JSON.parse(body)
-      grants.push({ ...req.postDataJSON(), delivery, videoCopied, startSecs, durationSecs })
+      const { delivery, videoCopied, startSecs, durationSecs, watchEpoch } = JSON.parse(body)
+      grants.push({ ...req.postDataJSON(), delivery, videoCopied, startSecs, durationSecs, watchEpoch })
+    }
+    if (url.pathname === '/api/media/watch' && req.method() === 'POST') {
+      watch.push({ ...req.postDataJSON(), status: response.status })
     }
     await route.fulfill({ status: response.status, contentType: response.headers.get('content-type'), body })
   }
   await page.route('**/api/media/playback/**', forward)
+  await page.route('**/api/media/watch', forward)
   await page.route('**/api/transcode/**', forward)
   await page.addInitScript(() => {
     window.decodeFailures = []
@@ -106,6 +111,31 @@ async function check({ fixture, title, file }, row, wrapper) {
   assert.ok(grants[1].startSecs <= grants[1].start_secs && grants[1].startSecs >= grants[1].start_secs - 2)
   assert.equal(grants[1].force_reencode, true)
   assert.notEqual(grants[1].videoCopied, true)
+  assert.ok(grants[0].watchEpoch > 0 && grants[1].watchEpoch > grants[0].watchEpoch)
+  // Exercise the real keepalive path after a re-grant. A late report from
+  // the failed copy must not undo the position saved by the new session.
+  const flushed = page.waitForResponse((r) => r.url().endsWith('/api/media/watch')
+    && r.request().method() === 'POST' && r.request().postDataJSON().watch_epoch === grants[1].watchEpoch)
+  await page.evaluate(() => {
+    document.querySelector('[data-testid="iptv-player-video"]').pause()
+    window.dispatchEvent(new Event('pagehide'))
+  })
+  await flushed
+  const last = watch.filter((entry) => entry.watch_epoch === grants[1].watchEpoch).at(-1)
+  assert.ok(last?.watch_sequence > 0 && last.status === 200, JSON.stringify(watch))
+  const delayed = await stack.api('/api/media/watch', {
+    method: 'POST',
+    body: JSON.stringify({
+      media_kind: 'movie', media_id: row.id, position_secs: 1, completed: false,
+      watch_epoch: grants[0].watchEpoch, watch_sequence: 900,
+    }),
+  })
+  assert.equal(delayed.status, 202)
+  assert.equal((await delayed.json()).ignored, true)
+  const history = await (await stack.api('/api/media/watch')).json()
+  const saved = history.items.find((item) => item.media_kind === 'movie' && item.media_id === row.id)
+  assert.equal(saved?.position_secs, last.position_secs)
+  assert.ok(saved.position_secs >= fixture.reach - 1)
   const plans = recordedCommands(wrapper.logDir, file, new Set())
     .filter((argv) => classifyCommand(argv) === 'hls')
     .map((argv) => parsePlan([argv]).video)
