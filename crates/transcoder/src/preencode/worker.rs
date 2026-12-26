@@ -265,10 +265,7 @@ impl WorkerEnv for SystemEnv {
     }
 
     fn load1(&self) -> Option<f64> {
-        let mut avg = [0f64; 3];
-        // SAFETY: getloadavg writes at most `1` doubles into the array.
-        let n = unsafe { libc::getloadavg(avg.as_mut_ptr(), 1) };
-        (n >= 1).then_some(avg[0])
+        crate::subs::background::load()
     }
 
     fn process_cpu_secs(&self, pid: u32) -> Option<f64> {
