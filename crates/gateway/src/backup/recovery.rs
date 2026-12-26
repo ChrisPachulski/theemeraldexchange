@@ -5,7 +5,8 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use sqlx::{SqliteConnection, SqlitePool};
+use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode};
+use sqlx::{ConnectOptions, Connection, SqliteConnection, SqlitePool};
 
 use crate::AppState;
 use crate::stores::StoreImages;
@@ -14,9 +15,67 @@ use crate::stores::StoreImages;
 pub(super) struct Inventory {
     pub media: bool,
     pub exchange: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub generation: Option<String>,
     // Present only on a recovery copy. The live gateway may change its
     // stores after a successful restore, but must never lose a file.
     pub json_sha256: Option<BTreeMap<String, String>>,
+}
+
+/// A service can create its DB before the gateway checks a restore. A path
+/// alone cannot distinguish that empty file from the intended backup. Mark
+/// the private copy, never the live database. A startup migration or scan
+/// may legitimately change the database bytes before this check runs.
+pub(super) async fn mark_sidecar(
+    path: &std::path::Path,
+    service: &str,
+    generation: &str,
+) -> Result<(), String> {
+    let mut conn = SqliteConnectOptions::new()
+        .filename(path)
+        .journal_mode(SqliteJournalMode::Delete)
+        .connect()
+        .await
+        .map_err(|e| format!("open {service} snapshot: {e}"))?;
+    sqlx::query(
+        "CREATE TABLE IF NOT EXISTS eex_gateway_snapshot \
+         (id INTEGER PRIMARY KEY CHECK(id=1), service TEXT NOT NULL, generation TEXT NOT NULL)",
+    )
+    .execute(&mut conn)
+    .await
+    .map_err(|e| format!("create {service} snapshot marker: {e}"))?;
+    sqlx::query(
+        "INSERT INTO eex_gateway_snapshot(id,service,generation) VALUES(1,?,?) \
+         ON CONFLICT(id) DO UPDATE SET service=excluded.service, generation=excluded.generation",
+    )
+    .bind(service)
+    .bind(generation)
+    .execute(&mut conn)
+    .await
+    .map_err(|e| format!("write {service} snapshot marker: {e}"))?;
+    conn.close()
+        .await
+        .map_err(|e| format!("close {service} snapshot: {e}"))?;
+    media_core::backup::verify(path).await
+}
+
+async fn check_sidecar(path: &str, service: &str, generation: &str) -> Result<(), String> {
+    let mut conn = SqliteConnectOptions::new()
+        .filename(path)
+        .read_only(true)
+        .connect()
+        .await
+        .map_err(|e| format!("open restored {service} database: {e}"))?;
+    let matches: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM eex_gateway_snapshot WHERE id=1 AND service=? AND generation=?)"
+    ).bind(service).bind(generation).fetch_one(&mut conn)
+        .await.map_err(|e| format!("read {service} snapshot marker: {e}"))?;
+    if !matches {
+        return Err(format!(
+            "restore {service}.db from the same generation as server.db"
+        ));
+    }
+    Ok(())
 }
 
 pub(super) fn checksums(images: &StoreImages) -> BTreeMap<String, String> {
@@ -84,12 +143,16 @@ pub(crate) async fn prepare(st: &AppState) -> Result<(), String> {
         if expected != checksums(&images) {
             return Err("JSON stores do not match this server.db snapshot. Restore all four files from the same gateway directory".into());
         }
-        for (needed, path) in [
-            (state.media, &st.config.media_db_path),
-            (state.exchange, &st.config.recommender_db_path),
+        let generation = state
+            .generation
+            .take()
+            .ok_or("missing recovery generation")?;
+        for (needed, service, path) in [
+            (state.media, "media", &st.config.media_db_path),
+            (state.exchange, "exchange", &st.config.recommender_db_path),
         ] {
-            if needed && !std::path::Path::new(path).is_file() {
-                return Err(format!("incomplete restore: missing database {path}"));
+            if needed {
+                check_sidecar(path, service, &generation).await?;
             }
         }
     } else if !first {

@@ -42,6 +42,7 @@ async fn sidecar(
     prefix: &str,
     path: &str,
     required: bool,
+    generation: &str,
     now: DateTime<Utc>,
 ) -> Result<bool, String> {
     if !tokio::fs::try_exists(path)
@@ -63,7 +64,8 @@ async fn sidecar(
         .connect()
         .await
         .map_err(|e| format!("open {prefix}.db: {e}"))?;
-    database(&mut conn, dir, prefix, now).await?;
+    let copy = database(&mut conn, dir, prefix, now).await?;
+    recovery::mark_sidecar(&copy, prefix, generation).await?;
     Ok(true)
 }
 
@@ -89,15 +91,26 @@ async fn stage(st: &AppState, dir: &Path, now: DateTime<Utc>) -> Result<Inventor
             .await
             .map_err(|e| format!("snapshot {name}: {e}"))?;
     }
-    state.media = sidecar(dir, "media", &st.config.media_db_path, state.media, now).await?;
+    let generation = uuid::Uuid::new_v4().to_string();
+    state.media = sidecar(
+        dir,
+        "media",
+        &st.config.media_db_path,
+        state.media,
+        &generation,
+        now,
+    )
+    .await?;
     state.exchange = sidecar(
         dir,
         "exchange",
         &st.config.recommender_db_path,
         state.exchange,
+        &generation,
         now,
     )
     .await?;
+    state.generation = Some(generation);
     state.json_sha256 = Some(checksums(&images));
     let manifest = serde_json::to_vec_pretty(&state).map_err(|e| e.to_string())?;
     write_private(&dir.join(MANIFEST), &manifest)
@@ -117,6 +130,7 @@ async fn stage(st: &AppState, dir: &Path, now: DateTime<Utc>) -> Result<Inventor
         .await
         .map_err(|e| format!("close server snapshot: {e}"))?;
     media_core::backup::verify(&server).await?;
+    state.generation = None;
     state.json_sha256 = None;
     Ok(state)
 }

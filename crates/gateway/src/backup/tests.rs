@@ -335,6 +335,45 @@ async fn two_members_paired_device_filters_and_resume_survive_an_empty_directory
 }
 
 #[tokio::test]
+async fn recovery_rejects_a_freshly_created_or_wrong_generation_sidecar() {
+    let source = tempfile::tempdir().unwrap();
+    let st = state(&source, "2").await;
+    let create = async |path: &std::path::Path| {
+        let db = media_core::db::Db::connect(path.to_str().unwrap())
+            .await
+            .unwrap();
+        db.pool.close().await;
+    };
+    create(std::path::Path::new(&st.config.media_db_path)).await;
+    let (first, _) = run(&st, at(1)).await.unwrap();
+    let (next, _) = run(&st, at(2)).await.unwrap();
+    let target = tempfile::tempdir().unwrap();
+    for file in names(&next) {
+        if file != "media.db" {
+            fs::copy(next.join(&file), target.path().join(file)).unwrap();
+        }
+    }
+    let restored = open(&target, "1").await;
+    // A sidecar can start before the gateway, creating an empty database.
+    let media = target.path().join("media.db");
+    create(&media).await;
+    assert!(
+        prepare(&restored).await.is_err(),
+        "fresh DB accepted as a restore"
+    );
+    fs::copy(first.join("media.db"), &media).unwrap();
+    assert!(
+        prepare(&restored).await.is_err(),
+        "mixed generations accepted"
+    );
+    fs::copy(next.join("media.db"), &media).unwrap();
+    prepare(&restored).await.unwrap();
+    // Re-snapshotting a restored database must replace its old marker.
+    let (third, _) = run(&restored, at(3)).await.unwrap();
+    assert!(third.join("media.db").is_file());
+}
+
+#[tokio::test]
 async fn partial_restore_never_materializes_empty_files_or_accepts_mixed_generations() {
     let dir = tempfile::tempdir().unwrap();
     let st = state(&dir, "1").await;

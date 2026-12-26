@@ -796,8 +796,9 @@ and `last_backup_at` unchanged until the backup succeeds again.
    restore media mounts. A fresh start without the original secrets can generate
    different keys.
 4. Start the services in isolation. A restored `server.db` checks the exact
-   four JSON files before serving requests. If the check fails, recover a matching
-   set. Never replace a missing policy with an empty file. Older databases
+   four JSON files and the generation marker in each included sidecar database
+   before serving requests. A newly initialized sidecar or a database from a
+   different backup fails this check. If it fails, recover a matching set. Never replace a missing policy with an empty file. Older databases
    cannot distinguish a never-configured policy from a lost one. On the first
    upgrade, a missing policy with existing members triggers an error log and
    initializes defaults. Check the original policy and family restrictions
