@@ -674,6 +674,12 @@ pub fn plan_transcode_forced_with(
 /// grant additionally back-fills it after a frame-level probe for in-band RPU
 /// (Profile 5 in Matroska carries no stream-level DV box). See
 /// [`crate::routes`] grant DV detection.
+/// Whether the probe named ANY HDR format for the source video (HDR10, HLG,
+/// Dolby Vision, ...). A missing or blank format means SDR.
+pub fn is_hdr(hdr_format: Option<&str>) -> bool {
+    hdr_format.map(str::trim).is_some_and(|h| !h.is_empty())
+}
+
 pub fn is_dolby_vision(hdr_format: Option<&str>) -> bool {
     hdr_format
         .map(str::trim)
@@ -802,11 +808,7 @@ fn plan_transcode_ops_policy(
         None
     };
 
-    let is_hdr = file
-        .hdr_format
-        .as_deref()
-        .map(str::trim)
-        .is_some_and(|h| !h.is_empty());
+    let is_hdr = is_hdr(file.hdr_format.as_deref());
     let tone_map = is_hdr && !caps.hdr;
 
     // Copy the video only when the codec is accepted, the PROFILE is a

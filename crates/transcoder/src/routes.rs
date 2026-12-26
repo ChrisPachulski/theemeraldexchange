@@ -1074,6 +1074,7 @@ async fn grant(
         source_codec,
         source_profile,
         source_odd_size,
+        source_hdr: crate::plan::is_hdr(row.hdr_format.as_deref()),
         source_avg_kbps,
         client_max_kbps,
         duration_secs: row.duration_secs,

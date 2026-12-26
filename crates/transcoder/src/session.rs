@@ -279,6 +279,10 @@ pub struct StartOpts {
     /// route probes it for a video re-encode). `false` = even or unknown,
     /// which leaves the ffmpeg argv exactly as it always was.
     pub source_odd_size: bool,
+    /// The source video is HDR (the probe named an HDR format). A COPY of it
+    /// delivers HDR video, which a native master must declare or not wrap at
+    /// all (see [`SessionManager::native_master`]).
+    pub source_hdr: bool,
     /// Whole-container average bitrate of the SOURCE file (kbps), derived from
     /// size/duration by the grant route. Caps the re-encode bitrate ladder so a
     /// low-bitrate source is never inflated past its own quality (see
@@ -423,6 +427,8 @@ struct Session {
     source_profile: Option<String>,
     /// Odd source picture size, carried for respawn arg parity.
     source_odd_size: bool,
+    /// HDR source, carried for the native master (see `StartOpts::source_hdr`).
+    source_hdr: bool,
     /// Source average bitrate (kbps), carried for respawn arg parity.
     source_avg_kbps: Option<u32>,
     /// Client bitrate cap (kbps), carried for respawn arg parity.
@@ -2261,6 +2267,7 @@ impl SessionManager {
             source_codec: opts.source_codec,
             source_profile: opts.source_profile,
             source_odd_size: opts.source_odd_size,
+            source_hdr: opts.source_hdr,
             source_avg_kbps: opts.source_avg_kbps,
             client_max_kbps: opts.client_max_kbps,
             duration_secs: opts.duration_secs,
@@ -2739,6 +2746,15 @@ impl SessionManager {
             // No rendition group to advertise ⇒ no master; fall through to the
             // plain media playlist (unchanged serving path).
             if !has_subtitles && audio.is_empty() {
+                return None;
+            }
+            // An HDR copy gets no master. AVPlayer takes a variant with no
+            // VIDEO-RANGE for SDR and fails the item once the init segment
+            // says PQ (CoreMediaErrorDomain -12927); it accepts the variant
+            // only with VIDEO-RANGE, FRAME-RATE and CODECS together, and the
+            // probe row has no frame rate to declare. The plain media
+            // playlist makes no claim to contradict, and it plays.
+            if s.source_hdr && !s.plan.reencodes_video() {
                 return None;
             }
             let bandwidth_bps = s
@@ -4582,6 +4598,7 @@ mod tests {
             source_codec: None,
             source_profile: None,
             source_odd_size: false,
+            source_hdr: false,
             duration_secs: None,
             owner: None,
             subtitle: None,
@@ -5427,6 +5444,7 @@ mod tests {
             start_secs: 120,
             source_profile: None,
             source_odd_size: false,
+            source_hdr: false,
             ..encode_opts_id("/lib/a.mkv", 7)
         };
         let second = mgr
@@ -7593,6 +7611,7 @@ mod tests {
             client_max_kbps: None,
             source_profile: None,
             source_odd_size: false,
+            source_hdr: false,
             media_id,
             ..opts(input)
         }
@@ -7625,6 +7644,7 @@ mod tests {
             source_codec: Some("hevc".into()),
             source_profile: None,
             source_odd_size: false,
+            source_hdr: false,
             duration_secs: None,
             owner: None,
             subtitle: None,
@@ -7660,6 +7680,7 @@ mod tests {
                 duration_secs: Some(600),
                 source_profile: None,
                 source_odd_size: false,
+                source_hdr: false,
                 ..remux_opts_id("/lib/copy_ts.mkv", 1)
             })
             .await
@@ -7675,6 +7696,7 @@ mod tests {
                 duration_secs: Some(600),
                 source_profile: None,
                 source_odd_size: false,
+                source_hdr: false,
                 plan: TranscodePlan::Transcode {
                     video: VideoOp::Copy,
                     audio: AudioOp::Copy,
@@ -7700,6 +7722,7 @@ mod tests {
                 duration_secs: Some(600),
                 source_profile: None,
                 source_odd_size: false,
+                source_hdr: false,
                 ..encode_opts_id("/lib/encode.mkv", 3)
             })
             .await
@@ -7710,6 +7733,78 @@ mod tests {
             .expect("a re-encode synthesizes a finite VOD playlist");
         assert!(m.contains("#EXT-X-PLAYLIST-TYPE:VOD"));
         assert!(m.trim_end().ends_with("#EXT-X-ENDLIST"));
+    }
+
+    // 2026-12-26: The Lego Movie (UHD HDR10 remux, two SubRip tracks) played
+    // its first session on the Apple TV and failed every later one. By then
+    // its subtitles were cached, so those sessions got a master, and the
+    // master's variant carried no VIDEO-RANGE: AVPlayer failed the item with
+    // CoreMediaErrorDomain -12927 as soon as it had read the init segment.
+    #[tokio::test]
+    async fn hdr_copy_is_served_without_a_native_master() {
+        let tmp = tempfile::tempdir().unwrap();
+        let tmp_root = tmp.path().join("s");
+        let mgr = SessionManager::new(
+            Limiter::new(Caps {
+                max_total: 4,
+                max_cpu: 4,
+            }),
+            write_stub(tmp.path(), "run").to_string_lossy().into_owned(),
+            tmp_root.clone(),
+            HwEncoder::Cpu,
+        );
+        let src = tmp.path().join("movie.mkv");
+        std::fs::write(&src, b"an identity anchor for the keyframe cache").unwrap();
+        let src_str = src.to_string_lossy().into_owned();
+        crate::keyframes::seed_for_test(
+            &tmp_root.join(crate::keyframes::KFCACHE_DIRNAME),
+            &src,
+            vec![0.0, 1.084, 11.511, 13.347, 23.774, 25.943],
+        )
+        .await;
+        let copy = |source_hdr: bool, media_id: i64| StartOpts {
+            duration_secs: Some(30),
+            source_hdr,
+            subtitle: Some(SidecarSubtitle {
+                source_index: 2,
+                language: Some("eng".into()),
+                forced: false,
+            }),
+            plan: TranscodePlan::Transcode {
+                video: VideoOp::Copy,
+                audio: AudioOp::Copy,
+                subtitle: SubtitleOp::None,
+                segment_format: crate::plan::SegmentFormat::Fmp4,
+                audio_index: 0,
+                extra_audio: Vec::new(),
+                alt_audio: Vec::new(),
+                reason: "hevc copy".into(),
+            },
+            ..remux_opts_id(&src_str, media_id)
+        };
+
+        // The same file as SDR: its extracted subtitle is advertised.
+        let sdr = mgr.start(copy(false, 7)).await.unwrap();
+        let dir = mgr.sessions.lock().await[&sdr].dir.clone();
+        std::fs::write(dir.join(SIDECAR_SUBTITLE_NAME), "WEBVTT\n\n").unwrap();
+        let master = mgr
+            .native_master(&sdr)
+            .await
+            .expect("an SDR copy with a subtitle on disk gets a master");
+        assert!(master.contains("SUBTITLES=\"subs\""), "{master}");
+        mgr.stop(&sdr).await;
+
+        // As HDR: no master, and the plain whole-title playlist still resolves.
+        let hdr = mgr.start(copy(true, 8)).await.unwrap();
+        let dir = mgr.sessions.lock().await[&hdr].dir.clone();
+        std::fs::write(dir.join(SIDECAR_SUBTITLE_NAME), "WEBVTT\n\n").unwrap();
+        assert_eq!(
+            mgr.native_master(&hdr).await,
+            None,
+            "a master with no VIDEO-RANGE fails an HDR item in AVPlayer"
+        );
+        assert!(mgr.vod_manifest(&hdr).await.is_some());
+        mgr.stop(&hdr).await;
     }
 
     #[tokio::test]
@@ -7746,6 +7841,7 @@ mod tests {
                 duration_secs: Some(30),
                 source_profile: None,
                 source_odd_size: false,
+                source_hdr: false,
                 plan: TranscodePlan::Transcode {
                     video: VideoOp::Copy,
                     audio: AudioOp::Copy,
@@ -8117,6 +8213,7 @@ mod tests {
             source_codec: Some("mpeg4".into()),
             source_profile: None,
             source_odd_size: false,
+            source_hdr: false,
             ..encode_opts_id(path, id)
         };
         let _a = mgr.start(sw_opts("/lib/a.avi", 7)).await.unwrap();

@@ -1343,6 +1343,7 @@ mod reencode_codecs {
             source_codec: Some("mpeg4".into()),
             source_profile: None,
             source_odd_size: false,
+            source_hdr: false,
             source_avg_kbps: None,
             client_max_kbps: None,
             duration_secs: Some(i64::from(CLIP_SECS)),
