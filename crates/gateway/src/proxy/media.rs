@@ -632,7 +632,12 @@ async fn playback(State(st): State<AppState>, req: Request) -> Response {
         .filter(|n| n.is_finite() && *n > 0.0)
         .map(f64::floor);
     // Audio is always direct play, so HLS is never forced for a track.
-    let force_hls = title != Some(Title::Track) && request.get("force_hls").is_some_and(truthy);
+    // A viewer may opt into re-encoding a damaged video after copy playback fails.
+    // Keep this separate from force_hls, which still allows inexpensive remuxing.
+    let repair = matches!(title, Some(Title::Movie | Title::Episode | Title::Video))
+        && request.get("force_reencode").and_then(Value::as_bool) == Some(true);
+    let force_hls =
+        repair || (title != Some(Title::Track) && request.get("force_hls").is_some_and(truthy));
 
     let auth = match principal_headers(&st, &cleared, &parts.headers).await {
         Ok(h) => h,
@@ -692,19 +697,32 @@ async fn playback(State(st): State<AppState>, req: Request) -> Response {
     }
 
     // 2b. A transcoder session, started by media-core's handoff.
+    let mut query = caps.query(start_secs, force_hls);
+    if repair {
+        query.push_str("&force_reencode=true");
+    }
     let req = st
         .upstream
         .client()
-        .get(format!(
-            "{mc}/api/media/stream/{place}?{}",
-            caps.query(start_secs, force_hls)
-        ))
+        .get(format!("{mc}/api/media/stream/{place}?{query}"))
         .headers(auth.clone());
     let reply = st.upstream.fetch(req, LAN_TIMEOUT, "media-core").await;
     if reply.status == StatusCode::SERVICE_UNAVAILABLE {
         return err(StatusCode::SERVICE_UNAVAILABLE, "transcoder_unavailable");
     }
     if !reply.is_success() {
+        // Only known status/code pairs are public. Never forward upstream diagnostics.
+        let expected = match reply.status {
+            StatusCode::GATEWAY_TIMEOUT => Some("transcode_planning_timeout"),
+            StatusCode::UNSUPPORTED_MEDIA_TYPE => Some("dolby_vision_unsupported"),
+            _ => None,
+        };
+        if let Some(code) = expected
+            && let Ok(payload) = serde_json::from_slice::<Value>(&reply.body)
+            && text(&payload, "error") == Some(code)
+        {
+            return err(reply.status, code);
+        }
         return err(StatusCode::BAD_GATEWAY, "transcode_start_failed");
     }
     let Ok(handoff) = serde_json::from_slice::<Value>(&reply.body) else {
@@ -784,7 +802,7 @@ async fn playback(State(st): State<AppState>, req: Request) -> Response {
     }
 
     crate::tonight::playback_started(&st, sub, kind, id);
-    let answer = json!({
+    let mut answer = json!({
         "delivery": "hls",
         "url": with_token(text(&handoff, "masterUrl").unwrap_or(manifest)),
         "heartbeatUrl": text(&handoff, "heartbeatUrl").map_or(Value::Null, |h| Value::String(with_token(h))),
@@ -797,6 +815,9 @@ async fn playback(State(st): State<AppState>, req: Request) -> Response {
         "startSecs": handoff.get("startSecs").and_then(Value::as_f64),
         "trickplayUrl": trickplay,
     });
+    if !repair && handoff.get("videoCopied").and_then(Value::as_bool) == Some(true) {
+        answer["videoCopied"] = Value::Bool(true);
+    }
     played(&caps, &handoff, answer)
 }
 
