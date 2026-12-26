@@ -217,9 +217,11 @@ jobs:
       # unchanged since the cached build back to that build's time, so only
       # the crates this commit touched (and their dependents) recompile.
       - name: Mark unchanged sources as unchanged
-        # Scope: an edit to this file may change what the job builds, and
-        # then the record of what is up to date no longer holds.
-        run: scripts/ci-cargo-mtimes.sh restore target/.ci-src-state "${{ hashFiles('.github/workflows/ci.yml') }}"
+        # Scope: an edit to the Rust jobs in this file (or to the part above
+        # `jobs:`) may change what this job builds, and then the record of
+        # what is up to date no longer holds. An edit to any other job keeps
+        # it: scripts/ci-rust-scope.sh has the rule and what it used to cost.
+        run: scripts/ci-cargo-mtimes.sh restore target/.ci-src-state "$(scripts/ci-rust-scope.sh)"
 
       # Format check first — fastest signal. Hard gate: run `cargo fmt --all`
       # before pushing. Output is tee'd (as are clippy and the test build
@@ -268,7 +270,7 @@ jobs:
         run: cargo run -q -p pin-staleness -- docker-compose.yml
 
       - name: Record the sources this cache was built from
-        run: scripts/ci-cargo-mtimes.sh save target/.ci-src-state "${{ hashFiles('.github/workflows/ci.yml') }}"
+        run: scripts/ci-cargo-mtimes.sh save target/.ci-src-state "$(scripts/ci-rust-scope.sh)"
 
       - name: Save cargo cache (main only)
         id: save
@@ -348,7 +350,7 @@ jobs:
 
       # As in rust-lint: only the crates this commit touched recompile.
       - name: Mark unchanged sources as unchanged
-        run: scripts/ci-cargo-mtimes.sh restore target/.ci-src-state "${{ hashFiles('.github/workflows/ci.yml') }}"
+        run: scripts/ci-cargo-mtimes.sh restore target/.ci-src-state "$(scripts/ci-rust-scope.sh)"
 
       # crates/emerald/tests/smoke.rs boots the single program end to end
       # (health, a scanned title, stream bytes, clean stop). It needs a real
@@ -883,6 +885,12 @@ jobs:
       # they evict each other and the next run compiles from nothing.
       - name: Cache pruning test
         run: scripts/test-ci-prune-caches.sh
+
+      # The rule that decides which edits to ci.yml throw away the compiled
+      # workspace: too narrow and a stale binary could pass for fresh, too
+      # wide and every edit recompiles it on seven runners.
+      - name: Rust cache scope test
+        run: scripts/test-ci-rust-scope.sh
 
       - name: Shared compile planning test
         run: scripts/test-ci-build-binaries.sh

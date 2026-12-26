@@ -94,9 +94,10 @@ jobs:
             ${{ runner.os }}-cargo-dev-1.96-
 
       # As in ci.yml: only the crates this commit touched recompile. The scope
-      # is ci.yml's, because that is the workflow whose build made the cache.
+      # is the one ci.yml's Rust jobs use (scripts/ci-rust-scope.sh), because
+      # that is the workflow whose build made the cache.
       - name: Mark unchanged sources as unchanged
-        run: scripts/ci-cargo-mtimes.sh restore target/.ci-src-state "${{ hashFiles('.github/workflows/ci.yml') }}"
+        run: scripts/ci-cargo-mtimes.sh restore target/.ci-src-state "$(scripts/ci-rust-scope.sh)"
 
       # The playback check starts both workers with temporary databases and
       # an isolated movie library. The browser tier starts eex-gateway.
