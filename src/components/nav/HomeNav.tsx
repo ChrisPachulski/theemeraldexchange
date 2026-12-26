@@ -33,7 +33,7 @@ export function HomeNav() {
             target="_blank"
             rel="noopener noreferrer"
             className="home-nav__watch"
-            aria-label="Open Plex in a new tab"
+            aria-label="Watch in Plex (opens in a new tab)"
           >
             <EmeraldMark width={18} variant="single" className="home-nav__watch-glyph" />
             <span className="home-nav__watch-label">Watch</span>

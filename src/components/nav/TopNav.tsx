@@ -76,7 +76,7 @@ export function TopNav({ active }: Props) {
             target="_blank"
             rel="noopener noreferrer"
             className="top-nav__watch"
-            aria-label="Open Plex in a new tab"
+            aria-label="Watch in Plex (opens in a new tab)"
           >
             <EmeraldMark width={18} variant="single" className="top-nav__watch-glyph" />
             <span className="top-nav__watch-label">Watch</span>
