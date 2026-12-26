@@ -294,6 +294,7 @@ impl SessionManager {
             client_max_kbps: opts.client_max_kbps,
             duration_secs: opts.duration_secs,
             owner: opts.owner,
+            device: opts.device,
             subtitle: opts.subtitle,
             subs,
             audio_tracks: opts.audio_tracks,
