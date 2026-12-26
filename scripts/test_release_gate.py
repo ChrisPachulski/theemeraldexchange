@@ -30,12 +30,17 @@ class DeployFixtureTests(unittest.TestCase):
         self.assertEqual(subprocess.run([str(self.dest / "link")]).returncode, 42)
         self.assertFalse((self.dest / "untracked").exists())
 
-    def test_unreadable_tracked_file_fails_before_git_commit(self):
+    def test_unreadable_tracked_file_reports_the_archive_error_before_git_commit(self):
+        deploy_sim.write_exec(self.tree / deploy_sim.DEPLOY_SCRIPT, "#!/bin/sh\nexit 1\n")
+        subprocess.run(["git", "-C", str(self.tree), "add", "--", deploy_sim.DEPLOY_SCRIPT], check=True)
         self.script.unlink()
-        with self.assertRaises(subprocess.CalledProcessError) as caught:
-            deploy_sim.make_repo(self.tree, self.dest)
-        self.assertEqual(caught.exception.cmd[0], "tar")
-        self.assertFalse((self.dest / ".git").exists())
+        result = subprocess.run(
+            [sys.executable, "-B", deploy_sim.__file__, "--tree", str(self.tree), "--scenario", "happy"],
+            capture_output=True, text=True,
+        )
+        self.assertEqual(result.returncode, 2, result)
+        self.assertIn(self.script.name, result.stderr)
+        self.assertNotIn("nothing to commit", result.stdout + result.stderr)
 
 
 class ComposePrerequisiteTests(unittest.TestCase):
