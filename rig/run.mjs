@@ -16,8 +16,9 @@ import { fileURLToPath } from 'node:url'
 import { ensureSelfTestClips, launchBrowser, runSelfTest } from './lib/browser.mjs'
 import { CLOCK, ensureFixture, ffmpegVersion, probeSummary } from './lib/fixtures.mjs'
 import { judge } from './lib/judge.mjs'
+import { keyframeCount } from './lib/keyframes.mjs'
 import { MATRIX, selectCases } from './lib/matrix.mjs'
-import { installFfmpegWrapper, parsePlan, recordedCommands, recordedInvocations } from './lib/plan.mjs'
+import { installFfmpegWrapper, parsePlan, recordedCommands } from './lib/plan.mjs'
 import { summarize, writeHtml, writeJson } from './lib/report.mjs'
 import { startRigServer } from './lib/server.mjs'
 import { buildSpaAdapter } from './lib/spaAdapter.mjs'
@@ -135,32 +136,22 @@ function vulkanRendersCorrectly(ffmpeg) {
   return d / ref.length < 20
 }
 
-/** POST the transcoder's keyframe prewarm for one file and wait for the probe
- *  it starts to finish. Returns what happened (recorded with the case). */
-async function warmKeyframes(stack, wrapper, path) {
-  const before = new Set(recordedInvocations(wrapper.logDir, path).map((x) => x.name))
-  let status = null
-  let route = null
-  for (const r of ['/api/transcode/warm', '/warm']) {
-    try {
-      const res = await fetch(stack.urls.transcoder + r, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ path }), signal: AbortSignal.timeout(5000) })
-      status = res.status
-      route = r
-      if (res.status !== 404) break
-    } catch (e) {
-      status = String(e.cause?.code || e.message)
+/** A successful POST queues work. Only the resulting cache entry proves
+ * the requested state, including on systems without Linux procfs. */
+async function warmKeyframes(stack, path) {
+  const { route, status } = await stack.warm(path)
+  if (status < 200 || status >= 300) {
+    return { ok: false, detail: `prewarm ${route} returned ${status}. Keyframes were not verified.` }
+  }
+  const until = Date.now() + 30_000
+  do {
+    const count = keyframeCount(stack.scratch, path)
+    if (count !== null) {
+      return { ok: count > 0, count, detail: `${route} returned ${status}. Verified ${count} keyframes.` }
     }
-  }
-  if (!(status >= 200 && status < 300)) return { ok: false, detail: `transcoder keyframe prewarm unavailable (${route} -> ${status}); the case ran cold` }
-  let probe = null
-  for (let i = 0; i < 40 && !probe; i++) {
-    probe = recordedInvocations(wrapper.logDir, path).find((x) => !before.has(x.name)) || null
-    if (!probe) await sleep(100)
-  }
-  if (!probe) return { ok: true, detail: `${route} -> ${status}; no probe process observed (already cached?)` }
-  for (let i = 0; i < 300 && existsSync(`/proc/${probe.pid}`); i++) await sleep(100)
-  await sleep(400)
-  return { ok: true, detail: `${route} -> ${status}; keyframe probe (${probe.tool}) finished` }
+    await sleep(100)
+  } while (Date.now() < until)
+  return { ok: false, detail: 'No matching keyframe cache appeared within 30 seconds.' }
 }
 
 function compactObs(o) {
@@ -372,7 +363,12 @@ async function main() {
       // state every file of a settled library is in (see matrix.mjs).
       let warmed = null
       if (c.warm) {
-        warmed = await warmKeyframes(stack, wrapper, place.path)
+        try {
+          warmed = await warmKeyframes(stack, place.path)
+        } catch (error) {
+          warmed = { ok: false, detail: `Keyframe preparation failed (${error.cause?.code || error.name}).` }
+        }
+        if (!warmed.ok) log(`  WARNING: ${c.id}: ${warmed.detail} Continuing without a verified cache.`)
         recordedCommands(wrapper.logDir, place.path, seenCmds)
       }
       consoleLog.length = 0
@@ -411,6 +407,7 @@ async function main() {
         gateway: stack.gateway ? stack.gateway.logSince(logMark.g, 12).filter((l) => /WARN|ERROR/.test(l)) : ['(rig shim: no gateway process on this commit)'],
       }
       if (obs && warmed) obs.warmed = warmed
+      if (warmed && !warmed.ok) verdict.warnings = [...(verdict.warnings ?? []), warmed.detail]
       if (obs && fresh) obs.fresh = fresh
       if (obs) {
         obs.console = consoleLog.slice(0, 12)

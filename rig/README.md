@@ -117,6 +117,10 @@ Three request profiles besides the default:
   segments agree and decode, not that AVPlayer accepts them.
 
 `warm: true` cases first POST the transcoder's keyframe prewarm for the file.
+In enforce mode this uses the local fixture principal. The rig checks for
+a nonempty keyframe list matching the path, size and modification time.
+If warmup fails, the result includes a warning and `observations.warmed.ok`
+is false. Keep these results separate from confirmed warm runs.
 A settled library is warm (the boot warmer has probed every file); a file
 added a minute ago is cold; a copy-remux resume is planned differently in the
 two states, so both are in the matrix. The boot warmer itself is switched off
