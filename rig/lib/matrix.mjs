@@ -460,7 +460,11 @@ add('seek-near-end-mkv-at-10', 'seek', 'mkv', (h) => h.baseAv(h.out, L), { reque
 const IRREGULAR = (h, dur) => h.ff([...h.vsrc({ dur }), ...h.asrc({ dur }), '-c:v', 'libx264', '-preset', 'veryfast', '-pix_fmt', 'yuv420p', '-g', '250', '-force_key_frames', '0,0.7,3.1,3.6,6.9,9.2', ...h.aac(2), ...h.DET, h.out])
 const VFR = (h, dur) => h.ff([...h.vsrc({ rate: '60', dur }), ...h.asrc({ dur }), '-vf', "select='lt(mod(n\\,7)\\,3)+lt(n\\,90)'", '-fps_mode', 'vfr', ...h.x264(['-g', '60']), ...h.aac(2), ...h.DET, h.out])
 add('seek-irregular-gop-mkv-at-5', 'seek', 'mkv', (h) => IRREGULAR(h, 12), { request: { start_secs: 5 }, warm: true, firstSec: [3, 6], note: 'keyframes at 0, 0.7, 3.1, 3.6, 6.9, 9.2 s (scene-cut GOPs)' })
-add('seek-vfr-mkv-at-5', 'seek', 'mkv', (h) => VFR(h, 12), { request: { start_secs: 5 }, warm: true })
+// After frame 90 VFR keeps 3 of every 7 frames at 60 fps. A 60-frame GOP
+// then spans ~2.33 s. The keyframes bracketing 5 s are at 2.683 and 5.017 s,
+// so a copy legitimately starts in clock second 2. It must still reach 5.
+add('seek-vfr-mkv-at-5', 'seek', 'mkv', (h) => VFR(h, 12),
+  { request: { start_secs: 5 }, warm: true, firstSec: [2, 6], reach: 5, note: 'VFR copy starts on the 2.683 s keyframe before 5 s' })
 add('seek-ts-at-5', 'seek', 'ts', (h) => h.baseAv(h.out, L), { request: { start_secs: 5 }, warm: true, note: 'MPEG-TS whose timestamps start at 1.4 s' })
 add('seek-h264-mkv-at-1', 'seek', 'mkv', (h) => h.baseAv(h.out, L), { request: { start_secs: 1 }, warm: true, firstSec: [0, 2], note: 'resume inside the first segment' })
 
