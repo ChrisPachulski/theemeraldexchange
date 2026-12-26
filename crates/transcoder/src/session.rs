@@ -360,6 +360,14 @@ struct Session {
     /// the segment/keyframe grid, so coalescing compares this one: an
     /// identical off-grid resume grant must match its own session.
     requested_start_secs: u64,
+    /// Grants now playing this session: the one that started it plus every
+    /// identical grant coalesced onto it (a second device of the same account
+    /// is handed the same session id). A client's stop gives up one, and the
+    /// session is torn down when none is left (see
+    /// [`SessionManager::release`]). A holder that vanishes without stopping
+    /// is never counted out; the idle reap ends the session once nobody
+    /// heartbeats or pulls from it.
+    holders: u32,
     /// First segment of each child a crash respawn appended to the playlist.
     /// Their timestamps restart, so the synthesized VOD manifest marks each
     /// with #EXT-X-DISCONTINUITY. A seek clears the dir and this list.
@@ -1993,6 +2001,8 @@ impl SessionManager {
                 && s.sub == opts.sub
                 && s.owner.as_deref() == opts.owner.as_deref()
                 && s.input_path == opts.input_path
+                // Its last holder has left: it is being torn down.
+                && s.holders > 0
                 && now.saturating_sub(s.last_seen) <= IDLE_TIMEOUT.as_secs();
             same_title.then(|| {
                 let same_playback = s.requested_start_secs == opts.start_secs
@@ -2013,6 +2023,11 @@ impl SessionManager {
     /// while one at a DIFFERENT offset supersedes the stale session (stops it so
     /// its slot frees) before starting fresh. This is what turns a re-tap of a
     /// still-draining CPU-capped title from a 503 into instant playback.
+    ///
+    /// Each grant that reuses a session is one more HOLDER of it, because the
+    /// transcoder cannot tell a retry from a second device of the same account
+    /// playing the same title: both are handed the same id, and a stop from
+    /// one must not end playback on the other (see [`release`](Self::release)).
     pub async fn start(&self, opts: StartOpts) -> Result<SessionId, StartError> {
         // Defense-in-depth path confinement (§ audit 1-3). When media roots are
         // configured, the source path MUST lexically resolve (incl. `..`) under
@@ -2051,13 +2066,18 @@ impl SessionManager {
             // CPU-capped) slot — the fix for the "temporarily unavailable" 503 a
             // re-tap of a still-draining title produced.
             Some((existing, true)) => {
-                tracing::info!(
-                    session = %existing,
-                    media_kind = %opts.media_kind,
-                    media_id = opts.media_id,
-                    "coalescing duplicate grant onto live session (no new slot)"
-                );
-                return Ok(existing);
+                // A session stopped since the lookup is not joined: the grant
+                // starts a fresh one below.
+                if let Some(holders) = self.join(&existing).await {
+                    tracing::info!(
+                        session = %existing,
+                        media_kind = %opts.media_kind,
+                        media_id = opts.media_id,
+                        holders,
+                        "coalescing duplicate grant onto live session (no new slot)"
+                    );
+                    return Ok(existing);
+                }
             }
             // Same title, DIFFERENT offset or options → the prior session is stale
             // (the user re-opened at a new resume point or changed Quality, or another
@@ -2246,6 +2266,7 @@ impl SessionManager {
             last_seen: now,
             start_secs: eff_start,
             requested_start_secs: opts.start_secs,
+            holders: 1,
             crash_junctions: Vec::new(),
             whole_title_playlist_served: false,
             finished: false,
@@ -2283,6 +2304,19 @@ impl SessionManager {
             .insert(session_id.clone(), session);
         self.spawn_supervisor(session_id.clone(), child, ctl_rx);
         Ok(session_id)
+    }
+
+    /// Count a grant coalesced onto session `id` as one more holder and return
+    /// how many hold it now. `None` when the session is gone, or its last
+    /// holder has left and it is being torn down. The grant is also a sign of
+    /// life, so the idle reap does not take the session before the new
+    /// client's first request.
+    async fn join(&self, id: &str) -> Option<u32> {
+        let mut sessions = self.sessions.lock().await;
+        let s = sessions.get_mut(id).filter(|s| s.holders > 0)?;
+        s.holders += 1;
+        s.last_seen = now_secs();
+        Some(s.holders)
     }
 
     /// Push a session's last heartbeat `secs` into the past.
@@ -2531,8 +2565,36 @@ impl SessionManager {
         }
     }
 
-    /// Stop and remove a session: SIGTERM, then SIGKILL after a grace period,
-    /// then remove the tmpdir. Idempotent. Mirrors `stopRemuxSession`.
+    /// A client's stop: give up ONE holder of the session, and tear it down
+    /// (see [`stop`](Self::stop)) only when that was the last. Identical grants
+    /// share a session (see [`start`](Self::start)), so two devices of one
+    /// account playing the same title hold the same id; stopping it outright
+    /// when one closed its player ended the film on the other. A session with
+    /// a single holder is torn down at once, so its slot frees as before. A
+    /// holder that never stops is not waited for: the idle reap ends the
+    /// session once nobody heartbeats or pulls from it. Idempotent for an
+    /// unknown id.
+    pub async fn release(&self, id: &str) {
+        {
+            let mut sessions = self.sessions.lock().await;
+            if let Some(s) = sessions.get_mut(id) {
+                s.holders = s.holders.saturating_sub(1);
+                if s.holders > 0 {
+                    tracing::info!(
+                        session = %id,
+                        holders = s.holders,
+                        "a holder stopped; the session stays for the others"
+                    );
+                    return;
+                }
+            }
+        }
+        self.stop(id).await;
+    }
+
+    /// Stop and remove a session whatever its holders (a supersede, the idle
+    /// reap, an admin): SIGTERM, then SIGKILL after a grace period, then
+    /// remove the tmpdir. Idempotent. Mirrors `stopRemuxSession`.
     pub async fn stop(&self, id: &str) {
         self.abort_sidecars(id);
         let removed = self.sessions.lock().await.remove(id);
@@ -5420,6 +5482,140 @@ mod tests {
         );
         assert_eq!(mgr.len().await, 1);
         mgr.stop(&a).await;
+    }
+
+    #[tokio::test]
+    async fn a_holders_stop_leaves_the_session_to_the_others() {
+        // Identical grants share a session, and nothing tells a retry from a
+        // second device of the same account, so each grant is a holder: one
+        // of them stopping must not end the session for the other.
+        // (2026-12-26: a second device's stop ended the film on an Apple TV.)
+        let tmp = tempfile::tempdir().unwrap();
+        let mgr = manager_with_stub(&tmp, write_stub(tmp.path(), "run"));
+        let tv = mgr.start(opts("/lib/a.mkv")).await.unwrap();
+        let phone = mgr.start(opts("/lib/a.mkv")).await.unwrap();
+        assert_eq!(tv, phone, "identical grants share one session");
+        let dir = mgr.manifest_path(&tv).await.unwrap();
+        let pid = read_stub_pid(dir.parent().unwrap()).await;
+
+        mgr.release(&phone).await;
+        assert!(process_alive(pid), "the encoder keeps running for the TV");
+        assert!(
+            mgr.heartbeat(&tv).await,
+            "and the TV's session is still there"
+        );
+        assert_eq!(mgr.limiter().active().0, 1);
+
+        mgr.release(&tv).await;
+        wait_for(|| !process_alive(pid)).await;
+        assert!(mgr.is_empty().await, "the last holder's stop ends it");
+        assert_eq!(mgr.limiter().active(), (0, 0), "and frees its slot");
+        mgr.release(&tv).await; // stopping a session that is gone is a no-op
+    }
+
+    #[tokio::test]
+    async fn a_lone_holders_stop_frees_the_slot_at_once() {
+        // One client, one grant, one stop: nothing waits for the idle reap.
+        // ONE slot in the house, so a slot still held would refuse the next
+        // title.
+        let tmp = tempfile::tempdir().unwrap();
+        let mgr = SessionManager::new(
+            Limiter::new(Caps {
+                max_total: 1,
+                max_cpu: 1,
+            }),
+            write_stub(tmp.path(), "run").to_string_lossy().into_owned(),
+            tmp.path().join("s"),
+            HwEncoder::VideoToolbox,
+        );
+        let id = mgr.start(opts("/lib/a.mkv")).await.unwrap();
+        mgr.release(&id).await;
+        assert!(mgr.is_empty().await);
+        let next = mgr
+            .start(opts("/lib/c.mkv"))
+            .await
+            .expect("the slot is free for the next title");
+        mgr.stop(&next).await;
+    }
+
+    #[tokio::test]
+    async fn a_holder_that_never_stops_is_ended_by_the_idle_reap() {
+        // A client granted twice that stops once (a reply it never saw, a
+        // crash and a reopen) leaves a holder nobody will give up. The session
+        // then lasts until the idle reap, like any abandoned one, and no
+        // longer.
+        let tmp = tempfile::tempdir().unwrap();
+        let mgr = manager_with_stub(&tmp, write_stub(tmp.path(), "run"));
+        let id = mgr.start(opts("/lib/a.mkv")).await.unwrap();
+        mgr.start(opts("/lib/a.mkv")).await.unwrap();
+        mgr.release(&id).await;
+        assert_eq!(mgr.len().await, 1, "one holder is still counted");
+
+        mgr.age_for_test(&id, IDLE_TIMEOUT.as_secs() + 1).await;
+        assert_eq!(mgr.sweep_idle().await, vec![id]);
+        assert!(mgr.is_empty().await);
+        assert_eq!(mgr.limiter().active(), (0, 0));
+    }
+
+    #[tokio::test]
+    async fn a_coalesced_grant_is_a_sign_of_life() {
+        // A grant that joins a session one second from its idle reap must not
+        // have it reaped before the new client's first request.
+        let tmp = tempfile::tempdir().unwrap();
+        let mgr = manager_with_stub(&tmp, write_stub(tmp.path(), "run"));
+        let id = mgr.start(opts("/lib/a.mkv")).await.unwrap();
+        mgr.age_for_test(&id, IDLE_TIMEOUT.as_secs() - 1).await;
+        assert_eq!(mgr.start(opts("/lib/a.mkv")).await.unwrap(), id);
+        mgr.age_for_test(&id, 2).await;
+        assert!(mgr.sweep_idle().await.is_empty());
+        mgr.stop(&id).await;
+    }
+
+    #[tokio::test]
+    async fn a_grant_does_not_join_a_session_its_last_holder_left() {
+        // Between the last holder's stop and the teardown the session is
+        // still in the map. A grant landing then gets a session of its own,
+        // never an id that is about to die.
+        let tmp = tempfile::tempdir().unwrap();
+        let mgr = manager_with_stub(&tmp, write_stub(tmp.path(), "run"));
+        let leaving = mgr.start(opts("/lib/a.mkv")).await.unwrap();
+        mgr.sessions.lock().await.get_mut(&leaving).unwrap().holders = 0;
+        let fresh = mgr.start(opts("/lib/a.mkv")).await.unwrap();
+        assert_ne!(leaving, fresh);
+        mgr.stop(&leaving).await;
+        mgr.stop(&fresh).await;
+    }
+
+    #[tokio::test]
+    async fn a_supersede_ends_a_session_whatever_its_holders() {
+        // A grant at another offset still takes the slot of the session it
+        // supersedes when two grants hold that one: with one CPU slot, a
+        // session left running would refuse the new grant.
+        let tmp = tempfile::tempdir().unwrap();
+        let mgr = SessionManager::new(
+            Limiter::new(Caps {
+                max_total: 4,
+                max_cpu: 1,
+            }),
+            write_stub(tmp.path(), "run").to_string_lossy().into_owned(),
+            tmp.path().join("s"),
+            HwEncoder::Cpu,
+        );
+        let first = mgr.start(encode_opts_id("/lib/a.mkv", 7)).await.unwrap();
+        let again = mgr.start(encode_opts_id("/lib/a.mkv", 7)).await.unwrap();
+        assert_eq!(first, again);
+        let resumed = StartOpts {
+            start_secs: 120,
+            ..encode_opts_id("/lib/a.mkv", 7)
+        };
+        let second = mgr
+            .start(resumed)
+            .await
+            .expect("a new offset supersedes a session two grants hold");
+        assert_ne!(first, second);
+        assert_eq!(mgr.len().await, 1);
+        assert_eq!(mgr.limiter().active(), (1, 1));
+        mgr.stop(&second).await;
     }
 
     #[tokio::test]

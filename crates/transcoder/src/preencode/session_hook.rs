@@ -258,6 +258,7 @@ impl SessionManager {
             // `preencoded` and only shapes the playlist.
             start_secs: 0,
             requested_start_secs: opts.start_secs,
+            holders: 1,
             crash_junctions: Vec::new(),
             // Not on the synthesized grid: the entry's own playlist is served,
             // and there is never anything to backfill.
