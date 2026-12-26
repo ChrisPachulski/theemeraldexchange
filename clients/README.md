@@ -59,23 +59,25 @@ The server address comes from, in order: what the viewer entered on the TV (firs
 D-pad form on Tizen/webOS, a native screen on Android), else `EMERALD_SERVER_URL` given at build time,
 else nothing (first run). It is never committed.
 
-## Origin and CORS (open integration point)
+## Packaged TV pairing and CORS
 
-The gateway authenticates browsers with a cookie and answers cross-origin requests only for
-`ALLOWED_ORIGINS`; state-changing requests need a trusted `Origin` unless they are Bearer-only
-(`crates/gateway/src/app.rs`, `crates/auth/src/csrf.rs`). A packaged app is not served from the server, so:
+The [packaged client](../src/tv/packaged.ts) sends a new viewer straight to
+device pairing. Android TV uses `https://appassets.androidplatform.net`.
+Tizen and webOS load a `file://` page whose origin is `null`. Leave both
+out of `ALLOWED_ORIGINS`. Neither origin proves who is using the TV.
 
-| Package | Page origin | What has to be true |
-|---|---|---|
-| Android TV | `https://appassets.androidplatform.net` | add that origin to `ALLOWED_ORIGINS`; third-party cookies are enabled in the WebView for the session cookie. (Any Android app can serve pages at that origin inside its own WebView; it is not a secret, only a name.) |
-| Tizen, webOS | `file://` (Origin `null`) | cannot be allow-listed. Both runtimes are documented or reported to exempt packaged apps from the same-origin policy (Tizen through `<access origin>`), but that is **unproven here**. |
-| Chromecast receiver | the web client's address (`/cast/`) | nothing: it is the server's own origin, or the site already in `ALLOWED_ORIGINS`. Hosted anywhere else it needs its origin listed ([why](chromecast/README.md#hosting-which-origins-work)) |
+The [gateway](../crates/auth/src/csrf.rs) accepts cookie-free POSTs to
+`/api/auth/device/link/start` and `/api/auth/device/link/poll`. Once an
+existing member approves the TV, the client sends its device token in
+`Authorization` to the configured server. For native media playback, a
+successful GET or HEAD on a designated stream route with its own stream
+token is also readable without a cookie. An expired device token may look
+like a network error to the page.
 
-Two ways out if the `file://` platforms turn out to enforce CORS: sign the TV in with the device-link
-flow and use the Bearer (the gateway's Origin gate already passes Bearer-only requests; only the CORS
-response headers remain, which needs a server-side decision about `null`), or make the packages thin
-launchers that open the TV UI from the server itself (same origin, nothing to configure, updates without
-a store release). Neither was built; it is the first thing to test on a real TV.
+The hosted web client uses its normal session. The [Cast receiver](chromecast/README.md#hosting-which-origins-work)
+runs under the hosted site's origin at `/cast/`. Allow-list its origin if
+hosting it separately. Browser simulations cover pairing. Verify playback
+and Back on each target device before distribution.
 
 ## Layout
 
