@@ -473,6 +473,40 @@ describe('install.sh: which bundle', () => {
 // What the containers of tests/install-matrix cannot be: Windows, a download
 // that breaks off, a compose that is not there.
 describe('install.sh: other machines', () => {
+  it.each([
+    ['curl', 'one', 'docker-compose.one.yml', 'latest'],
+    ['wget', 'services', 'docker-compose.yml', 'v1.2.3'],
+    ['curl', 'services', 'env.example', 'latest'],
+    ['curl', 'services', 'tailscale-serve.json', 'latest'],
+  ])('explains a missing public bundle asset (%s, %s, %s, %s) before writing .env or starting anything', (tool, bundle, asset, version) => {
+    const b = box()
+    const target = version === 'latest' ? 'latest/download' : `download/${version}`
+    const url = `https://github.com/ChrisPachulski/theemeraldexchange/releases/${target}/${asset}`
+    b.tool(tool, `#!/bin/sh
+for a; do
+  case "$p" in -o|-O|-qO) out=$a ;; esac
+  case "$a" in https:*) url=$a ;; esac
+  p=$a
+done
+if [ "$url" = "${url}" ]; then
+  echo 'incomplete' > "$out"
+  if [ "${tool}" = curl ]; then printf 404; else echo '  HTTP/1.1 404 Not Found' >&2; fi
+  exit 1
+fi
+cp "$BUNDLE/$(basename "$out" .part)" "$out"
+`)
+    if (tool === 'wget') b.hide('curl')
+    const r = b.run({ EMERALD_SOURCE: '', EMERALD_VERSION: version, EMERALD_BUNDLE: bundle })
+    expect(r.code).toBe(1)
+    expect(r.out).toContain(url)
+    expect(r.out).toMatch(/404.*release bundle/i)
+    expect(r.out).toMatch(/build from source/i)
+    expect(b.has('.env')).toBe(false)
+    const file = asset === 'env.example' ? '.env.example' : asset
+    expect(b.has(file) || b.has(`${file}.part`)).toBe(false)
+    expect(b.calls()).not.toMatch(/ (up|pull)(?: |$)/m)
+  })
+
   it('Git Bash: the claim code is read, and the folder is one Docker on Windows takes', () => {
     const b = box()
     // MSYS rewrites /data/... in arguments unless told not to; cygpath is its own tool.
@@ -499,7 +533,7 @@ exec "$STUB/docker" "$@"
     const b = box()
     for (const t of ['curl', 'wget']) {
       b.tool(t, `#!/bin/sh
-for a; do case "$p" in -o|-qO) out=$a ;; esac; p=$a; done
+for a; do case "$p" in -o|-O|-qO) out=$a ;; esac; p=$a; done
 echo "services:" > "$out"; [ -f "$STUB/online" ] || exit 1
 cp "$BUNDLE/$(basename "$out" .part)" "$out"
 `)

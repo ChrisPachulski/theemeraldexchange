@@ -1,5 +1,7 @@
 #!/bin/sh
 # The Emerald Exchange — self-host installer (plan 006 Phase 5).
+# Requires a published self-host release bundle. To run a checkout before
+# the first signed bundle is available, see "Build from source" in README.md.
 #
 #   mkdir emerald && cd emerald
 #   curl -fsSL https://raw.githubusercontent.com/ChrisPachulski/theemeraldexchange/main/selfhost/install.sh | sh -s -- /path/to/media
@@ -61,17 +63,35 @@ fi
 
 die() { echo "ERROR: $*" >&2; exit 1; }
 
+download_failed() {
+  rm -f "$1.part"
+  url="$RAW/${1#.}"
+  if [ "$2" = 404 ]; then
+    die "could not get $url (HTTP 404). The $VERSION release bundle is missing or incomplete.
+Check $REPO_URL/releases for a signed bundle, or build from source at $REPO_URL#build-from-source."
+  fi
+  die "could not get $1 from $url. Check the connection and free disk space, then run this again."
+}
+
 fetch() {
   # $1 file name → ./$1, whole or not at all: half a file would be taken for the
   # real one by the next run.
   # Release assets cannot start with a dot: .env.example is published as env.example.
-  if [ -n "${EMERALD_SOURCE:-}" ]; then cp "$EMERALD_SOURCE/$1" "$1.part"
-  elif command -v curl >/dev/null 2>&1; then curl -fsSL "$RAW/${1#.}" -o "$1.part"
-  elif command -v wget >/dev/null 2>&1; then wget -qO "$1.part" "$RAW/${1#.}"
+  if [ -n "${EMERALD_SOURCE:-}" ]; then
+    cp "$EMERALD_SOURCE/$1" "$1.part"
+  elif command -v curl >/dev/null 2>&1; then
+    http_code=$(curl -fsSL -w '%{http_code}' "$RAW/${1#.}" -o "$1.part") || download_failed "$1" "$http_code"
+  elif command -v wget >/dev/null 2>&1; then
+    response=$(wget -S -O "$1.part" "$RAW/${1#.}" 2>&1) || {
+      case "$response" in
+        *" 404 "*) download_failed "$1" 404 ;;
+        *) download_failed "$1" "" ;;
+      esac
+    }
   else die "need curl or wget"
   fi && [ -s "$1.part" ] && chmod 644 "$1.part" && mv "$1.part" "$1" || {
     rm -f "$1.part"
-    die "could not get $1. Check this machine's internet connection and free disk space, then run this again."
+    die "could not get $1. Check the bundle files, folder permissions and free disk space, then run this again."
   }
 }
 
