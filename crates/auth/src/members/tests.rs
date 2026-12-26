@@ -370,24 +370,39 @@ async fn revoking_a_member_revokes_their_invites_only() {
 
 // ---- revoke_self (routes/account.test.ts, store half) ----
 
+const STEPS: &[&str] = &["device_tokens", "policy"];
+
 #[tokio::test]
 async fn self_revocation_revokes_the_member_and_their_invites() {
     let db = pool().await;
     add_member(&db, BOB, "user", "plex").await;
     insert_invite(&db, "hash-1", BOB).await;
     assert_eq!(
-        revoke_self(&db, &[], BOB).await.unwrap(),
+        revoke_self(&db, &[], BOB, STEPS).await.unwrap(),
         SelfRevocation::Revoked
     );
     assert_eq!(is_member(&db, BOB).await.unwrap(), None);
     assert!(invite_revoked(&db, "hash-1").await);
     assert_eq!(
-        revoke_self(&db, &[], BOB).await.unwrap(),
+        revoke_self(&db, &[], BOB, STEPS).await.unwrap(),
         SelfRevocation::AlreadyRevoked
     );
     assert_eq!(
-        revoke_self(&db, &[], "garbage").await.unwrap(),
+        revoke_self(&db, &[], "garbage", STEPS).await.unwrap(),
         SelfRevocation::AlreadyRevoked
+    );
+    let queued: Vec<(String, String)> = sqlx::query_as(
+        "SELECT sub, step FROM account_erasure_steps JOIN members USING (sub, revoked_at) ORDER BY step",
+    )
+    .fetch_all(&*db)
+    .await
+    .unwrap();
+    assert_eq!(
+        queued,
+        [
+            (BOB.into(), "device_tokens".into()),
+            (BOB.into(), "policy".into())
+        ]
     );
 }
 
@@ -398,7 +413,7 @@ async fn self_revocation_refuses_the_only_administrator_leaving_everything_intac
     add_member(&db, BOB, "user", "plex").await;
     insert_invite(&db, "hash-1", ADMIN).await;
     assert_eq!(
-        revoke_self(&db, &[], ADMIN).await.unwrap(),
+        revoke_self(&db, &[], ADMIN, STEPS).await.unwrap(),
         SelfRevocation::LastAdmin
     );
     assert!(is_member(&db, ADMIN).await.unwrap().is_some());
@@ -411,7 +426,7 @@ async fn self_revocation_lets_an_admin_go_when_another_active_admin_remains() {
     add_member(&db, ADMIN, "admin", "plex").await;
     add_member(&db, "plex:33333", "admin", "plex").await;
     assert_eq!(
-        revoke_self(&db, &[], ADMIN).await.unwrap(),
+        revoke_self(&db, &[], ADMIN, STEPS).await.unwrap(),
         SelfRevocation::Revoked
     );
 }
@@ -423,7 +438,7 @@ async fn self_revocation_does_not_count_a_revoked_admin_as_remaining() {
     add_member(&db, "plex:33333", "admin", "plex").await;
     set_revoked(&db, "plex:33333").await;
     assert_eq!(
-        revoke_self(&db, &[], ADMIN).await.unwrap(),
+        revoke_self(&db, &[], ADMIN, STEPS).await.unwrap(),
         SelfRevocation::LastAdmin
     );
 }
@@ -433,7 +448,9 @@ async fn self_revocation_counts_an_admin_subs_owner_who_has_never_signed_in() {
     let db = pool().await;
     add_member(&db, ADMIN, "admin", "plex").await;
     assert_eq!(
-        revoke_self(&db, &subs(&[OWNER]), ADMIN).await.unwrap(),
+        revoke_self(&db, &subs(&[OWNER]), ADMIN, STEPS)
+            .await
+            .unwrap(),
         SelfRevocation::Revoked
     );
 }
@@ -444,8 +461,33 @@ async fn self_revocation_refuses_an_admin_subs_owner_outright() {
     add_member(&db, ADMIN, "admin", "plex").await;
     add_member(&db, "plex:33333", "admin", "plex").await;
     assert_eq!(
-        revoke_self(&db, &subs(&[ADMIN]), ADMIN).await.unwrap(),
+        revoke_self(&db, &subs(&[ADMIN]), ADMIN, STEPS)
+            .await
+            .unwrap(),
         SelfRevocation::LastAdmin
     );
     assert!(is_member(&db, ADMIN).await.unwrap().is_some());
+}
+
+#[tokio::test]
+async fn self_revocation_is_atomic_with_queueing_and_never_backfills_admin_revocations() {
+    let db = pool().await;
+    add_member(&db, BOB, "user", "plex").await;
+    insert_invite(&db, "hash-1", BOB).await;
+    // A failed enqueue must leave the caller able to retry the request.
+    sqlx::query(
+        "CREATE TRIGGER fail_enqueue BEFORE INSERT ON account_erasure_steps \
+         BEGIN SELECT RAISE(ABORT, 'test failure'); END",
+    )
+    .execute(&*db)
+    .await
+    .unwrap();
+    assert!(revoke_self(&db, &[], BOB, STEPS).await.is_err());
+    assert!(is_member(&db, BOB).await.unwrap().is_some());
+    assert!(!invite_revoked(&db, "hash-1").await);
+    revoke_for_test(&db, BOB).await;
+    assert_eq!(
+        revoke_self(&db, &[], BOB, STEPS).await.unwrap(),
+        SelfRevocation::AlreadyRevoked
+    );
 }
