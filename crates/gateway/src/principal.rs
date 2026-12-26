@@ -14,6 +14,9 @@ pub struct Caller<'a> {
     pub auth_mode: &'a str,
     /// Set when the call came in over a device-token Bearer.
     pub device_id: Option<&'a str>,
+    /// Set when the call came in over a session cookie that names its
+    /// sign-in ([`auth::Principal::login_id`]).
+    pub login_id: Option<&'a str>,
 }
 
 impl<'a> From<&'a auth::Principal> for Caller<'a> {
@@ -23,8 +26,26 @@ impl<'a> From<&'a auth::Principal> for Caller<'a> {
             role: p.session.role.as_str(),
             auth_mode: p.session.auth_mode.as_str(),
             device_id: p.device.as_ref().map(|d| d.device_id.as_str()),
+            login_id: p.login_id.as_deref(),
         }
     }
+}
+
+/// The device the services are told. A paired device is its own id, as it
+/// always was. A browser has none, so its sign-in stands in as `login:<id>`:
+/// two browsers of one account are then two devices, and the transcoder
+/// keeps each device's playback session to itself. The apps pair under a
+/// ULID, which has no colon, so a sign-in never reads as one of them; a
+/// client that paired under a made-up `login:` id could meet only a browser
+/// of its own account, and only by guessing that sign-in's id. This keeps
+/// playback sessions apart and is nothing more: not a credential, not a
+/// security boundary, and no service may allow or refuse anything by it. A
+/// cookie that names no sign-in is no device, as every cookie once was.
+fn device(caller: &Caller) -> Option<String> {
+    caller
+        .device_id
+        .map(String::from)
+        .or_else(|| caller.login_id.map(|id| format!("login:{id}")))
 }
 
 /// `req_id` is the inbound X-Request-Id; background work passes None and
@@ -43,7 +64,7 @@ pub fn mint(
         role: caller.role.into(),
         auth_mode: caller.auth_mode.into(),
         server_id: server_id.into(),
-        device_id: caller.device_id.map(String::from),
+        device_id: device(caller),
         req_id: req_id
             .filter(|r| !r.is_empty())
             .map_or_else(|| ulid::Ulid::generate().to_string(), String::from),
@@ -80,6 +101,7 @@ mod tests {
         role: "user",
         auth_mode: "apple",
         device_id: None,
+        login_id: None,
     };
 
     #[test]
@@ -119,6 +141,28 @@ mod tests {
         let c = open(&mint(Some(SECRET), &tv, "srv-1", Some("req-42")).unwrap());
         assert_eq!(c.device_id.as_deref(), Some("01HABCDEFGHJKMNPQRSTVWXYZ0"));
         assert_eq!(c.req_id, "req-42");
+    }
+
+    #[test]
+    fn a_browser_sign_in_stands_in_as_a_device_of_its_own() {
+        let device =
+            |caller: &Caller| open(&mint(Some(SECRET), caller, "srv-1", None).unwrap()).device_id;
+        let browser = |login_id| Caller {
+            login_id: Some(login_id),
+            ..MOM
+        };
+        let laptop = device(&browser("01HABCDEFGHJKMNPQRSTVWXYZ0"));
+        assert_eq!(laptop.as_deref(), Some("login:01HABCDEFGHJKMNPQRSTVWXYZ0"));
+        assert_ne!(laptop, device(&browser("01HABCDEFGHJKMNPQRSTVWXYZ1")));
+        // A TV paired under the very same id is another device.
+        let tv = Caller {
+            device_id: Some("01HABCDEFGHJKMNPQRSTVWXYZ0"),
+            ..MOM
+        };
+        assert_eq!(device(&tv).as_deref(), Some("01HABCDEFGHJKMNPQRSTVWXYZ0"));
+        assert_ne!(device(&tv), laptop);
+        // A cookie from before sign-ins were named is no device, as it was.
+        assert_eq!(device(&MOM), None);
     }
 
     #[test]

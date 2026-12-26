@@ -29,11 +29,15 @@ use crate::session::{self, Session};
 use crate::{AuthMode, AuthState, Result, Role, device_tokens, effective_role, member_status};
 
 /// Who is calling. `device` is set on the Bearer path (the devices routes read
-/// the caller's jti from it).
+/// the caller's jti from it). `login_id` is set on the cookie path, when the
+/// cookie carries one ([`session::verify_login`]): it tells this sign-in from
+/// the account's others so each browser keeps its own playback session, and
+/// decides nothing about what the caller may do.
 #[derive(Debug, Clone)]
 pub struct Principal {
     pub session: Session,
     pub device: Option<DeviceClaims>,
+    pub login_id: Option<String>,
 }
 
 /// Why a request was refused. The bodies are the TS ones.
@@ -356,13 +360,14 @@ pub async fn authenticate(
             Some(session) => Ok(Principal {
                 session,
                 device: Some(claims),
+                login_id: None,
             }),
             None => Err(Rejection::InvalidBearer),
         };
     }
 
-    let Some(decoded) =
-        session::read_cookie(headers).and_then(|t| session::verify(&state.session_key, t, now))
+    let Some((decoded, login_id)) = session::read_cookie(headers)
+        .and_then(|t| session::verify_login(&state.session_key, t, now))
     else {
         return Err(Rejection::Unauthenticated);
     };
@@ -370,6 +375,7 @@ pub async fn authenticate(
         Some(session) => Ok(Principal {
             session,
             device: None,
+            login_id,
         }),
         None => Err(Rejection::AccessRevoked),
     }

@@ -377,6 +377,9 @@ pub fn decide(policy: Policy, caller: CallerKind, live: bool, title: Rating) -> 
 pub struct Actor {
     pub session: auth::session::Session,
     pub device_id: Option<String>,
+    /// A browser's sign-in ([`auth::Principal::login_id`]). It only keeps
+    /// playback sessions apart: no decision here reads it.
+    pub login_id: Option<String>,
 }
 
 /// A request the core allowed: the canonical route it was allowed on, and the

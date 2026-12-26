@@ -182,6 +182,7 @@ async fn proxy(State(st): State<AppState>, req: Request) -> Response {
         let principal = auth::Principal {
             session: session.clone(),
             device: None,
+            login_id: None,
         };
         let caller = crate::recommender::Caller::new(&principal, &parts.headers);
         crate::recommender::post_feedback(

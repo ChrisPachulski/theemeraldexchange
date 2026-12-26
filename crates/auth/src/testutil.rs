@@ -561,5 +561,8 @@ pub fn session_of(st: &crate::AuthState, reply: &JsonReply) -> crate::session::S
         .strip_prefix("eex.session=")
         .and_then(|c| c.split(';').next())
         .unwrap();
-    crate::session::verify(&st.session_key, token, st.now()).expect("a valid session")
+    let (session, login_id) =
+        crate::session::verify_login(&st.session_key, token, st.now()).expect("a valid session");
+    assert!(login_id.is_some(), "a sign-in names itself");
+    session
 }

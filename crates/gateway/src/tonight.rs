@@ -1082,6 +1082,7 @@ pub async fn reconcile_once(st: &AppState, cursor: &mut Cursor) -> Result<Pass, 
                 plex_auth_token: None,
             },
             device: None,
+            login_id: None,
         };
         let caller = Caller {
             principal,
