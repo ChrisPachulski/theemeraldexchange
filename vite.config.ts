@@ -35,9 +35,11 @@ export default defineConfig(({ mode }) => {
   // Which commit the deployed SPA was built from, readable with one curl of
   // index.html (<meta name="release">). Netlify sets COMMIT_REF at build time;
   // the backend's equivalent is /api/version `release`.
-  const release = (env.COMMIT_REF || 'dev').slice(0, 7)
+  const release = env.EMERALD_BUILD_RELEASE?.trim() || (env.COMMIT_REF || 'dev').slice(0, 7)
 
   return {
+    // The measurement harness supplies its own @player alias and Vite root.
+    optimizeDeps: { entries: ['index.html'] },
     plugins: [
       react(),
       castReceiver(!!env.VITE_CAST_APP_ID?.trim()),
