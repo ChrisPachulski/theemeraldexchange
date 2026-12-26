@@ -56,12 +56,12 @@ fn ffprobe_bin() -> String {
         return explicit;
     }
     let ff = ffmpeg_bin();
-    if let Some(parent) = Path::new(&ff).parent() {
-        if !parent.as_os_str().is_empty() {
-            let candidate = parent.join("ffprobe");
-            if candidate.exists() {
-                return candidate.to_string_lossy().into_owned();
-            }
+    if let Some(parent) = Path::new(&ff).parent()
+        && !parent.as_os_str().is_empty()
+    {
+        let candidate = parent.join("ffprobe");
+        if candidate.exists() {
+            return candidate.to_string_lossy().into_owned();
         }
     }
     "ffprobe".to_string()
