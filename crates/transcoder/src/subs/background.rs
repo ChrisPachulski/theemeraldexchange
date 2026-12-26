@@ -111,14 +111,14 @@ fn idle_disk_priority() {
 #[cfg(not(target_os = "linux"))]
 fn idle_disk_priority() {}
 
-/// The machine's one-minute load average (the host's, also in a container).
+/// The machine's one-minute load average (the host's, also in a container),
+/// from `getloadavg(3)`: glibc reads the first number of /proc/loadavg, and
+/// macOS has one too. `None` when the platform cannot say.
 pub fn load() -> Option<f64> {
-    std::fs::read_to_string("/proc/loadavg")
-        .ok()?
-        .split_whitespace()
-        .next()?
-        .parse()
-        .ok()
+    let mut avg = [0f64; 1];
+    // SAFETY: getloadavg writes at most the one double asked for.
+    let n = unsafe { libc::getloadavg(avg.as_mut_ptr(), 1) };
+    (n >= 1).then_some(avg[0])
 }
 
 /// CPU threads of the machine, whatever share of them this container has: the
