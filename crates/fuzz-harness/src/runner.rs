@@ -62,6 +62,13 @@ pub fn generate(target: &Target, rng: &mut Rng) -> Vec<u8> {
     v
 }
 
+/// Whether the fuzz loop should run another generated or mutated input.
+/// When both budgets are positive and no stored fixtures ran, allow one
+/// iteration even if setup or descheduling already consumed the time window.
+fn should_continue(execs: u64, max_execs: u64, elapsed: Duration, time: Duration) -> bool {
+    execs < max_execs && !time.is_zero() && (elapsed < time || execs == 0)
+}
+
 pub fn run(target: &Target, opts: &Options) -> Report {
     let mut report = Report::default();
     let mut found: BTreeMap<String, Found> = BTreeMap::new();
@@ -93,7 +100,7 @@ pub fn run(target: &Target, opts: &Options) -> Report {
         .map(|t| parse_dict(&t))
         .unwrap_or_default();
     let mut rng = Rng::new(opts.seed ^ corpus::fnv(target.name.as_bytes()));
-    while report.execs < opts.max_execs && start.elapsed() < opts.time {
+    while should_continue(report.execs, opts.max_execs, start.elapsed(), opts.time) {
         let input = if pool.is_empty() || rng.chance(2) {
             let v = generate(target, &mut rng);
             if pool.len() < 256 {
@@ -144,4 +151,26 @@ fn shrink(target: &Target, input: &[u8], want: &str, opts: &Options) -> Vec<u8> 
         size /= 2;
     }
     best
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn budget_decision_covers_zero_and_exhausted_cases() {
+        let budget = Duration::from_millis(900);
+        // Zero time or zero item budget never runs an iteration.
+        assert!(!should_continue(0, 10, Duration::ZERO, Duration::ZERO));
+        assert!(!should_continue(0, 0, Duration::ZERO, budget));
+        // Positive budgets allow the first iteration after setup consumes the window.
+        assert!(should_continue(0, 10, budget, budget));
+        assert!(should_continue(0, 1, Duration::from_secs(2), budget));
+        // Once work has run, an exhausted time or item budget stops further work.
+        assert!(!should_continue(1, 10, budget, budget));
+        assert!(!should_continue(1, 10, Duration::from_secs(2), budget));
+        assert!(!should_continue(10, 10, Duration::from_millis(10), budget));
+        // Under both budgets, work continues.
+        assert!(should_continue(1, 10, Duration::from_millis(10), budget));
+    }
 }
