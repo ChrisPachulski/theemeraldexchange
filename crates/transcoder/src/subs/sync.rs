@@ -1257,25 +1257,27 @@ mod tests {
         )
         .unwrap();
         // MPEG-TS too, where ffmpeg would start the clock at the audio itself.
+        // Set the delay on output. FFmpeg 9 ignores input -itsoffset for raw s16le.
         for (name, codec) in [("delayed.mkv", "flac"), ("delayed.ts", "ac3")] {
             let mkv = dir.path().join(name);
             let status = std::process::Command::new("ffmpeg")
                 .args(["-v", "error", "-y", "-f", "lavfi", "-i"])
                 .arg("color=c=black:s=64x64:r=5:d=14")
-                .args([
-                    "-itsoffset",
-                    "2",
-                    "-f",
-                    "s16le",
-                    "-ar",
-                    "8000",
-                    "-ac",
-                    "1",
-                    "-i",
-                ])
+                .args(["-f", "s16le", "-ar", "8000", "-ac", "1", "-i"])
                 .arg(&raw)
                 .args([
-                    "-map", "0:v", "-map", "1:a", "-c:v", "mpeg4", "-ar", "48000", "-c:a", codec,
+                    "-map",
+                    "0:v",
+                    "-map",
+                    "1:a",
+                    "-c:v",
+                    "mpeg4",
+                    "-ar",
+                    "48000",
+                    "-c:a",
+                    codec,
+                    "-af",
+                    "asetpts=PTS+2/TB",
                 ])
                 .arg(&mkv)
                 .status()

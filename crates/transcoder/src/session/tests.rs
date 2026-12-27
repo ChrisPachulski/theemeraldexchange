@@ -2590,7 +2590,7 @@ async fn real_ffmpeg_matroska_with_timestamps_before_zero_plays_from_its_first_f
     );
     // All 192 frames, the 24 before zero included.
     let ffprobe = std::env::var("TRANSCODER_FFPROBE_BIN")
-        .unwrap_or_else(|_| ffmpeg.replace("ffmpeg", "ffprobe"));
+        .unwrap_or_else(|_| crate::routes::ffprobe_bin(&ffmpeg));
     let frames: usize = listed
         .iter()
         .map(|seg| {
@@ -3011,7 +3011,7 @@ fn real_ffmpeg() -> Option<String> {
 #[cfg(feature = "requires-ffmpeg")]
 fn packet_times(ffmpeg: &str, file: &std::path::Path, sel: &str) -> Vec<f64> {
     let ffprobe = std::env::var("TRANSCODER_FFPROBE_BIN")
-        .unwrap_or_else(|_| ffmpeg.replace("ffmpeg", "ffprobe"));
+        .unwrap_or_else(|_| crate::routes::ffprobe_bin(ffmpeg));
     let out = std::process::Command::new(ffprobe)
         .args(["-v", "error", "-select_streams", sel])
         .args(["-show_entries", "packet=pts_time", "-of", "csv=p=0"])
@@ -3110,10 +3110,17 @@ async fn real_warm_copy_resume(
     // one alike.
     let mut served = String::new();
     for _ in 0..1000 {
-        let bytes = mgr.media_playlist(&id).await.unwrap().unwrap();
-        served = String::from_utf8(bytes).unwrap();
-        if served.contains("#EXT-X-ENDLIST") {
-            break;
+        // On-disk HLS can contain #EXT-X-ENDLIST before the supervisor observes
+        // ffmpeg's clean exit, during which media_playlist returns WouldBlock.
+        match mgr.media_playlist(&id).await.unwrap() {
+            Ok(bytes) => {
+                served = String::from_utf8(bytes).unwrap();
+                if served.contains("#EXT-X-ENDLIST") {
+                    break;
+                }
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {}
+            Err(err) => panic!("media_playlist failed: {err:?}"),
         }
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
