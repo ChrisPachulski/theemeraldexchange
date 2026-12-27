@@ -1,9 +1,12 @@
 # Where each fixture's shape comes from
 
-Values are invented test data; field names, nesting and types are copied from
-the code that produces the real response.
+These invented responses model the fields the channel uses. Some omit fields
+present on the wire. The [mock server](../mock-server.mjs) maps routes to
+fixtures. The [contract tests](../contract.test.mjs) check method and path
+against the [gateway policy](../../../../crates/gateway/tests/security_matrix/policy.json)
+and replay requests locally. They do not compare live response bodies.
 
-| Fixture | Rust source of the shape |
+| Fixture | Source of the shape |
 |---|---|
 | `version.json` | `crates/gateway/src/app.rs` `version` (`Version`, `SchemaState::Level`) |
 | `limits.json` | `crates/gateway/src/app.rs` `limits` (`Limits`, camelCase) |
@@ -12,9 +15,10 @@ the code that produces the real response.
 | `policy.json` | `crates/gateway/src/stores.rs` `Policy` (camelCase) |
 | `devices-self.json`, `device-revoked.json` | `crates/auth/src/devices.rs` (`View`, `revoked`) |
 | `movies.json`, `movie.json`, `shows.json`, `show.json` | `crates/media-core/src/models.rs` (`MovieRow`, `ShowRow`), `routes/library.rs` |
-| `episodes.json` | `routes/library.rs` `EpisodeDetail` + nested `file_info` |
-| `episode.json`, `episodes-search.json` | `models.rs` `EpisodeRow` |
+| `episodes.json` | `crates/media-core/src/routes/library.rs` `EpisodeDetail` + nested `file_info` |
+| `episode.json`, `episodes-search.json` | `crates/media-core/src/models.rs` `EpisodeRow` |
 | `watch.json`, `next-up.json` | `crates/media-core/src/routes/watch.rs` `get_watch`, `get_next_up` |
+| `ok.json` | Minimal success reply reused by `mock-server.mjs` for watch saves, transcoder heartbeat and stop, and IPTV session deletion. The real `post_watch` also returns `watched_at` or `ignored`. |
 | `suggestions.json` | `crates/gateway/src/suggestions.rs` (`Item`, `ok`) |
 | `playback-hls.json`, `playback-direct.json` | `crates/gateway/src/proxy/media.rs` `playback` |
 | `subtitles.json` | `crates/media-core/src/routes/subtitles.rs` `list_subtitles` |

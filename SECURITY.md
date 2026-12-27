@@ -7,9 +7,11 @@ deployment to test against.
 ## Reporting a vulnerability
 
 Email **pachun95@gmail.com** with a description, the affected component
-(`server/`, `crates/media-core`, `crates/transcoder`, `crates/recommender`, the SPA,
-or the Apple app), and reproduction steps. Please do not open a public issue
-for anything exploitable. You will get an acknowledgement within a week.
+(`crates/gateway`, `crates/auth`, `crates/media-core`, `crates/iptv`,
+`crates/transcoder`, `crates/recommender`, the installer, updater, web app
+or a device client), and reproduction steps. Include the affected release and
+installation layout. Redact invite codes, signed playback URLs, cookies,
+tokens and passwords. Please do not open a public issue for anything exploitable. You will get an acknowledgement within a week.
 
 ## Scope
 

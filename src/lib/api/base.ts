@@ -1,19 +1,17 @@
 // API base URL plumbing.
 //
-// Dev:  VITE_API_BASE_URL is empty. apiUrl() returns same-origin URLs;
-//       Vite's /api/* proxy forwards them to the Hono backend.
-// Prod: VITE_API_BASE_URL=https://api.theemeraldexchange.com. apiUrl()
-//       returns absolute URLs to the backend, which sets cross-origin
-//       cookies (SameSite=None; Secure) so credentialed fetches work.
-
+// With no configured API base, the web client uses same-origin URLs.
+// Vite proxies /api/* to the Rust gateway during development. The
+// self-hosted gateway serves both the app and the API. Netlify builds
+// set VITE_API_BASE_URL to the separate API origin.
 //
-// TV build (`npm run build:tv`, VITE_TV_BUILD=1): the bundle is loaded from a
-//       packaged app or file://, so it is never same-origin with the API and
-//       the address cannot be baked in. It is read at runtime, first match:
+// TV build (`npm run build:tv`, VITE_TV_BUILD=1): a packaged app needs a
+//       server address. The first configured source wins:
 //       `window.__EMERALD_CONFIG__.apiBaseUrl` (set by a TV package's shim,
 //       clients/README.md "Join contract"), `?api=<url>` (remembered), the
 //       address saved on the pairing screen, then
-//       `window.__EEX_CONFIG__.apiBase` from dist-tv/config.js.
+//       `window.__EEX_CONFIG__.apiBase` from dist-tv/config.js, then
+//       VITE_API_BASE_URL as the build-time fallback.
 //       Only the TV build honours the URL and storage sources: on the hosted
 //       site a link must not be able to point the app at another server.
 

@@ -1,22 +1,34 @@
 # Roku channel: on-device test script
 
-Nothing in this channel has run on a Roku yet. The logic (URLs, JSON mapping,
-pairing state machine, resume and seek maths, guide layout) is unit-tested off
-the device, and every request is checked against the Rust routers, but the
-screens, focus, playback, captions and audio switching are unproven until you
-run this script on real hardware. Each step says what to expect and what to
-write down.
+The native BrightScript and SceneGraph channel has no recorded hardware run.
+Off-device tests cover URLs, JSON mapping, pairing, resume and seek calculations
+and guide layout. Use this script to check screens, focus, playback, captions
+and audio switching on a Roku. Record any skipped checks and the reason.
 
 ## Development dependencies
 
-Run `npm ci` and `npm test` in `clients/roku`. The test checks the saved
-request list. If the channel intentionally changes a request, use
-`npm run requests` and inspect the diff before committing it.
+The channel has a separate lockfile and does not use `dist-tv/`. From the
+repository root, run the standalone checks and build the sideloadable ZIP.
+
+```sh
+(cd clients/roku && npm ci && npm test && npm run package)
+```
+
+`npm test` runs the BrighterScript compiler, interpreter tests and
+[contract tests](contract/contract.test.mjs). The contracts compare request
+methods and paths with the [gateway security policy](../../crates/gateway/tests/security_matrix/policy.json),
+replay requests against a [mock server](contract/mock-server.mjs) with
+[response fixtures](contract/fixtures/SOURCES.md) and check [requests.json](requests.json).
+They do not start a Rust gateway. After an intentional request change, run
+`npm run requests` in `clients/roku` and inspect the diff before committing.
+
+The [packager](scripts/package.mjs) runs the compiler and uses `unzip` to verify
+a root-level manifest in `clients/roku/out/emerald-exchange-roku.zip`.
 
 The BrightScript interpreter uses `nanomatch` and `snapdragon`. The scoped
 `source-map-resolve` pin keeps their CommonJS interface without pulling in
 the flagged URI decoder. Revisit it when the interpreter drops that chain.
-Use `npm audit` in this directory to check the separate lockfile.
+Use `(cd clients/roku && npm audit)` to check the separate lockfile.
 
 ## Before you start
 
@@ -24,27 +36,25 @@ You need:
 
 - A Roku in developer mode (on the remote: Home x3, Up x2, Right, Left, Right,
   Left, Right; set a password when asked). Note the IP address it shows.
-- A computer on the same network with Node 20+.
+- A computer on the same network with Node 20 or newer for the standalone
+  channel, plus `unzip`. Use Node 26 or newer for the main repository's npm commands.
 - Your server running, with at least: one movie, one show with two or more
   episodes, one title with two audio tracks, one title with a text subtitle
   track, and (if you use it) live TV with guide data.
-- A phone or browser already signed in to your server.
+- A signed-in browser on a phone or computer. Check that the gateway's
+  `/api/version` returns a `server_id` and `accepting_device_pairs: true`.
 
-Side-load (the address and password stay in your shell or a gitignored
-`clients/roku/.env`; they are never committed):
-
-```sh
-cd clients/roku
-npm ci
-ROKU_HOST=<the Roku's IP> ROKU_PASSWORD=<developer password> npm run deploy
-```
-
-Keep a debug console open while testing; crashes and `signalBeacon` lines
-appear there:
+Set `ROKU_HOST` to the Roku's IP and `ROKU_PASSWORD` to its developer-mode
+password. Use exported shell variables or the ignored `clients/roku/.env` file
+with one `NAME=value` per line. Never commit either value. The [deploy script](scripts/deploy.mjs)
+rebuilds the ZIP before sideloading.
 
 ```sh
-telnet <the Roku's IP> 8085
+(cd clients/roku && npm run deploy)
 ```
+
+Keep the debug console open for crashes and `signalBeacon` lines. With `ROKU_HOST`
+exported in the shell, run `telnet "$ROKU_HOST" 8085`.
 
 Have a stopwatch (a phone is fine). Record results in the tables at the end.
 
@@ -54,12 +64,12 @@ Have a stopwatch (a phone is fine). Record results in the tables at the end.
 |---|---|---|
 | 1.1 | Launch the channel. | Splash (emerald on near-black), then "Enter server address". Console shows `AppDialogInitiate`. |
 | 1.2 | Press OK, type a wrong address (for example `nope.invalid`), choose Connect. | A red line saying it couldn't be reached. No crash. |
-| 1.3 | Enter your real server address without `https://`. | "Link this Roku" with an 8-character code shown as `XXXX-XXXX` and your server's link URL, both readable from the couch. |
+| 1.3 | Enter the gateway host and port. A bare host defaults to HTTPS. Include `http://` explicitly for a local HTTP server. | "Link this Roku" with an 8-character code shown as `XXXX-XXXX` and your server's link URL, both readable from the couch. |
 | 1.4 | Wait and watch the countdown for 20 seconds. | It counts down from about 10:00. |
 | 1.5 | On your phone open the URL, enter the code, approve. | Within about 2 seconds the Roku says "Linked" and shows Home. Console shows `AppDialogComplete` then `AppLaunchComplete`. |
 | 1.6 | Press Home, relaunch the channel. | Goes straight to Home, no code. |
-| 1.7 | (Optional, 10 minutes) Sign out (step 9), reach the code screen, and do not approve. | After the code expires a new code appears by itself, up to three times; then "The code expired" with Get a new code. |
-| 1.8 | On the web, remove this Roku from your devices while the channel is on Home, then open any title. | "This device was signed out" and the code screen. |
+| 1.7 | Optional expiry test. Sign out as in 10.6 and leave the code unapproved. | The first renewal takes about 10 minutes. After three automatic renewals, the fourth code expires at about 40 minutes. Expect “The code expired” and **Get a new code**. Request and approve a fresh code to return to Home. |
+| 1.8 | On the web, remove this Roku from your devices while the channel is on Home, then open any title. | “This device was signed out” and the code screen. Approve the new code before continuing. |
 
 ## 2. Home
 
@@ -135,7 +145,7 @@ Have a stopwatch (a phone is fine). Record results in the tables at the end.
 | 9.3 | OK on a programme, Watch. Stopwatch from OK to picture. | **Record tune seconds.** Picture and sound; bar shows LIVE. |
 | 9.4 | Watch 10 minutes. | **Record stalls** (count of "Buffering ..." after the first picture). |
 | 9.5 | Back, tune a second channel. | Plays; the first stream is released (your server's sessions view shows one live stream for this Roku). |
-| 9.6 | As an admin with DVR enabled: OK on a programme that has not ended, Record this programme. | "Recording scheduled." It appears in the web's recordings list. A member who is not an admin does not see Record. |
+| 9.6 | With DVR enabled and admin controls authorized on this Roku, press OK on a programme that has not ended and choose **Record this programme**. | “Recording scheduled.” Check the web recordings list. A Roku paired without admin controls should hide Record, even if an admin approved its link. |
 
 ## 10. Search, deep links, settings
 
@@ -146,8 +156,8 @@ Have a stopwatch (a phone is fine). Record results in the tables at the end.
 | 10.3 | From your computer: `curl -d '' 'http://<Roku IP>:8060/launch/dev?contentId=movie:<id>&mediaType=movie'` | Channel launches straight into that movie. Back goes to its detail page, Back again to Home. |
 | 10.4 | With the channel open: `curl -d '' 'http://<Roku IP>:8060/input?contentId=show:<id>&mediaType=series'` | Jumps to that show's page without relaunching. |
 | 10.5 | Same with `contentId=episode:<id>&mediaType=episode` and `contentId=live:<streamId>&mediaType=live`. | Plays the episode / tunes the channel. |
-| 10.6 | Settings, Sign out of this Roku, Continue. | Code screen; the web's device list no longer shows this Roku. |
-| 10.7 | Settings, Change server. | Asks for a server address again. |
+| 10.6 | While online, choose Settings → Sign out of this Roku → Continue. | The code screen appears. Verify that the web device list no longer shows this Roku. Local sign-out alone can still succeed offline. |
+| 10.7 | On the code screen, choose **Change server**. To test the signed-in path separately, pair again and use Settings → Change server → Continue. | Both paths return to the server address prompt. |
 
 Find ids for 10.3 to 10.5 in the web app's address bar or the server's API.
 
@@ -178,7 +188,7 @@ Live: tune seconds for three channels, and stalls in 10 minutes for each.
 
 Also note, for anything that went wrong: the step number, the Roku model and
 OS version (Settings, System, About), and the last 30 lines of the debug
-console.
+console. Remove link codes, private addresses and token-bearing URLs before sharing.
 
 ## Before a store submission
 

@@ -1,9 +1,15 @@
+<div align="center">
+
 # Family-filter analyzer
 
-An offline tool that reads a film and its subtitles and writes a **marks
-document**: a list of time spans where a player may *skip* (violence, sex,
-flashing lights) or *mute* (language). The marks are uploaded to the server;
-each person's own filter settings decide which of them apply during playback.
+<em>Review the proposed cuts. Keep the film intact.</em>
+
+</div>
+
+Analyze a movie or episode offline to produce a JSON **marks document**.
+It proposes spans to skip (violence, sex or flashing lights) or mute
+(language). Upload is separate. The server sends players only approved
+marks, and each viewer's filter settings decide which ones apply.
 
 ## The product rule
 
@@ -18,60 +24,135 @@ Run it on a spare computer, not on the media server.
 
 ## Two versions
 
-`analyze.py` runs version 2 (`analyzer_version` 0.2.0) unless told otherwise. It
-is described under [Version 2](#version-2) below and checks all four categories.
-It needs the v2 requirements and model files, and says so if they are missing.
-
-`analyze.py --analyzer v1` is the first version: subtitle words, the flash test,
-and a CLIP baseline with guessed thresholds (`--visual-detector clip-zs`). It is
-kept as the comparison baseline, and it runs without any model files.
+- **Version 2** is the `analyze.py` command's default (`analyzer_version`
+  `0.2.0`). It requests all three detectors, covering four categories.
+  Read [Version 2](#version-2) for the model passes and their limits.
+- **Version 1** (`--analyzer v1`, `0.1.0`) defaults to `flashing,language`.
+  This comparison baseline needs no models unless you add the `visual`
+  detector. That uses CLIP with estimated thresholds by default.
+  The Python function `analyze.analyze()` runs v1. Use `pipeline.analyze()`
+  for v2.
 
 ## Requirements
 
-- Python 3 (developed and tested on 3.13), `numpy` (`pip install -r requirements.txt`)
-- `ffmpeg` and `ffprobe` on `PATH`
-- optional, for the picture detectors: `onnxruntime`
-  (`pip install -r requirements-visual.txt`) and the CLIP model files
-  (`python3 clip_zs.py --download`, about 600 MB, not part of this repository)
+Use Python 3 (developed and tested on 3.13) with ffmpeg and ffprobe on
+`PATH`. From the repository root, switch to the tool directory. In an
+active virtual environment, install v2 and fetch its five models once.
 
-- for v2: `pip install -r requirements-v2.txt` and
-  `python3 model_files.py --download` (about 950 MB, not part of this repository)
+```sh
+cd tools/family-filter
+python3 -m pip install -r requirements-v2.txt
+python3 model_files.py --download
+```
+
+Look for five `ready` lines. The downloader estimates about 1.6 GB for all
+models. It uses `FAMILY_FILTER_MODELS` or the `family-filter` directory in
+`XDG_CACHE_HOME` (default `~/.cache`). Pass `--models DIR` to point v2 at
+another model root. Model files are separate from this repository.
+
+For the v1 baseline alone, install NumPy with
+`python3 -m pip install -r requirements.txt`. To add v1 picture detection,
+also install `python3 -m pip install -r requirements-visual.txt` for
+ONNX Runtime and run `python3 clip_zs.py --download` (about 600 MB).
+Use `FAMILY_FILTER_MODEL_DIR` or `--model-dir` for that CLIP model.
 
 ## Use
 
+Stay in `tools/family-filter`. Set `FILM` to the input path and `TITLE_ID`
+to the movie's numeric ID in media-core. Use `--media-kind episode` and
+the episode's ID for an episode. Choose unused output paths. The example
+writes marks and the list of shot boundaries in the current directory.
+
 ```sh
-# 1. analyze (all four categories)
-python3 analyze.py FILM.mkv --media-kind movie --media-id 12 -o marks.json \
-    [--subs FILM.srt] [--detectors flashing,language,visual] [--shots-out shots.json]
-
-# 2. look at the result against hand-made labels (optional)
-python3 score.py marks.json labels.json --filters all --shots shots.json --cues FILM.srt
-
-# 3. send it to the server (administrator credential, from the environment)
-FAMILY_FILTER_SERVER=https://<your server> FAMILY_FILTER_TOKEN=<device token> \
-    python3 upload.py marks.json            # add --dry-run to check without sending
+python3 analyze.py "${FILM:?Set FILM to the input path}" --media-kind movie \
+  --media-id "${TITLE_ID:?Set TITLE_ID to the media-core ID}" \
+  -o marks.json --shots-out shots.json
 ```
 
-`--media-kind` / `--media-id` are the title's identifiers in media-core.
-Without `--subs`, an embedded text subtitle track is extracted (English
-preferred, `--subs-language` to change). Picture subtitles (PGS, VobSub) cannot
-be read. Without usable subtitles, version 2 listens to the soundtrack and sets
-`by_ear`, so viewers are told to expect some misses; version 1 leaves
-`language` out of `checked`, and the server then shows it as not checked.
+Check `checked` and any notes on stderr before interpreting an empty
+`marks` list. Use `--detectors flashing,language,visual` to request all
+three detectors explicitly. The list replaces the defaults.
 
-`upload.py` replaces every *detected* mark of that title; marks added by hand
-on the server are kept. It has no default server. It reads
-`FAMILY_FILTER_TOKEN` (a device bearer token) or `FAMILY_FILTER_SESSION` (the
-value of the `eex.session` browser cookie; the server's own origin is sent as
-`Origin`, which the gateway requires for cookie-authenticated writes). The
-credential must belong to an administrator.
+- Supply English SRT or WebVTT with `--subs FILM.srt`. Without it the
+  analyzer prefers an embedded English text track. `--subs-language`
+  changes track preference. The language detector still expects English.
+  It ignores forced tracks and other language tags, and cannot read
+  picture subtitles (PGS or VobSub).
+- With usable subtitles but no English soundtrack, v2 mutes whole cues.
+  Without usable subtitles, v2 tries to transcribe an English or untagged
+  soundtrack. A usable transcript sets `by_ear` to warn of possible misses.
+  Otherwise v2 omits `language` from `checked`. V1 needs usable subtitles.
+- For an optional comparison with hand-made labels, provide `labels.json`
+  with a `labels` array. Each label needs `category`, `level`, `start_ms` and
+  `end_ms`. Remove `--cues FILM.srt` if no subtitle file is available.
+
+```sh
+python3 score.py marks.json labels.json --filters all --shots shots.json --cues FILM.srt
+```
+
+**Before uploading**, set `FAMILY_FILTER_SERVER` to the server base URL or
+pass `--server`. There is no default. Use HTTPS. Plain HTTP is refused off
+loopback unless you explicitly pass `--allow-http`. Redirects are refused.
+Set exactly one administrator credential in the environment, either
+`FAMILY_FILTER_TOKEN` (a device bearer token) or `FAMILY_FILTER_SESSION`
+(the `eex.session` cookie value). Cookie requests also send the server's
+own origin as `Origin`.
+
+```sh
+python3 upload.py marks.json --dry-run
+```
+
+The dry run builds the request locally and checks the document and settings.
+It cannot verify access or the title ID on the server. Confirm the destination
+and title before running `python3 upload.py marks.json` to send the PUT.
+
+- **Reanalysis** replaces unreviewed detected marks for the title and
+  clears category sign-offs. Manual marks and reviewed detections survive,
+  including rejections. A reviewed detection in the same category suppresses
+  a new one if it covers at least half the new span. Despite the upload
+  message's wording, `replaced` counts new marks stored.
+- **Automatic approval** applies only to detected language marks. Violence, sex
+  and flashing start as suggestions. An administrator must approve individual
+  marks for playback and sign off each category for it to appear as checked.
+  Sign-off requires a decision on every suggestion in that category.
+- **A different cut** can invalidate timings. When the current file's known
+  duration differs by more than five seconds, the server returns no marks
+  and shows the title as unchecked.
+
+<details>
+<summary>Which proposed marks reach a viewer?</summary>
+
+```mermaid
+%%{init: {"flowchart": {"defaultRenderer": "elk"}} }%%
+flowchart TD
+  film[("Original film")] --> analysis{{"Analyze offline"}}
+  analysis --> file["Marks JSON"]
+  file -->|"Separate upload"| approved{"Mark approved?"}
+  approved -->|"No"| hold["Keep out of playback"]
+  approved -->|"Yes"| filter{"Viewer filter applies?"}
+  filter -->|"No"| unchanged["Continue playback"]
+  filter -->|"Yes"| action["Skip the span or mute the audio"]
+  classDef source fill:#3a2a4a,stroke:#ff00aa,color:#e0e0e0
+  classDef service fill:#1a1a2a,stroke:#8888cc,color:#e0e0e0
+  classDef decision fill:#3a3a1a,stroke:#ffcc00,color:#e0e0e0
+  classDef gateway fill:#1a3a2a,stroke:#00ff88,color:#e0e0e0
+  class film source
+  class analysis,file,hold service
+  class approved,filter decision
+  class unchanged,action gateway
+```
+
+</details>
 
 ## Output
+
+Example from v1 with the visual detector enabled. V1 omits `by_ear`.
+Version 2 includes that boolean and uses `fusion-v2` for scene marks.
 
 ```json
 { "media_kind": "movie", "media_id": 12, "analyzer_version": "0.1.0",
   "duration_ms": 5400000, "analysis_secs": 812.4,
-  "by_ear": false, "checked": ["flashing", "sex", "violence"],
+  "checked": ["flashing", "sex", "violence"],
   "marks": [ { "category": "violence", "level": 3, "start_ms": 61200, "end_ms": 75840,
                "action": "skip", "confidence": 0.91, "detector": "clip-zs", "note": "..." } ] }
 ```
@@ -82,24 +163,32 @@ moderate, 3 strong. For flashing, 3 = exceeds the WCAG 2.3.1 threshold and
 
 ## Version 2
 
+With the same film and ID, supply a separate SRT file and set the default
+thread count explicitly.
+
 ```sh
-python3 analyze.py --analyzer v2 FILM.mkv --media-kind movie --media-id 12 \
-    -o marks.json [--subs FILM.srt] [--shots-out shots.json] [--threads 2]
+python3 analyze.py --analyzer v2 "$FILM" --media-kind movie --media-id "$TITLE_ID" \
+  -o marks-v2.json --subs FILM.srt --shots-out shots-v2.json --threads 2
 ```
 
-One decode writes tiny copies of every frame (for shots and flashing) and two
-larger frames a second to a temporary file (for the picture models), which is
-deleted at the end. The film itself is only read.
+A single video decode feeds small frames to shot and flash detection, up
+to `--max-fps` (60 by default). When visual detection is enabled, it also
+saves two larger frames per second in a temporary file and removes it at
+the end. The picture models score a subset of those frames. The film
+itself is only read.
+
+<details>
+<summary>Inspect the model passes, measured accuracy and the failed sealed scene test</summary>
 
 | File | Purpose |
 |---|---|
 | `pipeline.py` | Runs the passes below and builds the document. |
 | `shots_net.py` | Shot boundaries with TransNet V2: hard cuts, dissolves, fades. A dissolve has a start and an end; a skip begins at the start and ends at the end. |
-| `flashing.py` (`tight`) | The same test and levels as v1; a mark now runs from the first to the last flash transition instead of covering the whole counting window. |
-| `speech.py` | Word-level mutes. With English subtitles, they say what was said and the speech model says when; a word it cannot place mutes the whole cue. Without subtitles the soundtrack is transcribed. Edges go to the quietest nearby moment. |
-| `sound.py` | Gunfire, explosions, screams, blows, once a second. Evidence only. |
-| `picture.py` | CLIP ViT-L/14 against groups of prompts, and a small nudity classifier, on two frames or more per shot, black bars removed, two overlapping crops for wide films. |
-| `fusion.py`, `fusion_weights.json` | Two small logistic regressions per category over seven named values per shot, then neighbouring shots are joined. Every mark's note names what drove it. |
+| `flashing.py` (`tight`, `together`) | Looks for synchronized transitions or opposing patterns and marks the span from the first to the last flash transition. |
+| `speech.py` | Times English subtitle words against audio or transcribes speech. A word it cannot place mutes the whole cue. Edges go to the quietest nearby moment. |
+| `sound.py` | Scores gunfire, explosions, screams and blows in two-second windows a second apart. Provides evidence for violence. |
+| `picture.py` | Scores one frame per four seconds or fraction thereof, up to three per piece. CLIP ViT-L/14 and a nudity classifier use the active picture, with two overlapping crops for wide films. |
+| `fusion.py`, `fusion_weights.json` | Splits long shots into equal pieces of at most 12 s. Two logistic regressions per category use four violence features or three sex features. Runs expand to whole shots and each mark gets an explanatory note. |
 | `fit_fusion.py` | Refits the weights from labelled films. |
 | `model_files.py` | Pinned model downloads with SHA-256 checks. |
 
@@ -251,14 +340,19 @@ Film-seconds analyzed per wall-clock second:
 A two-hour film takes one and a half to three hours. Memory: 1.1 GB for the
 picture passes alone; the speech model adds more.
 
+</details>
+
 ## What each part of version 1 does
+
+<details>
+<summary>Review flashing, language and optional visual detection in version 1</summary>
 
 | File | Purpose |
 |---|---|
 | `shots.py` | Hard-cut detection from 64-px-wide frames: colour histograms over a 2x2 grid, a cut must stand out from its calmer side and persist for three frames. Dissolves, fades and wipes are not detected. |
 | `flashing.py` | WCAG 2.3.1 general-flash and red-flash test, every frame, on a 16 px grid of the film fitted to 1024x768; fails when more than three flashes per second cover more than 25 % of any 341x256 px block. Marks are padded 250 ms and moved onto a shot boundary within 500 ms. |
 | `language.py`, `lexicon.py` | Swear-word matching on SRT / WebVTT with a three-tier word list. |
-| `visual.py` | Frame sampling (2 fps), smoothing, hysteresis, outward snapping to a shot boundary within 2 s; any scorer with `score(frames)` plugs in. |
+| `visual.py` | Samples at 2 fps by default, smooths scores, applies hysteresis and snaps outward to shot boundaries within 2 s. A `FrameScorer` supplies `name`, `input_size`, `thresholds` and `score(frames)`. |
 | `clip_zs.py` | The baseline scorer: CLIP ViT-B/32 zero-shot against fixed text prompts. |
 | `analyze.py` | The command above. One full-rate decode feeds shots and flashing; the picture detector makes a second pass. |
 | `score.py` | Strong-moment recall, wrong cuts, edge quality and film removed, per category and overall. |
@@ -333,14 +427,18 @@ mute what it cannot name.
 
 ### Violence and sex (optional, `--detectors visual`)
 
-The baseline compares two frames per second with fixed text prompts
-(violence, gore, nudity, sex, and many neutral scenes) using CLIP. Treat it as
-a starting point for measurement:
+The v1 baseline compares two frames per second with fixed text prompts
+(violence, gore, nudity, sex and many neutral scenes) using CLIP. Its
+`FrameScorer` accepts batches of square RGB frames as `uint8` arrays and
+returns per-frame scores from 0 to 1 for `violence` and `sex`. Optional
+`violence.strong` and `sex.strong` scores drive the level 3 threshold.
+Treat this baseline as a starting point for measurement.
 
-- The prompts, the similarity gate and the thresholds are first guesses. They
-  were spot-checked only against a handful of ordinary photographs (to see
-  that those stay clean); they have never been run against known violent or
-  sexual footage. Recall is unknown.
+- The prompts, similarity gate and thresholds were first guesses, initially
+  spot-checked against a handful of ordinary photographs. The later
+  [scene comparison](#what-was-measured-scenes) and
+  [sealed test](#sealed-test-scenes-did-not-pass) cover limited material.
+  Recall outside those samples is unknown.
 - It sees single frames at 224 px: no motion, no sound, no context. Implied
   violence, off-screen events and anything that happens between samples are
   invisible to it. Wide films are squeezed and centre-cropped; the edges of
@@ -350,6 +448,8 @@ a starting point for measurement:
 
 `visual.DoubleScorer` is a deterministic stand-in used by the tests. It is not
 a detector.
+
+</details>
 
 ## Speed
 
@@ -368,6 +468,8 @@ An idle machine will be faster; these are the numbers that were measured, not
 a promise.
 
 ## Tests
+
+Run the tests from the repository root in the same Python environment.
 
 ```sh
 python3 -B -m unittest discover -s tools/family-filter/tests -p 'test_*.py' -v

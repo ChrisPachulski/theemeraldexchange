@@ -1,4 +1,4 @@
-// Typed error envelope for backend responses. The Hono routes return
+// Typed error envelope for backend responses. The Rust gateway returns
 // JSON bodies like { error: 'insufficient_disk_space', free_bytes: ...,
 // threshold_bytes: ... } or { error: 'forbidden', reason: 'admin_only' }
 // for non-2xx responses. ApiError preserves those fields so the UI can

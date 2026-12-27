@@ -2,12 +2,20 @@
 
 An 8-second, 180p H.264 (baseline) video-only rendition plus two AAC-LC
 audio renditions (English: 440 Hz tone, French: 880 Hz tone) behind one
-master playlist. Used by the TV journeys (`tests/tv/*.journey.spec.ts`) to
-switch audio tracks with a remote: hls.js exposes the renditions as audio
-tracks, which fills the player's Audio menu.
+master playlist. The [TV test](../../tv/tv.journey.spec.ts) switches tracks
+with a remote. The [mock server](../../tv/fixtures.ts) serves the renditions
+that hls.js exposes in the player's Audio menu.
 
-Generated once and committed (lavfi synthetic sources only, no third-party
-content; ffmpeg 6.1):
+With dependencies and Chromium [installed](../../../clients/README.md),
+run the track switch from the repository root.
+
+```sh
+npm run test:tv -- tv.journey.spec.ts --grep 'switch the audio track'
+```
+
+The files were generated once with ffmpeg 6.1 using only synthetic lavfi
+sources. To reproduce them, use a disposable checkout. The command overwrites
+the committed files.
 
 ```sh
 cd tests/fixtures/hls-alt-audio

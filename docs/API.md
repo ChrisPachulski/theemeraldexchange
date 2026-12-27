@@ -1,30 +1,84 @@
+<div align="center">
+
 # API reference
 
-The [gateway router](../crates/gateway/src/app.rs) and [authentication router](../crates/auth/src/lib.rs)
-define the public API. Tables use `:id` for a path parameter. Service routes,
-feature flags and member policy determine which operations are available.
+<em>Start with what the client needs to do. Check who can make the request before wiring it up.</em>
+
+</div>
+
+This reference covers the v0.11.0 [gateway](../crates/gateway/src/app.rs) and
+[authentication routes](../crates/auth/src/lib.rs). Tables use `:id` for a path
+parameter. Availability depends on the server's features and the caller's role.
+
+| Task | Routes and guidance |
+|---|---|
+| Connect a client | [Access](#reading-the-access-column) · [Browser and native requests](#browser-and-native-requests) · [Health and limits](#apihealth-apilimits) · [Version](#apiversion) · [Setup and sign-in](#apiauth) · [Current user](#apime) |
+| Manage access | [Link a device](#apiauthdevicelink) · [Plex pairing](#apiauthdevice) · [Devices](#apidevices-apiadmindevices) · [Account](#apiaccount) · [Invites and members](#apiadmininvites-apiadminmembers) · [User policies](#apiusers-apiuserspolicies-apiuserssubpolicy) · [My policy](#apipolicy) |
+| Find something to watch | [Search](#apisearch) · [TMDB](#apitmdb) · [Ratings](#apiratings) · [Suggestions](#apisuggestions) · [Tonight](#apitonight) · [Feedback](#apifeedback) · [Watchlist](#apiwatchlist) |
+| Browse and play | [Library](#apimedia) · [Watch history](#watch-history) · [Subtitles](#subtitle-availability) · [Family filters](#what-a-player-needs-for-family-filters) · [HLS sessions](#apitranscode) · [SyncPlay](#apisyncplay) · [Plex](#apiplex) |
+| Watch and record live TV | [IPTV and tuners](#apiiptv) · [DVR](#apidvr) · [Native clients](#antenna-and-recording-for-native-clients) · [Error codes](#error-codes) |
+| Request and download | [Sonarr](#apisonarr) · [Radarr](#apiradarr) · [SABnzbd](#apisab) · [Grabs](#apigrabs) · [Notifications](#apinotifications) |
+| Manage integrations | [Updates](#apiadminupdates) · [Settings](#apisettings) · [Usage](#apiusage) · [Recommender](#apirecommender) · [Telemetry](#apitelemetry) · [SPA fallback](#spa-fallback) |
 
 ## Reading the access column
 
 - **Public** routes can be used before sign-in. A route can still validate
   a claim, nonce, origin or rate limit.
-- **Session** accepts an encrypted browser cookie or a device bearer. When a
-  request presents a bearer, [the server checks that credential](../crates/auth/src/reconcile.rs)
-  and rejects it if invalid. The cookie is used only for requests without a bearer.
-- **Admin** additionally requires the current administrator role.
-- **Section** checks the member's access to live TV, downloads or requests.
-  **Rating cap** restricts which titles the member can play.
+- **Session** accepts an encrypted browser cookie or a device bearer.
+  [The server checks the bearer first](../crates/auth/src/reconcile.rs).
+  An invalid bearer fails even when the request also carries a valid cookie.
+- **Admin** requires an administrator session. Section and rating restrictions
+  do not apply to admins. A paired device can have a lower role than its owner.
+- **Section** checks access to live TV (`live`), downloads (`downloads`) or
+  requests (`arr`).
+- **Rating cap** checks the title's certification. Under a cap, unknown ratings
+  block playback. Music tracks and audiobooks are exempt.
+- **Uncapped** means any rating cap blocks the operation because the catalog
+  has no certification.
 - **Stream token** authorizes a particular resource or session for playback.
   Keep the entire URL private.
-- **Shared secret** identifies a service integration.
+
+Before the first owner claims the server, the gateway allows `/api/health`,
+`/api/setup/status` and `/api/setup/claim`. `GET /api/version` returns only
+`{ release }`. Other API requests that reach the ownership check return
+`503 server_unclaimed`. The tables below describe a claimed server.
+
+<details>
+<summary>Which identity does a session route use on a claimed server?</summary>
+
+```mermaid
+%%{init: {"flowchart": {"defaultRenderer": "elk"}} }%%
+flowchart TD
+  req["Request to a session route"] --> bearer{"Device bearer supplied?"}
+  bearer -->|"Yes"| valid{"Valid bearer?"}
+  valid -->|"No"| refuse["Authentication fails"]
+  valid -->|"Yes"| device["Use the paired device identity"]
+  bearer -->|"No"| cookie{"Valid session cookie?"}
+  cookie -->|"No"| refuse
+  cookie -->|"Yes"| member["Use the browser identity"]
+  device --> policy["Check role and route policy"]
+  member --> policy
+  classDef request fill:#2a4858,stroke:#00f0ff,color:#e0e0e0
+  classDef decision fill:#3a3a1a,stroke:#ffcc00,color:#e0e0e0
+  classDef gateway fill:#1a3a2a,stroke:#00ff88,color:#e0e0e0
+  classDef service fill:#1a1a2a,stroke:#8888cc,color:#e0e0e0
+  class req request
+  class bearer,valid,cookie decision
+  class device,member,policy gateway
+  class refuse service
+```
+
+</details>
 
 ## Browser and native requests
 
-[The origin middleware](../crates/auth/src/csrf.rs) protects writes that can
-carry browser credentials. Native sign-in and device-link bootstrap requests
-follow the explicit routes defined there. Link approval requires an existing
-session. The suggestions route also checks the origin on reads because it can
-update recommendation history.
+[The origin middleware](../crates/auth/src/csrf.rs) checks browser writes
+against the request host or `ALLOWED_ORIGINS`. Bearer-only requests and
+token-only writes to a transcoder session can omit `Origin`. The middleware
+lists which native sign-in and device-link requests can start without cookies
+or an origin. Link approval requires a session. Reads of `/api/suggestions`
+can update history, so they require a trusted origin unless the request uses
+a bearer alone.
 
 ## /api/health, /api/limits
 
@@ -33,9 +87,37 @@ update recommendation history.
 | Method | Path | Auth | Purpose |
 |---|---|---|---|
 | GET | `/api/health` | public | Gateway liveness. Checks `server.db` and returns 503 on database failure. Downstream services have separate checks. |
-| GET | `/api/limits` | public (session optional) | Configured limits/feature flags the SPA needs pre-login (min free space, size caps, which integrations are configured). Two fields (`defaultSonarrRootFolderPath`, `defaultRadarrRootFolderPath`) are withheld unless a session is present. `accountDeletionEnabled: true` advertises `DELETE /api/account/self` to the Apple app. `themeMusicEnabled` is false without media-core or with `THEME_MUSIC_DISABLED=1`; the Apple app hides its Theme music setting then. `originalDecoders` lists the formats (`dts`, `dtsUnpublished`, `truehd`, `dolbyVision7`) the Apple app may decode itself when it plays an original file; it is absent unless `ORIGINAL_DECODERS` names some. `roomCorrection: true` is there only with media-core and `ROOM_CORRECTION_ENABLED=1`: `/api/media/room/*` works then (crates/room-correction/README.md). `dts` alone covers what the published DTS standard gives; `dtsUnpublished` adds the parts it leaves out, which most films need. `useLocalRecommender` is true when `USE_LOCAL_RECOMMENDER=1` is active, and local ranking takes precedence over external ranking. `externalRankingEnabled` is true only when `USE_LOCAL_RECOMMENDER` is off and the operator explicitly set `ALLOW_EXTERNAL_RANKING=1`, and is false or omitted otherwise. Clients require both `useLocalRecommender === false` and `externalRankingEnabled === true` before enabling paid key setup, replacement, automatic migration of a subject-scoped key or paid personalized ranking. |
+| GET | `/api/limits` | public (cookie optional) | Minimum free space, size caps, configured integrations and client feature flags. The root folder paths require a valid session cookie. |
+
+Read the flags before offering the corresponding controls.
+
+- `defaultSonarrRootFolderPath` and `defaultRadarrRootFolderPath` are `null`
+  without a valid cookie or a configured path. A device bearer alone does not
+  reveal them.
+- `iptvEnabled`, `dvrEnabled` and `mediaEnabled` report which services the
+  gateway exposes. `musicEnabled` and `youtubeEnabled` also require the
+  corresponding library paths. `accountDeletionEnabled: true` advertises
+  `DELETE /api/account/self` to the Apple app.
+- The Apple app hides its Theme music setting when `themeMusicEnabled` is
+  false (no media-core or `THEME_MUSIC_DISABLED` set to `1` or `true`).
+  `roomCorrection: true` appears only with media-core and
+  `ROOM_CORRECTION_ENABLED` set to `1` or `true`. See
+  [room correction](../crates/room-correction/README.md).
+- `originalDecoders` lists the original-file formats the Apple app may decode
+  (`dts`, `dtsUnpublished`, `truehd`, `dolbyVision7`). It is absent unless
+  `ORIGINAL_DECODERS` enables at least one. `dts` covers the published standard.
+  `dtsUnpublished` also permits decoding extensions outside that standard.
+- `useLocalRecommender` is true with `USE_LOCAL_RECOMMENDER=1` and takes
+  precedence over external ranking. The gateway includes `externalRankingEnabled`
+  only when local ranking is off and `ALLOW_EXTERNAL_RANKING=1`. Clients require
+  both `useLocalRecommender === false` and `externalRankingEnabled === true`
+  before offering paid key setup, replacement, automatic migration of a
+  subject-scoped key or paid personalized ranking.
 
 ## /api/auth
+
+<details>
+<summary>Discover providers, check setup, sign in and end a session</summary>
 
 [Apple and Google](../crates/auth/src/signin.rs) · [WorkOS](../crates/auth/src/workos.rs) · [Plex](../crates/auth/src/plex/signin.rs) · [Logout](../crates/auth/src/lib.rs)
 
@@ -43,25 +125,27 @@ update recommendation history.
 |---|---|---|---|
 | GET | `/api/auth/plex/config` | public | Non-secret `X-Plex-Client-Identifier` + product label so the SPA can create a Plex PIN in the browser. |
 | GET | `/api/auth/methods` | public | Which login providers this install has configured (plex/apple/google/workos booleans). |
-| GET | `/api/setup/status` | public | `{ claimed, local }`: whether the server has an owner, and whether name-and-password sign-in is offered. An unclaimed server answers `503 server_unclaimed` on every other `/api` path except `/api/health`. |
-| POST | `/api/setup/claim` | claim code | First-run only. `{ code, username, password }` with the one-time code from the server's console or its `claim-code` file creates the owner (a `local:` admin) and sets the session cookie. `403 invalid_code`/`code_expired`, `429 claim_locked` after 5 wrong codes, `410 already_claimed` for good once the server has an owner (always, when `ADMIN_SUBS` is set). |
-| POST | `/api/auth/local/login` | public | `{ username, password }` for a local account; sets the session cookie. `401 invalid_credentials`, 5 tries a minute per name. `404` when local accounts are off (a provider is configured and no local account exists). |
-| POST | `/api/auth/local/signup` | invite | `{ inviteCode, username, password }`: redeems an invite into a new local account. `403` with the invite reason, `409 username_taken`. Same `404` rule as login. |
-| POST | `/api/auth/plex/check` | public (CSRF-gated; mints the session) | Poll a Plex PIN; on success, verify identity, run the shared invite/members authZ gate, optionally auto-admit via Plex-server-share, and set the session cookie. |
-| GET | `/api/auth/apple/nonce` | public (apple rate-limit bucket) | Issue a single-use, five-minute nonce for the native device-pair Sign in with Apple flow: the app gives Apple its SHA-256 hex and returns the raw value with the token. 503 when SIWA is not configured. |
-| POST | `/api/auth/apple` | public (native-bootstrap CSRF exemption) | Verify a Sign in with Apple identity token against Apple's JWKS, run the shared authZ gate, then either mint a device-token Bearer (device-pair body) or set a session cookie. A device-pair body must carry a server-issued `nonce` (400 `invalid_nonce` otherwise; the nonce is burned on first use); browser sign-ins keep the client-chosen nonce. |
-| POST | `/api/auth/google` | public (native-bootstrap CSRF exemption) | Same as `/apple` for Google Sign-In identity tokens. |
+| GET | `/api/setup/status` | public | `{ claimed, local }` reports whether the server has an owner and whether it offers name-and-password sign-in. Before claim, `local` is false. |
+| POST | `/api/setup/claim` | public + claim code | Send `{ code, username, password }` using the one-time code from the console or `claim-code` file. Creates the first local admin and sets the session cookie. Wrong or expired codes return `403 invalid_code` or `403 code_expired`. Five wrong attempts replace the code and lock claiming for ten minutes (`429 claim_locked`). Once claimed, including when `ADMIN_SUBS` names an owner, the route returns `410 already_claimed`. |
+| POST | `/api/auth/local/login` | public | Send `{ username, password }` to set the session cookie. Invalid credentials return `401 invalid_credentials`. The limit is five tries per minute per name. Returns `404` when a provider is configured and no local accounts exist. |
+| POST | `/api/auth/local/signup` | public + invite | Send `{ inviteCode, username, password }` to create a local account. `403` with the invite reason, `409 username_taken`. Same `404` rule as login. |
+| POST | `/api/auth/plex/check` | public (origin check) | Poll a Plex PIN. On success, verify identity, check membership or the invite, optionally admit users through a Plex server share and set the session cookie. |
+| GET | `/api/auth/apple/nonce` | public, Apple rate limit | Get a single-use, five-minute nonce for native Apple pairing. Send its SHA-256 hex digest to Apple and the raw value back with the identity token. Returns `503` if Apple sign-in is disabled. |
+| POST | `/api/auth/apple` | public (native bootstrap) | Verify the Apple identity token against Apple's JWKS and check membership. Browser sign-in uses a client-chosen nonce and sets a cookie. Device pairing consumes a server-issued `nonce` on first use and returns a device bearer. A missing or invalid pairing nonce gives `400 invalid_nonce`. |
+| POST | `/api/auth/google` | public (native bootstrap) | Verify `identityToken` or `idToken` and check membership, then set a cookie or issue a device bearer. Google sign-in accepts an optional `nonce` and compares it as sent. |
 | GET | `/api/auth/workos/start` | public | Parks a CSRF nonce (+ optional invite code) in a short-lived HttpOnly cookie and redirects to the WorkOS AuthKit hosted login page. |
 | GET | `/api/auth/workos/callback` | public | Exchanges the WorkOS authorization code, verifies the state cookie, runs the shared authZ gate, sets the session cookie, redirects back to the SPA. |
 | POST | `/api/auth/workos/email/start` | public | Request an email sign-in code. |
 | POST | `/api/auth/workos/email/verify` | public | Verify the email code and check membership. |
-| POST | `/api/auth/workos/native/start` | public | Native (Apple app) WorkOS PKCE flow: mints a state nonce and returns the AuthKit URL for an in-app `ASWebAuthenticationSession`. |
-| POST | `/api/auth/workos/native` | public | Exchanges the PKCE code + verifier, runs the shared authZ gate, mints a device-token Bearer. |
+| POST | `/api/auth/workos/native/start` | public (native bootstrap) | Create a state nonce and return the AuthKit URL for the Apple app's PKCE flow in `ASWebAuthenticationSession`. |
+| POST | `/api/auth/workos/native` | public (native bootstrap) | Exchange the PKCE code and verifier, check membership and issue a device bearer. |
 | POST | `/api/auth/logout` | public (reads the cookie if present) | Best-effort Plex sign-out, then clears the session cookie. |
 
 [WorkOS](../crates/auth/src/workos.rs) supports hosted and email sign-in.
 The [membership decision](../crates/auth/src/signin.rs) checks whether the
 identity is allowed or can redeem the supplied invite.
+
+</details>
 
 ## /api/auth/device/link
 
@@ -74,31 +158,37 @@ subject when applicable. A consumed code cannot be reused.
 
 | Method | Path | Auth | Purpose |
 |---|---|---|---|
-| POST | `/api/auth/device/link/start` | public | The server issues a link code and returns its verification URL, lifetime and polling interval. |
-| POST | `/api/auth/device/link/inspect` | session (cookie/bearer) | Body `{code}`. What the code would sign in: `{device_name, device_platform, age_secs, expires_in, same_network}`, the last `yes`, `no` or `unknown` (always `unknown` for a code a web page other than the site's own asked for, which includes the packaged TV apps). Changes nothing. The name and platform are the device's own claims, so show them as such before approving. Errors as for claim. |
-| POST | `/api/auth/device/link/claim` | session (cookie/bearer) | Body `{code, typed, allow_admin}`. Approve this device as the signed-in member. `allow_admin: true` from an admin session lets the device use admin routes; otherwise it is a plain member whatever the member's role is. Unless `same_network` is `yes`, `typed` must be true, meaning the member typed the code off the device's screen rather than arriving with it in a link or QR; otherwise 403 `confirm_required`. A bearer caller that omits `typed` passes for now, and one that omits `allow_admin` hands on its own role, for apps that predate the fields. |
-| POST | `/api/auth/device/link/poll` | public | Device polls the code; once claimed, mints a device-token Bearer identical in shape to the Plex device-pair path. |
+| POST | `/api/auth/device/link/start` | public | Send `{ device_id, device_name, device_platform }` to get `{ code, verify_url, expires_in, interval }`. |
+| POST | `/api/auth/device/link/inspect` | session | Send `{ code }` for `{ device_name, device_platform, age_secs, expires_in, same_network }` without approving. `same_network` is `yes`, `no` or `unknown`. Requests from other web origins, including packaged TV apps, give `unknown`. |
+| POST | `/api/auth/device/link/claim` | session | Send `{ code, typed, allow_admin }` to approve the device. For a current client, set `typed: true` when `same_network` is not `yes` or the claim returns `403 confirm_required`. An admin can delegate admin controls with `allow_admin: true`. |
+| POST | `/api/auth/device/link/poll` | public | Poll with `{ code, device_id }`. The result can be `pending`, `denied` with a reason, or `authorized` with a device bearer, server ID and user as in Plex device pairing. |
 
-**What an approval sheet has to do (the web panel does; the iPhone sheet needs it).**
+Both `inspect` and `claim` can return `400 invalid_code`, `404 unknown_code`,
+`409 already_claimed` or `410 expired`. For older bearer clients only, an
+omitted `typed` counts as confirmation and an omitted `allow_admin` passes on
+the approving device's role. Cookie clients must opt in explicitly.
 
-1. When a scanned or opened link brings a code, call `inspect` and show the
-   device's name, its type and how long ago it asked. Say "calls itself": the
-   device chose them. `404` with an error other than `unknown_code` means an
-   older server; show the sheet without the details.
-2. If `same_network` is `yes`, one Approve tap is enough: claim with
-   `typed: false`. If it is `no` or `unknown`, do not show the code. Ask the
-   member to type it from the device's screen, compare it with the scanned one,
-   and claim with `typed: true`. Never send `typed: true` for a code that only
-   came from a link. Always send the field: leaving it out is allowed only until
-   the app is updated.
-3. Handle `403 confirm_required` as step 2's typing case (the phone may have
-   changed network since the inspect call).
+**Approving a device**
+
+1. When a scanned or opened link brings a code, call `inspect`. Show the
+   device's name, type and request age. Say "calls itself" because the device
+   supplied the name and type. On `404` with an error other than
+   `unknown_code`, show the approval sheet without details for older servers.
+2. If `same_network` is `yes`, claim on one Approve tap with `typed: false`.
+   For `no` or `unknown`, hide the code. Ask the member to type it from the
+   device's screen, compare it with the scanned one and claim with
+   `typed: true`. Never send `typed: true` for a code that only came from a
+   link. Always send the field.
+3. On `403 confirm_required`, recheck the device and ask the member to type
+   the code if needed. The network may have changed. The
+   [web panel](../src/components/auth/LinkDeviceModal.tsx) returns to code
+   entry after a claim error and inspects the code again on submission.
 4. For an admin, offer "Also allow admin controls on this device", off by
-   default, and always send the answer as `allow_admin`. An Apple TV linked
-   with it off is a plain member; an app that leaves the field out hands on
-   the approving device's own role. Devices linked before this keep the role they had.
-5. Codes live ten minutes. A device polls until `expires_in` runs out, then
-   starts a new code; its new code cancels the old one.
+   default. Always send the answer as `allow_admin`. With this off, the linked
+   device has member access only. Previously linked devices keep their role.
+5. Codes live ten minutes. Poll at the returned interval until `expires_in`
+   runs out, then request a new code. A new code cancels the same device's
+   earlier unclaimed code.
 
 ## /api/auth/device
 
@@ -106,25 +196,38 @@ subject when applicable. A consumed code cannot be reused.
 
 | Method | Path | Auth | Purpose |
 |---|---|---|---|
-| POST | `/api/auth/device/poll` | public (native-bootstrap CSRF exemption) | Apple/tvOS device-pair: poll a Plex PIN created client-side, verify identity, run the shared authZ gate, mint a device-token Bearer JWE bound to `device_id`/`device_name`. |
+| POST | `/api/auth/device/poll` | public (native bootstrap) | Poll a client-created Plex PIN for Apple or tvOS pairing. After identity and membership checks, issue a device bearer (JWE) bound to `device_id` and `device_name`. |
 
 ## /api/me
+
+<details>
+<summary>Read the signed-in identity</summary>
 
 [`crates/auth/src/lib.rs`](../crates/auth/src/lib.rs)
 
 | Method | Path | Auth | Purpose |
 |---|---|---|---|
-| GET | `/api/me` | public route; self-checks the session, 401 if absent/revoked | Current reconciled user (sub, username, role, auth_mode), or 401. |
+| GET | `/api/me` | session | Returns `{ user: { sub, username, role, auth_mode } }` after checking membership. With a device bearer, `username` is the device name. Responds with `401` for an absent or revoked session. |
+
+</details>
 
 ## /api/version
+
+<details>
+<summary>Read release and schema information before and after claim</summary>
 
 [`crates/gateway/src/app.rs`](../crates/gateway/src/app.rs)
 
 | Method | Path | Auth | Purpose |
 |---|---|---|---|
-| GET | `/api/version` | public | Server id, release, which auth modes are configured, whether device pairing is accepted, and DB schema versions. Deliberately minimal, no PII, no tokens. |
+| GET | `/api/version` | public | Before claim, only `{ release }`. After claim, also `server_id`, configured provider `auth_modes`, `accepting_device_pairs` and database `schemas`. No personal data or tokens. |
+
+</details>
 
 ## /api/devices, /api/admin/devices
+
+<details>
+<summary>List paired devices and revoke access</summary>
 
 [`crates/auth/src/devices.rs`](../crates/auth/src/devices.rs)
 
@@ -132,13 +235,18 @@ subject when applicable. A consumed code cannot be reused.
 |---|---|---|---|
 | GET | `/api/devices/self` | session (cookie/bearer) | List the caller's own paired devices. |
 | DELETE | `/api/devices/self/:jti` | session, ownership-checked | Revoke one of the caller's own devices. |
-| DELETE | `/api/devices/self` | session | Revoke every device belonging to the caller ("log out everywhere"). |
+| DELETE | `/api/devices/self` | session | Revoke all the caller's paired device tokens. Browser session cookies remain valid. |
 | PATCH | `/api/devices/self/:jti/name` | session, ownership-checked | Rename one of the caller's own devices. |
 | GET | `/api/admin/devices` | admin | List every paired device across all users. |
 | DELETE | `/api/admin/devices/:jti` | admin | Revoke any device. |
 | PATCH | `/api/admin/devices/:jti/name` | admin | Rename any device. |
 
+</details>
+
 ## /api/account
+
+<details>
+<summary>Delete the current account and check the limits on self-deletion</summary>
 
 [`crates/gateway/src/account.rs`](../crates/gateway/src/account.rs)
 
@@ -157,27 +265,52 @@ The server keeps the revoked membership and device audit records, private
 media playlists and their items, shared household collections, and the
 recommender's data, including feedback, impressions and imported watch history.
 
+</details>
+
 ## /api/admin/updates
+
+<details>
+<summary>Read the running version and the last updater report</summary>
 
 [`crates/gateway/src/updates.rs`](../crates/gateway/src/updates.rs)
 
 | Method | Path | Auth | Purpose |
 |---|---|---|---|
-| GET | `/api/admin/updates` | admin | `{ version, updates }`: the running release and what the self-updater last reported. `updates` is `null` without the updater, else `{ automatic: "on"\|"off"\|"unavailable", checked_at, last: { version, result: "applied"\|"sent_back", at, reason }, waiting: { version, since, reason }, problem }` (unix seconds; each part may be `null`). Read-only: the server cannot ask the updater for anything. |
+| GET | `/api/admin/updates` | admin | Read `{ version, updates }` for the running release and the updater's last report. The gateway cannot initiate updates. |
+
+`updates` is null when no readable report is available. Otherwise it includes
+`automatic` (`on`, `off` or `unavailable`) and four nullable fields.
+`checked_at`, `at` and `since` use Unix seconds.
+
+- `checked_at` records the last check.
+- `last` contains `{ version, result, at, reason }`. Results are `applied`
+  or `sent_back`.
+- `waiting` contains `{ version, since, reason }` for a pending update.
+- `problem` explains why updates are unavailable.
+
+</details>
 
 ## /api/admin/invites, /api/admin/members
+
+<details>
+<summary>Manage invitations and household membership</summary>
 
 [`crates/auth/src/admin.rs`](../crates/auth/src/admin.rs)
 
 | Method | Path | Auth | Purpose |
 |---|---|---|---|
-| GET | `/api/admin/invites` | admin | List outstanding invites (redacted, never the plaintext code). |
-| POST | `/api/admin/invites` | admin | Issue a new invite; returns the plaintext code exactly once. Body `{ label?, expiresInDays?, maxUses?, role? }`; `role: 'admin'` mints an owner invite whose redeemer becomes an admin (for members whose sub is not known ahead of time). |
+| GET | `/api/admin/invites` | admin | List all invites, newest first, including their status and use counts. Codes stay redacted. |
+| POST | `/api/admin/invites` | admin | Send `{ label?, expiresInDays?, maxUses?, role? }`. The `201` response contains the plaintext code once. A `role` of `admin` grants administrator access to the person who redeems it. |
 | DELETE | `/api/admin/invites/:prefix` | admin | Revoke an invite by its code-hash prefix. |
 | GET | `/api/admin/members` | admin | List members (active + revoked), including synthesized rows for `ADMIN_SUBS` owners who never redeemed an invite. |
-| DELETE | `/api/admin/members/:sub` | admin | Revoke a member; cascades to device-token and IPTV-playlist-token revocation. |
+| DELETE | `/api/admin/members/:sub` | admin | Revoke membership, then attempt to revoke paired-device and IPTV playlist tokens. Targeting an `ADMIN_SUBS` owner or yourself returns `409`. |
+
+</details>
 
 ## /api/sonarr
+
+<details>
+<summary>Look up series and manage Sonarr requests</summary>
 
 [`crates/gateway/src/arr/sonarr.rs`](../crates/gateway/src/arr/sonarr.rs)
 
@@ -190,9 +323,9 @@ Write operations are rate-limited.
 | GET | `/api/sonarr/api/v3/qualityprofile` | session | Forwarded read. |
 | GET | `/api/sonarr/api/v3/rootfolder` | session | Forwarded read. |
 | GET | `/api/sonarr/api/v3/series` | session | Forwarded read. |
-| GET | `/api/sonarr/api/v3/series/lookup` | session | Forwarded read. |
-| GET | `/api/sonarr/api/v3/episode` | session | Forwarded read; per-series episode list (`?seriesId=`). |
-| GET | `/api/sonarr/api/v3/queue` | session | Forwarded read; used by the Downloads tab. |
+| GET | `/api/sonarr/api/v3/series/lookup` | session | Text searches merge matching library titles into the results and rank owned matches first. `tvdb:`, `tmdb:` and `imdb:` lookups pass through unchanged. |
+| GET | `/api/sonarr/api/v3/episode` | session | Get episodes for a series with `?seriesId=`. |
+| GET | `/api/sonarr/api/v3/queue` | session | Read the queue used by the Downloads tab. |
 | POST | `/api/sonarr/api/v3/queue/clear-stuck` | admin, rate-limited | Bulk-remove queue entries stuck in `importPending`/`importBlocked`, blocklisting the bad release. |
 | POST | `/api/sonarr/api/v3/command` | admin, rate-limited | Fire an allowlisted Sonarr command (`RefreshSeries`, `SeriesSearch`, `EpisodeSearch`, `RenameFiles`). |
 | GET | `/api/sonarr/api/v3/release` | admin, rate-limited | Interactive release search for a series/season, projected with size/over-cap info. |
@@ -201,15 +334,20 @@ Write operations are rate-limited.
 | PUT | `/api/sonarr/api/v3/episode/monitor` | admin, rate-limited | Batch-toggle `monitored` on a set of episode ids. |
 | GET | `/api/sonarr/api/v3/history/series` | admin | Newest-first grab history for a series. |
 | PUT | `/api/sonarr/api/v3/series/:id` | admin, rate-limited | Edit a series (monitored/qualityProfileId/rootFolderPath only, fetched, overlaid, PUT back whole). |
-| POST | `/api/sonarr/api/v3/series` | session (mutation section-gated), rate-limited | Add a series. Non-admin bodies are policy-materialized/validated server-side; forces `searchForMissingEpisodes:false` upstream and instead runs the per-episode-size-capped background grab (`grabTvUnderCap`). Gated on a disk-space check against the chosen root folder. |
+| POST | `/api/sonarr/api/v3/series` | session + section(arr), rate-limited | Add a series after checking disk space. The gateway fills in or validates member policy fields and disables both upstream search options. It runs a background grab with a per-episode size cap unless `addOptions.searchForMissingEpisodes` is false and `searchForCutoffUnmetEpisodes` is absent or false. |
 | POST | `/api/sonarr/api/v3/series/:id/seasons/:n/monitor` | admin, rate-limited | Flip one season to monitored and kick the capped background grab for it. |
 | DELETE | `/api/sonarr/api/v3/series/:id` | admin, rate-limited | Delete a series. |
 
+</details>
+
 ## /api/radarr
+
+<details>
+<summary>Look up films and manage Radarr requests</summary>
 
 [`crates/gateway/src/arr/radarr.rs`](../crates/gateway/src/arr/radarr.rs)
 
-As with Sonarr, reads require membership and writes also check the `arr` section.
+As with Sonarr, reads require membership. Writes also check the `arr` section.
 
 | Method | Path | Auth | Purpose |
 |---|---|---|---|
@@ -217,7 +355,7 @@ As with Sonarr, reads require membership and writes also check the `arr` section
 | GET | `/api/radarr/api/v3/qualityprofile` | session | Forwarded read. |
 | GET | `/api/radarr/api/v3/rootfolder` | session | Forwarded read. |
 | GET | `/api/radarr/api/v3/movie` | session | Forwarded read. |
-| GET | `/api/radarr/api/v3/movie/lookup` | session | Forwarded read. |
+| GET | `/api/radarr/api/v3/movie/lookup` | session | Text searches merge matching library titles into the results and rank owned matches first. `tvdb:`, `tmdb:` and `imdb:` lookups pass through unchanged. |
 | GET | `/api/radarr/api/v3/queue` | session | Forwarded read. |
 | POST | `/api/radarr/api/v3/queue/clear-stuck` | admin, rate-limited | Bulk-remove stuck import-blocked queue entries. |
 | POST | `/api/radarr/api/v3/command` | admin, rate-limited | Fire an allowlisted Radarr command (`RefreshMovie`, `MoviesSearch`, `RenameMovie`). |
@@ -226,158 +364,273 @@ As with Sonarr, reads require membership and writes also check the `arr` section
 | GET | `/api/radarr/api/v3/rename` | admin | Preview the rename diff for a movie. |
 | GET | `/api/radarr/api/v3/history/movie` | admin | Newest-first grab history for a movie. |
 | PUT | `/api/radarr/api/v3/movie/:id` | admin, rate-limited | Edit a movie (monitored/qualityProfileId/rootFolderPath only). |
-| POST | `/api/radarr/api/v3/movie` | session (mutation section-gated), rate-limited | Add a movie. Forces `searchForMovie:false` upstream, runs the flat-size-capped grab (`grabBestUnderCap`), and rolls the add back on a failed/over-cap grab (`424`) or flips it to `monitored:true` when nothing is grabbable yet. |
+| POST | `/api/radarr/api/v3/movie` | session + section(arr), rate-limited | Add a movie after checking disk space. The gateway disables upstream search. Unless `addOptions.searchForMovie` is false, it attempts a size-capped grab, tries to roll back a failed or over-cap grab (`424`), or enables monitoring if no release is available yet. |
 | POST | `/api/radarr/api/v3/movie/:id/upgrade` | admin, rate-limited | Manually trigger a capped upgrade search on an existing movie. |
 | DELETE | `/api/radarr/api/v3/movie/:id` | admin, rate-limited | Delete a movie. |
 
+</details>
+
 ## /api/sab
+
+<details>
+<summary>Inspect the download queue and history</summary>
 
 [`crates/gateway/src/arr/sab.rs`](../crates/gateway/src/arr/sab.rs)
 
-The `downloads` section controls both queue reads and mutations.
+The `downloads` section controls reads. Queue changes require an admin.
 
 | Method | Path | Auth | Purpose |
 |---|---|---|---|
-| GET | `/api/sab/api?mode=queue` | session + section(downloads) | SABnzbd queue snapshot (both roles). |
-| GET | `/api/sab/api?mode=history` | session + section(downloads) | SABnzbd history (both roles). |
-| POST | `/api/sab/api/queue/:nzoId/pause` | session + section(downloads) + admin check in-handler, rate-limited | Pause a queue item. |
-| POST | `/api/sab/api/queue/:nzoId/resume` | same | Resume a queue item. |
-| DELETE | `/api/sab/api/queue/:nzoId` | same | Delete a queue item (with `del_files=1`). |
+| GET | `/api/sab/api` | session + section(downloads) | Use `?mode=queue` for the SABnzbd queue or `?mode=history` for history (`limit` defaults to 10, maximum 100). |
+| POST | `/api/sab/api/queue/:nzoId/pause` | admin, rate-limited | Pause a queue item. |
+| POST | `/api/sab/api/queue/:nzoId/resume` | admin, rate-limited | Resume a queue item. |
+| DELETE | `/api/sab/api/queue/:nzoId` | admin, rate-limited | Delete a queue item with `del_files=1`. |
+
+</details>
 
 ## /api/tmdb
 
+<details>
+<summary>Look up titles and metadata</summary>
+
 [`crates/gateway/src/tmdb.rs`](../crates/gateway/src/tmdb.rs)
 
-A session is required except on the trailer stream, which accepts a token bound to the video.
+All routes require a session except the trailer stream, which also accepts
+a token bound to the video.
 
 | Method | Path | Auth | Purpose |
 |---|---|---|---|
-| GET | `/api/tmdb/stills` | session | Episode images for a TVDB series and season; `episodes` (optional) adds each episode's TMDB `vote_average`/`vote_count` (rated only) and `directors` from the same season payload. |
+| GET | `/api/tmdb/stills` | session | Get episode images by `tvdbId` and `season`. The optional `episodes` field includes available TMDB `vote_average`, `vote_count` and `directors` from the same season. |
 | GET | `/api/tmdb/credits` | session | Cast/crew for a Sonarr (TVDB id) or Radarr (TMDB id) title. |
 | GET | `/api/tmdb/person/:personId` | session | Person bio + filmography (capped to 40 credits). |
-| GET | `/api/tmdb/person/:personId/credits` | session | Filmography only, no bio fetch; `crew` (when the person has any) holds crew rows with their `job`, directing first, capped to 40. |
+| GET | `/api/tmdb/person/:personId/credits` | session | Get filmography without a biography. The optional `crew` list includes each `job`, directing first, with at most 40 entries. |
 | GET | `/api/tmdb/trending/:type` | session | TMDB week-window trending feed for `movie`/`tv`. |
 | GET | `/api/tmdb/videos` | session | Trailers/extras (YouTube keys) for a title. |
 | GET | `/api/tmdb/related` | session | "More like this" (TMDB recommendations, falling back to similar). |
+| GET | `/api/tmdb/art` | session | Pass `type` (`movie` or `tv`) and `tmdbId` for a logo, season posters and a show rating when available. |
+| GET | `/api/tmdb/reviews` | session | Pass `type` (`movie` or `tv`) and `tmdbId` for up to 10 reviews from the first page, newest first. |
 | GET | `/api/tmdb/trailer` | session | Resolve a YouTube video id to a directly-playable URL (native Rust resolver, then yt-dlp fallback). |
 | GET | `/api/tmdb/trailer/:key/stream.mp4` | stream token (`?t=`) or session | Serve a locally-muxed adaptive trailer, range-seekable. |
 
+</details>
+
 ## /api/ratings
+
+<details>
+<summary>Look up ratings for a title</summary>
 
 [`crates/gateway/src/ratings.rs`](../crates/gateway/src/ratings.rs)
 
 | Method | Path | Auth | Purpose |
 |---|---|---|---|
-| GET | `/api/ratings?ids=tt...` | session | IMDb/Rotten Tomatoes/Metacritic scores by IMDb id, cached in `server.db`; fills missing ids from OMDb + Wikidata + the RT page, waits briefly, returns whatever's ready plus a `pending` list. |
+| GET | `/api/ratings` | session | Supply up to 60 comma-separated IMDb IDs in `ids`. Returns IMDb, Rotten Tomatoes and Metacritic scores cached in `server.db`. The gateway requests missing scores from OMDb, Wikidata and Rotten Tomatoes, waits briefly and lists outstanding IDs in `pending`. |
+
+</details>
 
 ## /api/iptv
 
+<details>
+<summary>Browse channels and the guide, start playback and administer tuners</summary>
+
 [`crates/gateway/src/proxy/iptv.rs`](../crates/gateway/src/proxy/iptv.rs)
 
-The gateway checks member and live-section access before forwarding to the
-IPTV service. Stream and playlist URLs carry their own grants. The live
-and on-demand surfaces are absent when IPTV is disabled.
+Check `iptvEnabled` in [`/api/limits`](#apihealth-apilimits). Setting
+`IPTV_DISABLED` to `1` or `true` disables both IPTV and DVR. Browsing requires
+the `live` section. Playback grants and playlist export require an uncapped
+member with live access.
+A member can still close a stream or revoke a playlist token after losing
+access to the section. Use the grant's URL unchanged, including the file
+suffix and query parameters.
 
 | Method | Path | Auth | Purpose |
 |---|---|---|---|
 | GET | `/api/iptv/sessions` | session | Caller's own active stream sessions (admin sees everyone's). |
-| DELETE | `/api/iptv/sessions/:sessionId` | session, self or admin | Force-release a stream session; also tears down its live remux ffmpeg if applicable. |
+| DELETE | `/api/iptv/sessions/:sessionId` | session, self or admin | Release a stream session and stop its live remux if present. Recorder sessions return `409 dvr_recording_session` to admins. Cancel the recording through the DVR instead. |
 | GET | `/api/iptv/categories` | session + section(live) | Category list for `live`/`vod`/`series`. |
-| GET | `/api/iptv/live` | session + section(live) | Live channel listing. A network-tuner (antenna) channel additionally carries `source: "tuner"`, `guide_number` ("5.1"), `video_codec` and `audio_codec` (e.g. `HEVC`/`AC4` for an unencrypted ATSC 3.0 service); Xtream rows are unchanged. Tuner channels sit in the `Antenna` live category. |
+| GET | `/api/iptv/live` | session + section(live) | List live channels. Antenna rows appear in the `Antenna` category and add `source: "tuner"`, `guide_number` (e.g. `"5.1"`), `video_codec` and `audio_codec` (e.g. `HEVC` and `AC4` for unencrypted ATSC 3.0). Xtream rows keep their usual fields. |
 | GET | `/api/iptv/vod` | session + section(live) | VOD listing. |
 | GET | `/api/iptv/series` | session + section(live) | Series listing. |
 | GET | `/api/iptv/epg/now` | session + section(live) | Now-playing EPG entries for a channel id list. |
 | GET | `/api/iptv/epg/channel/:channelId` | session + section(live) | EPG window for one channel. |
 | GET | `/api/iptv/epg/grid` | session + section(live) | Full EPG grid (gzip'd when large). |
-| GET | `/api/iptv/epg/search` | session + section(live), rate-limited | Server-side programme search over the entire synced EPG store. |
+| GET | `/api/iptv/epg/search` | session + section(live), rate-limited | Search programmes with `q` (at least two characters). The default window runs from now to four hours from now. Set `from` and `to` to change it, and `categoryIds` to filter. |
 | GET | `/api/iptv/vod/:streamId` | session + section(live) | VOD detail. |
 | GET | `/api/iptv/series/:seriesId` | session + section(live) | Series detail. |
-| POST | `/api/iptv/playlist/token` | session + section(live) + rating cap | Mint a long-lived (90-day) M3U export token. |
+| POST | `/api/iptv/playlist/token` | session + section(live) + uncapped | Mint a long-lived (90-day) M3U export token. |
 | GET | `/api/iptv/playlist/tokens` | session | List the caller's minted playlist tokens. |
 | DELETE | `/api/iptv/playlist/tokens/:jti` | session, self or admin | Revoke a playlist token. |
-| GET | `/api/iptv/playlist.m3u` | playlist token (`?t=`) | Serve the full M3U export for external players (VLC, TiviMate); re-checks section + rating cap at serve time. |
+| GET | `/api/iptv/playlist.m3u` | playlist token (`?t=`) | Export an M3U playlist for external players such as VLC or TiviMate. Each fetch rechecks membership, live access and the absence of a rating cap. |
 | GET | `/api/iptv/favorites` | session + section(live) | Caller's favorites. |
 | POST | `/api/iptv/favorites` | session + section(live) | Add a favorite. |
 | DELETE | `/api/iptv/favorites/:kind/:itemId` | session + section(live) | Remove a favorite. |
 | GET | `/api/iptv/history` | session + section(live) | Caller's watch history. |
-| POST | `/api/iptv/history` | session + section(live) | Upsert a watch-position row; mirrors a `watched` signal to the recommender once per qualifying transition. |
-| POST | `/api/iptv/stream/live/:streamId/grant` | session + section(live) + rating cap | Acquire a concurrency slot and mint a stream token for live playback (mpegts or, for AVPlayer, an HLS remux). A tuner channel needs no provider panel: it takes one of its device's tuners instead of an Xtream connection, the response adds `source: "tuner"`, and when no tuner is free the answer is `503 {"error": "tuner_busy", "reason": "tuner_busy", "devices": [...], "holders": [{purpose: live\|preview\|record, channel, title, sinceMs, idle}], "external": bool}` (`external` = the device itself reported all tuners in use). The byte routes answer the same body when the device refuses the dial. Viewers and recordings of one tuner channel share one tuner. `client=web` (hls.js: AAC sound, blocking playlist reloads) and `client=avplayer` (Apple: AC-3 as broadcast, a master playlist announcing CEA-608 captions) both give HLS. `intent=warm` is a hint that a tuner channel may be opened next: it takes no slot, evicts nobody and answers `{"ok": true, "warm": bool}`. |
-| POST | `/api/iptv/stream/catchup/:streamId/grant` | session + section(live) + rating cap | Same, for a time-shifted catch-up window within the channel's archive retention. |
-| GET | `/api/iptv/stream/live/:streamId.ts` | stream token (`?t=`, kind `live`) | Raw MPEG-TS byte proxy with dead-feed sibling failover. |
+| POST | `/api/iptv/history` | session + section(live) | Save a watch position (`201`). With local recommendations enabled, a qualifying VOD or episode transition can send one `watched` event for the matching TMDB title. |
+| POST | `/api/iptv/stream/live/:streamId/grant` | session + section(live) + uncapped | Acquire a slot and token for MPEG-TS (`live`) or HLS (`remux`). See [tuner playback](#tuner-playback) for client and warm-up options. |
+| POST | `/api/iptv/stream/catchup/:streamId/grant` | session + section(live) + uncapped | Request a catch-up window using `startUtc` and `durationMin` within the channel's archive retention. |
+| GET | `/api/iptv/stream/live/:file` | stream token (`?t=`, kind `live`) | Raw MPEG-TS with sibling failover. The file must be `:streamId.ts`. |
 | GET | `/api/iptv/stream/live/:streamId/remux/index.m3u8` | stream token (`?t=`, kind `remux`) | HLS manifest for the ffmpeg remux session, with sibling failover and a startup-window wait. |
 | GET | `/api/iptv/stream/live/:streamId/remux/seg` | stream token (`?t=`, kind `remux`) | One remux HLS segment. |
-| GET | `/api/iptv/stream/catchup/:streamId/:startUtc/:durationMin.ts` | stream token (`?t=`, kind `catchup`) | Catch-up byte proxy against Xtream's timeshift endpoint. |
-| POST | `/api/iptv/stream/vod/:streamId/grant` | session + section(live) + rating cap | Mint a VOD stream token (progressive or HLS depending on container). |
-| GET | `/api/iptv/stream/vod/:streamId/:ext` | stream token (`?t=`, kind `vod`) | VOD byte proxy (range-seekable) or HLS playlist rewrite. |
-| POST | `/api/iptv/stream/series/:episodeId/grant` | session + section(live) + rating cap | Mint a series-episode stream token. |
-| GET | `/api/iptv/stream/series/:episodeId/:ext` | stream token (`?t=`, kind `series`) | Series-episode byte proxy or HLS playlist rewrite. |
+| GET | `/api/iptv/stream/catchup/:streamId/:startUtc/:file` | stream token (`?t=`, kind `catchup`) | Xtream catch-up stream. The start time is URL-encoded and the file must be `:durationMin.ts`. |
+| POST | `/api/iptv/stream/vod/:streamId/grant` | session + section(live) + uncapped | Mint a VOD stream token for progressive or HLS playback, depending on the container. |
+| GET | `/api/iptv/stream/vod/:streamId/:ext` | stream token (`?t=`, kind `vod`) | Range-seekable VOD or a rewritten HLS playlist. The extension is a separate segment such as `mp4` or `m3u8`. |
+| POST | `/api/iptv/stream/series/:episodeId/grant` | session + section(live) + uncapped | Mint a series-episode stream token. |
+| GET | `/api/iptv/stream/series/:episodeId/:ext` | stream token (`?t=`, kind `series`) | Episode bytes or a rewritten HLS playlist. Use the extension segment from the grant. |
 | GET | `/api/iptv/stream/segment` | stream token (`?u=`, kind `segment`) | Generic HLS sub-resource proxy (variant playlists / media segments) with SSRF containment on the resolved upstream URL. |
-| GET | `/api/iptv/export/recommender` | shared secret (`x-iptv-export-secret` header) | Dump the VOD/series catalog for the recommender sidecar's offline ingest. |
-| GET | `/api/iptv/tuners` | admin | Network tuners (HDHomeRun-class): each device with its tuner count, lineup counts (`channels`, `enabledChannels`, `skippedProtected`, `skippedInvalid`), `online`, per-tuner status from the device's `status.json` (`tuners[]`: `resource`, `channel`, `name`, `signalStrength`, `signalQuality`, `symbolQuality`, `inUse`) and the tuner leases this service holds (`leases[]`, purpose `background` \| `warm` \| `preview` \| `live` \| `record`). `streams[]` is each open tuner connection (`channel`, `guideNumber`, `phase` = `tuning` \| `live` \| `reconnecting`, `purpose`, `readers`, `bufferedMs`, `bufferedBytes`, `lockMs`, `reconnects`, `continuityErrors`, and `wholeFrequency` in Hz when it comes from a connection to everything on that frequency), `pictures[]` what each viewer is getting (`channel`, `sourceHeight`, `height`, and `reducedForCpu` with the settings that change it in `changeWith[]` when there is not enough CPU for the broadcast's own size), and `warm` the warming policy and what it holds (`max`, `spare`, `held[]`). `discover` says whether UDP discovery is on. |
-| POST | `/api/iptv/tuners` | admin | Add a tuner by address: body `{"host": "host[:port]"}`. The host must answer `discover.json` as a tuner; `400 bad_host`, `502 tuner_unreachable` / `not_a_tuner` otherwise. `201` with the device. |
-| DELETE | `/api/iptv/tuners/:deviceId` | admin | Forget a tuner and its channels. It is not taken up again when it merely answers discovery, only when named (this `POST`, or `HDHOMERUN_HOSTS`), and then gets its old channel ids back. Recordings scheduled on it stay, and fail. `409 tuner_in_use` while somebody watches or records with it, `409 tuner_configured` while `HDHOMERUN_HOSTS` names it, `404 unknown_device`. |
+
+### Tuner playback
+
+Antenna playback uses a tuner and does not need a provider account.
+Viewers and recordings on the same channel share a tuner. The grant includes
+`source: "tuner"`. With `client=web`, HLS uses AAC audio and blocking playlist
+reloads. With `client=avplayer`, it carries broadcast AC-3 audio and announces
+CEA-608 captions in the master playlist.
+
+Send `intent=warm` to hint that the viewer may open a tuner channel next.
+The request takes no playback slot, evicts nobody and returns
+`{"ok":true,"warm":bool}`. A full tuner pool or a device that refuses to
+tune can return [`503 tuner_busy`](#error-codes) on the grant or byte route.
+
+### Tuner management
+
+| Method | Path | Auth | Purpose |
+|---|---|---|---|
+| GET | `/api/iptv/tuners` | admin | List network tuners, lineup counts, signal readings, active streams and leases. See [tuner states](#tuner-states). |
+| POST | `/api/iptv/tuners` | admin | Send `{"host":"host[:port]"}`. The device must identify itself as a tuner via `discover.json`. Returns `201` with the device, `400 bad_host` or `502 tuner_unreachable` / `not_a_tuner`. |
+| DELETE | `/api/iptv/tuners/:deviceId` | admin | Forget a tuner and its channels. Discovery ignores it until explicitly added by address or `HDHOMERUN_HOSTS`, which restores its channel IDs. Scheduled recordings may move to another tuner or show `tuner_removed`. Errors include `409 tuner_in_use`, `409 tuner_configured` while named by `HDHOMERUN_HOSTS` and `404 unknown_device`. |
 | POST | `/api/iptv/tuners/discover` | admin | Run a discovery pass now (configured hosts, known devices, UDP broadcast when enabled) and refresh every lineup. Returns the device list plus `found` and `failed`. |
-| POST | `/api/iptv/tuners/:deviceId/scan` | admin | Start a channel scan (optional body `{"source": "Antenna"}`; must be one the device offers). `202` with the scan status; `409 tuner_in_use` while anything is tuned on the device, `409 scan_not_possible`. The lineup is re-imported when the device reports the scan finished. |
-| GET | `/api/iptv/tuners/:deviceId/scan` | admin | Scan progress from the device: `{inProgress, possible, progress, found, source, sourceList}`. |
-| GET | `/api/iptv/tuners/:deviceId/lineup` | admin | The stored lineup (`channels[]`: `streamId`, `guideNumber`, `name`, `videoCodec`, `audioCodec`, `hd`, `atsc3`, `enabled`, and the channel's guide: `epgId`, `epgSource` = `manual` \| `auto` \| `unmatched`, `epgMatchedBy` = `number+callsign` \| `number+name` \| `number+affiliation` \| `callsign` \| `psip`), `unmatched` (enabled channels with no guide) and `skippedProtected`: how many lineup entries were left out because they are content-protected (those are never stored, listed or tuned). |
-| POST | `/api/iptv/tuners/:deviceId/lineup` | admin | Fetch the device's lineup again now; same body as the GET. |
-| PUT | `/api/iptv/tuners/:deviceId/channels/:streamId` | admin | Body `{"enabled": bool}`: list a tuner channel in the guide or take it out. And/or `{"epgId": "wews-dt.us"}`: the XMLTV channel it is on, set by hand (wins over any automatic match and survives every sync); `null` clears it. Answers `{ok, streamId, enabled?, epgId?, epgProgrammes?}` (`epgProgrammes` is 0 until a configured feed delivers that id). `400 invalid_body` / `invalid_epg_id`, `404 unknown_device` / `unknown_channel`, `409 channel_disabled`. |
-| POST | `/api/iptv/admin/sync` | admin | Kick off a background Xtream catalog sync job. |
-| GET | `/api/iptv/admin/sync/:id` | admin | Poll a sync job's status. |
+| POST | `/api/iptv/tuners/:deviceId/scan` | admin | Start a channel scan with an optional source the device offers, e.g. `{"source":"Antenna"}`. Releases idle warm and background leases first. Returns `202` with status, `409 tuner_in_use` if leases remain, or `409 scan_not_possible`. The service imports the lineup again after the scan. |
+| GET | `/api/iptv/tuners/:deviceId/scan` | admin | Read `{ inProgress, possible, progress, found, source, sourceList }`. The `progress`, `found` and `source` fields may be null. |
+| GET | `/api/iptv/tuners/:deviceId/lineup` | admin | Read the stored lineup and guide matches. `unmatched` counts enabled channels without a guide. `skippedProtected` counts protected channels, which the service never stores, lists or tunes. |
+| POST | `/api/iptv/tuners/:deviceId/lineup` | admin | Fetch the device lineup again and return the same fields as GET. |
+| PUT | `/api/iptv/tuners/:deviceId/channels/:streamId` | admin | Send `enabled` to show or hide a channel, `epgId` to set its XMLTV match, or both. Manual matches survive sync until cleared with null. Returns `{ ok, streamId, enabled?, epgId?, epgProgrammes? }`. The count stays zero until a configured feed delivers that ID. See [error codes](#error-codes). |
+
+Each `channels` entry includes `streamId`, `guideNumber`, `name`, `videoCodec`,
+`audioCodec`, `hd`, `atsc3`, `enabled`, `epgId` and `epgSource` (`manual`,
+`auto` or `unmatched`). `epgMatchedBy` is null unless the match was automatic.
+Automatic matches can use `number+callsign`, `number+name`,
+`number+affiliation`, `callsign` or `psip`.
+
+</details>
 
 ## /api/dvr
+
+<details>
+<summary>Schedule, play and remove recordings or set a series rule</summary>
 
 [The gateway](../crates/gateway/src/proxy/iptv.rs) enables DVR when IPTV is available and `DVR_ENABLED` is set to `1` or `true`.
 
 | Method | Path | Auth | Purpose |
 |---|---|---|---|
-| POST | `/api/dvr/recordings` | admin | Schedule a new recording, validated against tuner-slot conflicts. |
+| POST | `/api/dvr/recordings` | admin | Schedule a recording. A valid request returns `201 { recording }` even when there is a tuner conflict. Overlapping recordings of the same channel return `400 channel_overlap`. |
 | GET | `/api/dvr/recordings` | session + section(live) | List all recordings. |
 | GET | `/api/dvr/recordings/:id` | session + section(live) | One recording's detail. |
-| DELETE | `/api/dvr/recordings/:id` | admin | Cancel an in-flight recording (stops ffmpeg) or delete a terminal one (removes the file). |
-| POST | `/api/dvr/recordings/:id/grant` | session + section(live) + rating cap | Mint a playback stream token for a completed recording. |
+| DELETE | `/api/dvr/recordings/:id` | admin | Cancel a scheduled or active recording and stop any capture, or delete a finished recording and its files. |
+| POST | `/api/dvr/recordings/:id/grant` | session + section(live) + uncapped | Mint a playback stream token for a completed recording. |
 | PATCH | `/api/dvr/recordings/:id` | admin | Edit `pad_start_secs`, `pad_stop_secs`, `extend_secs`, `priority` (while scheduled or recording) or `protected`. |
-| GET | `/api/dvr/recordings/:id/play` | stream token (`?t=`, kind `recording`) or session + section(live) + rating cap | Range-serve the recording as one resource, however many parts it was captured in. |
-| GET | `/api/dvr/recordings/:id/hls/:file` | stream token (`?t=`, kind `recording`) or session + section(live) + rating cap | An antenna recording encoded for the viewer: `index.m3u8` lists all of it, `N.ts` is made when asked for (H.264 + AAC, at most 720 lines). Two at a time; 503 `recording_players_busy` past that, and from the grant. |
-| GET | `/api/dvr/recordings/:id/markers` | session + section(live) | Skip spans of one recording: ad breaks the detector found, and any set by hand. |
+| GET | `/api/dvr/recordings/:id/play` | stream token (`?t=`, kind `recording`) or session + section(live) + uncapped | Range-serve the recording as one resource, however many parts it was captured in. |
+| GET | `/api/dvr/recordings/:id/hls/:file` | stream token (`?t=`, kind `recording`) or session + section(live) + uncapped | For antenna recordings, `index.m3u8` lists the full recording. Each `N.ts` segment is encoded on demand (H.264 + AAC, at most 720 lines). A third concurrent viewer gets `503 recording_players_busy`, including at grant time. |
+| GET | `/api/dvr/recordings/:id/markers` | session + section(live) | List detected ad breaks and manually placed skip markers. |
 | PUT | `/api/dvr/recordings/:id/markers` | admin | Set a span by hand, or correct one by its `id`. |
-| DELETE | `/api/dvr/recordings/:id/markers/:markerId` | admin | Remove one span; the detector does not bring it back. |
-| GET | `/api/dvr/conflicts` | session + section(live) | Pending recordings with no tuner and those whose padding was trimmed (`trimmed`), over the whole future schedule. Each of `conflicts[]`: `recording`, `lost_to` (the winning recording), `reason`, `source_group` (`provider`, or `tuner:<n>` for a device), `tuner_count` (how many the group has in all; null = unlimited) `reason` is `no_tuner`, or `tuner_removed` when the tuner device its channel is on is no longer set up (`lost_to` is then null, `tuner_count` 0; a recording left like that ends as `missed` with an `error` starting `tuner removed`). Limited to 60 requests a minute per caller (429 past that). `airings[]`: the other showings of the same episode in the guide now (`channel_stream_id`, `channel_name`, `start_utc`, `stop_utc`, `title`, `sub_title`, `season`, `episode`, `is_new`, `is_repeat`), matched the way rules dedupe, soonest first, at most 12. |
+| DELETE | `/api/dvr/recordings/:id/markers/:markerId` | admin | Delete a manual mark. Removing a detected mark hides it and prevents later analysis from restoring it. |
+| GET | `/api/dvr/conflicts` | session + section(live) | Return `conflicts` and `trimmed` across the future schedule, soonest first. Limited to 60 requests per minute per caller (`429` above that). See [recording fields](#recording-fields). |
 | GET | `/api/dvr/rules` | session + section(live) | List series rules, each with `scheduled` and `recorded` counts. |
 | POST | `/api/dvr/rules` | admin | Create a series rule and schedule what the guide shows of it. `409 rule_exists` (with `rule_id`) for the same series on the same channel scope. |
-| POST | `/api/dvr/rules/preview` | admin | Which airings a rule would record now; nothing is saved. Body as in create; or `channel_stream_id` + `start_utc` of a guide entry (seeded from it exactly as `from-programme` would, so it matches by the feed's series id; `404 programme_not_found`); or `id` of a saved rule with changes on top, in which case what the rule already has scheduled is listed too with `scheduled: true`, `recording_id` and `status`. Each of `airings[]`: `scheduled`, `channel_stream_id`, `channel_name`, `title`, `sub_title`, `season`, `episode`, `start_utc`, `stop_utc`, `is_new`, `is_repeat`, `is_live`, `program_key`, `extend_secs`, `airings` (showings of the episode), `would_record`, `moved_to_repeat`, `conflict`. Rate limited on its own (60 a minute per caller), apart from changes. |
-| POST | `/api/dvr/rules/from-programme` | admin | "Record series": create a rule from the guide entry at `channel_stream_id` + `start_utc` (other rule fields optional). `404 programme_not_found`. |
+| POST | `/api/dvr/rules/preview` | admin | Preview a rule without saving it. Send the create body, a guide entry's `channel_stream_id` and `start_utc` as for `from-programme` (`404 programme_not_found` if missing), or a saved rule's `id` with overrides. See [rule fields](#rule-fields) for the two kinds of result. Limited separately to 60 requests per minute per caller. |
+| POST | `/api/dvr/rules/from-programme` | admin | Create a series rule from the guide entry at `channel_stream_id` and `start_utc`. Other rule fields are optional. Returns `404 programme_not_found` when the guide entry is missing. |
 | GET | `/api/dvr/rules/:id` | session + section(live) | One rule. |
-| PATCH | `/api/dvr/rules/:id` | admin | Update a rule; absent fields keep their value. |
+| PATCH | `/api/dvr/rules/:id` | admin | Update a rule, keeping omitted fields unchanged. |
 | DELETE | `/api/dvr/rules/:id` | admin | Delete a rule and the recordings it scheduled that have not started. |
 | GET | `/api/dvr/rules/:id/upcoming` | session + section(live) | What the rule has scheduled or is recording, soonest first. |
 
 ### Recording fields
 
-`POST /api/dvr/recordings` takes `channel_stream_id`, `channel_name`, `title`, `start_utc`, `stop_utc` and optionally `pad_start_secs`, `pad_stop_secs`, `extend_secs` (at most 10800). When they are not sent, a recording on a tuner (antenna) channel gets 60 s before, 180 s after, and 3600 s of extension when the guide marks the programme live or sports; a recording on a provider channel gets none (0 / 0 / 0), because every extra minute there holds one of the account's connections. Send them to pad a provider recording. and `priority` (-100..100, default 0). `start_utc`/`stop_utc` are the hard programme time; padding and extension are extra capture time that yields to another recording's programme time when tuners are short.
+Send `channel_stream_id`, `channel_name`, `title`, `start_utc` and `stop_utc`
+to `POST /api/dvr/recordings`. Optional fields are `priority` (−100 to 100,
+default 0), `pad_start_secs` and `pad_stop_secs` (0–3600 each) and `extend_secs`
+(0–10800). An antenna recording defaults to 60 seconds before and 180 seconds
+after, with an extra hour for live programmes or sports identified by the
+guide. A provider recording defaults to zero for all three because the extra
+time occupies a connection. When capacity is short, padding and extension
+yield to another programme's scheduled time.
 
-A recording carries, in addition to its original fields:
+The response also includes these fields.
 
 | Field | Meaning |
 |---|---|
 | `pad_start_secs`, `pad_stop_secs`, `extend_secs`, `priority`, `protected` | As set. `protected` exempts it from keep-last-N. |
-| `rule_id`, `program_key`, `sub_title`, `season`, `episode`, `original_air_date`, `is_live` | The series rule that scheduled it and the episode it is (null for a one-off with no guide entry). |
-| `captured_secs`, `gap_secs`, `bytes` | Wall-clock seconds on disk (padding included), seconds of the programme window that are not, and size. Null until it starts. |
-| `partial` | `completed`, but with more than 2 s of the programme missing. |
-| `parts` | `[{part, start_utc, stop_utc, bytes}]`: each capture attempt's interval. |
-| `gaps` | `[{start_utc, stop_utc, secs, reason}]`: each stretch of the programme not captured and why (`not_started`, `interrupted`, `stall: ...`, `ffmpeg exited ...`, `stop`). |
+| `rule_id`, `program_key`, `sub_title`, `season`, `episode`, `original_air_date` | The rule ID is null for a one-off. Missing guide metadata is null. |
+| `is_live` | Boolean. False when there is no matching guide entry. |
+| `captured_secs`, `gap_secs`, `bytes` | Antenna coverage in seconds on disk (including padding), programme seconds missing and file size. Null until measured. |
+| `partial` | True for a completed antenna recording missing more than two seconds of programme time. |
+| `parts` | Antenna capture intervals, each with `{ part, start_utc, stop_utc, bytes }`. |
+| `gaps` | Missing intervals in the antenna programme window, each with `{ start_utc, stop_utc, secs, reason }`. See [recording states](#recording-states). |
 | `conflict` | `null`, or `{lost_to, lost_to_title, reason}` when it has no tuner as scheduled. |
-| `record_start_utc`, `record_stop_utc`, `padding_trimmed_secs`, `padding_trimmed_by` | For a pending recording with a tuner: the window it will really capture, and how much padding yielded to which recording. |
+| `record_start_utc`, `record_stop_utc`, `padding_trimmed_secs`, `padding_trimmed_by` | For a pending recording with a tuner, the planned capture window, padding lost and recording that took precedence. |
 
-`status` is unchanged (`scheduled`, `recording`, `completed`, `failed`, `missed`, `cancelled`). A recording interrupted inside its window stays `recording` and resumes; it is `failed` only when its window closed with nothing captured, and `missed` carries `error: "conflict: no_tuner, lost to <id>"` when it lost its tuner. Cancelling an episode a rule scheduled keeps the row as `cancelled` so the rule does not schedule that episode again; deleting the cancelled row forgets that.
+Provider retries append to the same file. Provider coverage totals stay null,
+`parts` and `gaps` stay empty, and `partial` does not measure missing
+time. Cancelling an episode scheduled by a rule keeps the `cancelled` row
+so the rule skips that episode. Deleting the row removes that exclusion.
+
+Each `conflicts` entry includes `recording`, `lost_to` (the winning
+recording if known), `reason`, `source_group` (`provider` or `tuner:<n>`),
+`tuner_count` (null for unlimited) and `airings`. A `no_tuner` conflict means
+insufficient capacity. With `tuner_removed` the device is gone, `lost_to` is
+null and `tuner_count` is zero. Each `trimmed` entry identifies the recording,
+`trimmed_by`, `trimmed_start_secs` and `trimmed_stop_secs`.
+
+`airings` lists up to 12 other showings of the same episode in the guide,
+soonest first, using the same matching rules as series scheduling. Each has
+`channel_stream_id`, `channel_name`, `start_utc`, `stop_utc`, `title`,
+`sub_title`, `season`, `episode`, `is_new` and `is_repeat`.
 
 ### Rule fields
 
-`title` (required unless created from a programme), `series_id` (the feed's series id; matched instead of the title when the guide row has one), `channel_stream_id` + `channel_name`, `any_channel` (record from any channel carrying it, preferring `channel_stream_id`), `new_only`, `keep_last` (null keeps all), `priority`, `pad_start_secs`, `pad_stop_secs`, `extend_mode` (`auto` | `always` | `never`), `extend_secs`, `enabled`. A new rule on a tuner channel defaults to 60 / 180 and `auto`; a new rule on a provider channel (or with no channel) defaults to 0 / 0 and `never` unless those are sent.
+A rule needs `title` unless created from a programme. If both the rule and
+guide entry have a `series_id`, their IDs must match. Otherwise the rule
+matches the normalized title. Supply `channel_stream_id` unless `any_channel`
+is true. The service can fill in `channel_name`. With `any_channel`, the rule
+prefers the selected channel but can record from others.
+
+Other fields are `new_only`, `keep_last` (null keeps all), `priority`,
+`pad_start_secs`, `pad_stop_secs`, `extend_mode` (`auto`, `always` or `never`),
+`extend_secs` and `enabled`. A new antenna rule defaults to 60 seconds of padding
+before, 180 seconds after and `auto` extension. A new provider rule or a rule
+without a channel defaults to zero padding and `never`.
+
+A preview returns `airings[]`. All rows include `scheduled`, `channel_stream_id`,
+`channel_name`, `title`, `sub_title`, `season`, `episode`, `start_utc`,
+`stop_utc`, `is_live`, `program_key`, `extend_secs`, `would_record` and `conflict`.
+
+- Proposed airings have `scheduled: false`, `is_new`, `is_repeat`, `airings`
+  (number of showings) and `moved_to_repeat`.
+- A saved rule's existing schedule also appears, with `scheduled: true`,
+  `recording_id` and `status`. Those rows omit `is_new`, `is_repeat`, `airings` and
+  `moved_to_repeat`.
+
+</details>
 
 ## Antenna and recording for native clients
 
-Everything a native app needs to show antenna channels, record them and play recordings back. All bodies are JSON; times are ISO-8601 UTC with milliseconds (`2026-10-15T03:00:00.000Z`); recording and rule fields are snake_case, tuner fields camelCase (as the tables above). Additive fields may appear: decode leniently. Admin routes answer `403 {"error":"forbidden","reason":"admin_only"}` to anyone else; every route answers `401 {"error":"unauthorized"}` without a session, and `404` when the feature is off (`dvrEnabled` in `/api/health` is false, or IPTV is disabled).
+<details>
+<summary>Handle recording states, tuner availability and errors on native clients</summary>
+
+Check `iptvEnabled` and `dvrEnabled` in [`/api/limits`](#apihealth-apilimits).
+On a claimed server, disabled routes return `404`. Control requests and
+responses use JSON. Times are ISO-8601 UTC with milliseconds, for example
+`2026-10-15T03:00:00.000Z`. Recording and rule fields use snake_case, tuner
+fields use camelCase. Allow additional fields when decoding.
+
+In the table below, member operations require the `live` section. Playback
+grants also require an uncapped member. IPTV stream URLs require the stream
+token. DVR playback accepts a recording token or an uncapped session with
+live access. The player can use a valid token without a session.
+
+- A missing session on a session route gives `401 unauthenticated`. An invalid
+  token can return `401 invalid_token`.
+- A non-admin calling an admin route gets
+  `403 {"error":"forbidden","reason":"admin_only"}`. Section and rating
+  restrictions give `403 section_blocked` or `403 rating_blocked`.
 
 ### Routes
 
@@ -385,21 +638,21 @@ Everything a native app needs to show antenna channels, record them and play rec
 |---|---|---|
 | Antenna channels in the channel list (`source: "tuner"`, `guide_number`, in the `Antenna` category) | `GET /api/iptv/live` | member |
 | Guide for a channel / the grid | `GET /api/iptv/epg/channel/:id`, `GET /api/iptv/epg/grid` | member |
-| Watch a channel | `POST /api/iptv/stream/live/:streamId/grant`, then the returned URL | member |
+| Watch a channel | `POST /api/iptv/stream/live/:streamId/grant`, then the returned URL | uncapped member |
 | Tuners, their status and who holds them | `GET /api/iptv/tuners` | admin |
 | Add a tuner by address | `POST /api/iptv/tuners` `{host}` | admin |
 | Remove a tuner | `DELETE /api/iptv/tuners/:deviceId` | admin |
 | Look for tuners now | `POST /api/iptv/tuners/discover` | admin |
-| Channel scan: start / progress | `POST` / `GET /api/iptv/tuners/:deviceId/scan` | admin |
+| Start a scan or check progress | `POST` / `GET /api/iptv/tuners/:deviceId/scan` | admin |
 | A tuner's channels and their guide match | `GET /api/iptv/tuners/:deviceId/lineup` (`POST` re-reads the device) | admin |
-| Show or hide a channel; set its guide by hand | `PUT /api/iptv/tuners/:deviceId/channels/:streamId` `{enabled}` / `{epgId}` | admin |
-| Recordings: list / one | `GET /api/dvr/recordings`, `GET /api/dvr/recordings/:id` | member |
+| Show or hide a channel and set its guide by hand | `PUT /api/iptv/tuners/:deviceId/channels/:streamId` `{enabled}` / `{epgId}` | admin |
+| List recordings or read one | `GET /api/dvr/recordings`, `GET /api/dvr/recordings/:id` | member |
 | Record one programme | `POST /api/dvr/recordings` | admin |
 | Change padding, priority, protection | `PATCH /api/dvr/recordings/:id` | admin |
 | Cancel (scheduled or recording) or delete (finished) | `DELETE /api/dvr/recordings/:id` | admin |
-| Play a finished recording | `POST /api/dvr/recordings/:id/grant`, then play the returned `url` as its `delivery` says: `progressive` (the .ts, with `Range`) for a provider channel, `hls` for an antenna channel | member |
+| Play a finished recording | `POST /api/dvr/recordings/:id/grant`, then play the returned `url` according to `delivery`. Provider recordings use `progressive` (MPEG-TS with `Range`), antenna recordings use `hls`. | uncapped member |
 | What will not record, and why | `GET /api/dvr/conflicts` | member |
-| Series rules: list / one / what it has scheduled | `GET /api/dvr/rules`, `/api/dvr/rules/:id`, `/api/dvr/rules/:id/upcoming` | member |
+| List rules, read one or see its schedule | `GET /api/dvr/rules`, `/api/dvr/rules/:id`, `/api/dvr/rules/:id/upcoming` | member |
 | "Record series" from a guide entry | `POST /api/dvr/rules/from-programme` `{channel_stream_id, start_utc, ...}` | admin |
 | Create / change / delete a rule | `POST /api/dvr/rules`, `PATCH` / `DELETE /api/dvr/rules/:id` | admin |
 | What a rule would record | `POST /api/dvr/rules/preview` | admin |
@@ -408,38 +661,50 @@ Everything a native app needs to show antenna channels, record them and play rec
 
 | `status` | Meaning | Show |
 |---|---|---|
-| `scheduled` | Waiting for its start. `conflict` is non-null when it has no tuner as things stand (`lost_to_title` names the winner); `padding_trimmed_secs` > 0 when it will start late or end early by that much. | "Scheduled", or "Conflict: <winner> is recording then" with the `airings` from `/api/dvr/conflicts` as alternatives. |
-| `recording` | Being captured, or interrupted inside its window and about to resume (a restart, a lost signal). `parts`, `gaps`, `captured_secs` update as it goes. Not playable yet. | "Recording". If `gaps` is growing, "Recording (signal interrupted)". |
-| `completed` | Finished with something on disk. `partial: true` when more than 2 s of the programme is missing; `gap_secs` says how much and `gaps[].reason` why. Playable. | "Recorded", or "Recorded, N min missing" when `partial`. |
-| `failed` | Its window closed with nothing captured; `error` says why (`no data captured: ...`, or the spawn error). | "Failed", with `error`. |
-| `missed` | Never started: the service was down for the whole programme, or it lost its tuner (`error: "conflict: no_tuner, lost to <id>"`). | "Missed", or "Missed: no tuner was free". |
-| `cancelled` | Cancelled by an admin. For a rule's episode this also tells the rule not to schedule that episode again; deleting the row forgets that. | "Cancelled". |
+| `scheduled` | Waiting to start. A non-null `conflict` names the reason and, when known, the winner. `padding_trimmed_secs` reports lost padding. | "Scheduled", "Tuner removed" or "Conflict" with the winner and alternatives from `/api/dvr/conflicts`. |
+| `recording` | Capturing or waiting to resume. Antenna coverage updates during capture. Playback is unavailable until completion. | "Recording" or "Recording (signal interrupted)" if `gaps` is growing. |
+| `completed` | Finished with media on disk. For antenna recordings, `partial` flags more than two seconds missing. Use `gap_secs` and `gaps[].reason` for details. | "Recorded", or "Recorded, N min missing" when `partial`. |
+| `failed` | Capture could not start, ended without media or hit a terminal recording error. A failure can occur before the window closes. | "Failed", with `error`. |
+| `missed` | The programme passed without capture starting. Possible causes include downtime, unavailable capacity (`conflict: no_tuner`, optionally `, lost to <id>`) and a removed device (`tuner removed: …`). | "Missed", with the reason when present. |
+| `cancelled` | An admin cancelled it. A series rule skips that episode until the cancelled row is deleted. | "Cancelled". |
 
-`gaps[].reason` values: `not_started` (the recording began after the programme did: scheduled while on air, or the service was down), `interrupted` (the service or host stopped mid-capture), `stall: no data for Ns` (the signal went silent), `ffmpeg exited ...` (the connection dropped or the tuner refused), `handover to <id>` (never a real gap: the capture carried on into the next recording), `stop`.
+Antenna gaps can be `not_started` (late start), `interrupted` (service or host
+stopped), `stall: no data for Ns`, `ffmpeg exited ...`, `handover to <id>` or
+`stop`. A handover can continue capture into the next recording without a gap.
+A provider capture retries with increasing delays. After eight consecutive
+short-lived runs, it completes if media exists and fails otherwise.
 
-A programme that is already on air can be scheduled: it records from now and ends up `completed` with `partial: true` and a first gap of `not_started`. One that has ended is refused (`already_ended`).
+A programme already on air can start recording now. An antenna recording may
+show a first gap of `not_started`. A programme that has ended returns
+`400 already_ended`.
 
 ### Tuner states
 
-From `GET /api/iptv/tuners`, per device:
+`GET /api/iptv/tuners` reports whether UDP discovery is enabled (`discover`).
+Each device includes its tuner count, lineup counts (`channels`,
+`enabledChannels`, `skippedProtected`, `skippedInvalid`) and current status.
 
 | Field | Meaning | Show |
 |---|---|---|
-| `online: false` | The device did not answer its status. Its channels stay listed; watching or recording them will fail until it is back. | "Offline". |
-| `scanning: true` | A channel scan is running; `GET .../scan` gives `progress` and `found`. Tuning is refused by the device meanwhile. | "Scanning, N%". |
-| `tuners[]` | One entry per physical tuner: idle (only `resource`), or tuned (`channel`, `name`, signal percentages). `inUse` counts the ones this service holds. | Signal bars per tuner. |
-| `leases[]` | What this service is using each held tuner for: `purpose` = `live` (someone watching), `preview` (a guide preview; gives way to a recording), `record`, `warm` (kept ready) or `background` (reading the broadcast's guide), which both give way to anything; with `title`, `channel`, `sinceMs`, `idle`. | "Tuner 1: recording <title>". |
-| lineup `epgSource` | `auto`, `manual`, or `unmatched`: the channel has no guide and an admin can pick one (`PUT ... {"epgId"}`). | A "no guide" marker with a picker. |
+| `online: false` | The device did not answer `status.json`. Its channels stay listed while unavailable. | "Offline". |
+| `scanning: true` | The service is following a scan. `GET .../scan` may return null for `progress` and `found`. | "Scanning" with a percentage when available. |
+| `tuners[]` | Each device-reported tuner has a `resource` and Boolean `inUse`. `channel`, `name`, `frequency`, `signalStrength`, `signalQuality` and `symbolQuality` may be null. The device-level `inUse` counts tuners held by this service. | Show signal bars only for reported measurements. |
+| `leases[]` | Each lease has `purpose`, `title`, `channel`, `sinceMs` and `idle`. A `live` lease is a viewer, `record` a recording and `preview` a guide preview that can yield to a recording. `warm` and `background` (guide collection) yield first. | Show the channel, purpose and title. |
+| `streams[]` | Each connection reports `channel`, `guideNumber`, `phase` (`tuning`, `live` or `reconnecting`), `purpose`, `readers`, `bufferedMs`, `bufferedBytes`, `lockMs`, `reconnects` and `continuityErrors`. `wholeFrequency` gives Hz when receiving the full frequency. | Show tuning or reconnection progress. |
+| `pictures[]` | Viewer output includes `channel`, `sourceHeight`, `height` and `reducedForCpu`, with the relevant settings in `changeWith`. | Explain reductions from broadcast resolution. |
+| `warm` | Warming policy and held tuners (`max`, `spare`, `held`). | Show how many tuners are being kept ready. |
+| Lineup `epgSource` | A guide match can be `auto` or `manual`. For `unmatched` channels, an admin can set `epgId` by hand. | Show a guide picker for unmatched channels. |
 
 ### Error codes
 
 | HTTP | `error` | When | Show |
 |---|---|---|---|
-| 503 | `tuner_busy` | Watching a tuner channel and every tuner that carries it is taken. Body also has `holders[]` (`purpose`, `title`, `channel`, `sinceMs`, `idle`), `devices[]` and `external` (true when the device itself said so, i.e. something outside this service holds a tuner). | "All tuners are in use" and who has them: "Recording <title>", "<n> watching". Offer to retry. If a holder is `idle`, an admin can end that session. Never retry in a loop: each try can pre-empt nothing. |
-| 409 | `tuner_in_use` | Starting a channel scan while anything is tuned on the device. | "Stop watching and recording on this tuner first." |
+| 503 | `tuner_busy` | Every tuner carrying the requested channel is busy. The body includes `holders` (`purpose`, `title`, `channel`, `sinceMs`, `idle`), `devices` and `external` (true when the device reported no available tuner). | Show "All tuners are in use" with the active viewers and recordings. An admin can end idle viewing sessions. Offer a manual retry. |
+| 409 | `tuner_in_use` | A scan or removal still has leases after releasing idle warm and background tuners. | "Stop watching, previewing and recording on this tuner first." |
+| 409 | `tuner_configured` | Removing a device still named in `HDHOMERUN_HOSTS`. | Remove the configured host before forgetting the device. |
 | 409 | `scan_not_possible` | The device says it cannot scan now. | "The tuner cannot scan right now." |
-| 400 | `bad_host` | Adding a tuner: not a `host[:port]`. | Inline field error. |
-| 502 | `tuner_unreachable`, `not_a_tuner` | Adding a tuner: nothing answered there, or it is not a tuner (`detail` says more). | "No tuner answered at that address." |
+| 400 | `bad_host` | A tuner address does not match `host[:port]`. | Inline field error. |
+| 502 | `tuner_unreachable`, `not_a_tuner` | The host did not respond or did not identify itself as a tuner. Read `detail` for more information. | "No tuner answered at that address." |
 | 404 | `unknown_device`, `unknown_channel` | The device or channel id is not known (removed, or a stale list). | Refresh the list. |
 | 409 | `channel_disabled` | Setting a guide on a channel that is hidden. | "Show the channel first." |
 | 400 | `invalid_body`, `invalid_epg_id` | Malformed tuner channel update. | Client bug. |
@@ -453,33 +718,50 @@ From `GET /api/iptv/tuners`, per device:
 | 404 | `not_found` | Unknown recording or rule id. | Refresh the list. |
 | 404 | `not_ready` | Playing a recording that is not `completed`. | Disable play until it is. |
 | 404 | `file_missing` | The recording's files are gone from disk. | "This recording is no longer available." |
-| 416 | (none; `Content-Range: bytes */<size>`) | A `Range` past the end of the recording. | Seek within the size. |
-| 429 | `rate_limited` (with `retry_after_ms`, `Retry-After`) | Too many changes, or too many previews (separate budgets). | Wait and retry once after `retry_after_ms`. |
+| 416 | `Content-Range: bytes */<size>` | A `Range` past the end of the recording. | Seek within the size. |
+| 503 | `recording_players_busy` | Both antenna recording players are occupied. | Wait for a player to become available. |
+| 503 | `segment_not_ready` | An antenna recording segment is still unavailable. | Retry the segment. |
+| 429 | `rate_limited` (with `retry_after_ms`, `Retry-After`) | Too many changes, previews or conflict lookups (separate budgets). | Wait and retry once after `retry_after_ms`. |
 
-A recording that cannot get a tuner is never an HTTP error: it is accepted, shown with a `conflict`, moved to a repeat when it belongs to a rule and one fits, and ends as `missed` if nothing frees up.
+A shortage of tuners does not reject a valid scheduling request. The scheduler
+can move a recording to the same channel on another tuner. For a series rule
+it can also choose a different airing. If no slot fits, the recording shows a
+`conflict` and becomes `missed` if it never starts.
+
+</details>
 
 ## /api/users, /api/users/policies, /api/users/:sub/policy
 
+<details>
+<summary>Look up users and manage viewing policies</summary>
+
 [Directory](../crates/gateway/src/plex.rs) · [Policies](../crates/gateway/src/routes.rs)
 
-The Plex integration supplies the users list. The gateway's user routes handle policy.
+The Plex integration supplies the roster. It requires a Plex token in the
+admin's session cookie (`409 no_plex_token` without one). The two policy
+routes use the gateway's own records and work without Plex.
 
 | Method | Path | Auth | Purpose |
 |---|---|---|---|
-| GET | `/api/users` | admin | Merge accepted/shared/home/local-PMS/pending Plex user lists into one dashboard-access roster. |
+| GET | `/api/users` | admin + Plex token | Combine the owner, accepted users, shared-server invitees, Plex Home users, local accounts and pending invites into one roster. |
 | GET | `/api/users/policies` | admin | Every stored per-user policy document. |
 | PUT | `/api/users/:sub/policy` | admin | Replace one user's policy (parental rating cap, section allowlist, kid flag, family filters). |
 
-A policy may carry `filters`, the person's family filters: one optional entry
-per category (`violence`, `sex`, `language`, `flashing`), each
+A policy may carry `filters`, the person's family filters, with one optional
+entry per category (`violence`, `sex`, `language`, `flashing`), each
 `{ "action": "off" | "skip" | "mute", "minLevel": 1..3 }`. `mute` is valid
 only for `language`, and the player acts on marks of level `minLevel` and
 above. An absent `filters` or category is off, and the key is omitted from
 the document then. A PUT without the `filters` key keeps the stored filters,
-so an older client cannot erase them; `null` or `{}` clears them. Unlike the rating cap, filters set on an admin's own sub
-apply to that admin's viewing.
+so older clients can update the policy safely. Send `null` or `{}` to clear
+the filters. Filters also apply to an admin's own viewing.
+
+</details>
 
 ## /api/policy
+
+<details>
+<summary>Read the current viewer’s policy</summary>
 
 [`crates/gateway/src/routes.rs`](../crates/gateway/src/routes.rs)
 
@@ -487,19 +769,31 @@ apply to that admin's viewing.
 |---|---|---|---|
 | GET | `/api/policy` | session | The caller's own policy (default-open when unset). |
 
+</details>
+
 ## /api/plex
+
+<details>
+<summary>Resolve library links, read the server ID and check Plex remote access</summary>
 
 [`crates/gateway/src/plex.rs`](../crates/gateway/src/plex.rs)
 
-Library links and server ID are member operations. Remote access is an admin operation.
+Library links and remote access need the caller's Plex token from a Plex
+sign-in cookie. A device bearer alone returns `409 no_plex_token` after the
+role check. The server ID requires only membership.
 
 | Method | Path | Auth | Purpose |
 |---|---|---|---|
-| GET | `/api/plex/library-links` | session | Resolve tmdb/tvdb/imdb ids to Plex `ratingKey`s for the "Play in Plex" overlay, cached per-sub. |
-| GET | `/api/plex/server-id` | session | The configured `PLEX_SERVER_ID`. |
-| GET | `/api/plex/remote-access` | admin | Diagnostic summary of the Plex server's external-reachability prefs. |
+| GET | `/api/plex/library-links` | session + Plex token | Resolve TMDB, TVDB and IMDb IDs to Plex `ratingKey` values for the "Play in Plex" overlay, cached per member. |
+| GET | `/api/plex/server-id` | session | Return `serverId` from `PLEX_SERVER_ID` or null when unset. |
+| GET | `/api/plex/remote-access` | admin + Plex token | Summarize the Plex server's remote access preferences. |
+
+</details>
 
 ## /api/notifications
+
+<details>
+<summary>Configure and test Discord notifications</summary>
 
 [`crates/gateway/src/arr/notifications.rs`](../crates/gateway/src/arr/notifications.rs)
 
@@ -512,30 +806,65 @@ These operations require administrator access.
 | DELETE | `/api/notifications/discord` | admin | Remove the connector from both apps. |
 | POST | `/api/notifications/discord/test` | admin | Fire a test embed via Sonarr's test endpoint. |
 
+</details>
+
 ## /api/grabs
+
+<details>
+<summary>Look up recent grabs or match one to an item</summary>
 
 [`crates/gateway/src/arr/grabs.rs`](../crates/gateway/src/arr/grabs.rs)
 
-Both operations require a session.
+Both operations return the newest events first. Set `limit` to change the
+default of 20.
 
 | Method | Path | Auth | Purpose |
 |---|---|---|---|
-| GET | `/api/grabs/recent` | admin | Full grab-event activity feed. |
-| GET | `/api/grabs/by-item` | session | Per-item grab history, scoped to the caller's own events by `sub`. |
+| GET | `/api/grabs/recent` | admin | Household activity across all members, maximum 200 events. |
+| GET | `/api/grabs/by-item` | session | Supply `app` (`sonarr` or `radarr`) and `itemId`. Returns up to 100 recent events for that item from the caller, plus legacy rows without a `sub`. The same scope applies to admins. |
+
+</details>
 
 ## /api/suggestions
+
+<details>
+<summary>Fetch recommendations and handle unavailable services</summary>
 
 [`crates/gateway/src/suggestions.rs`](../crates/gateway/src/suggestions.rs)
 
 | Method | Path | Auth | Purpose |
 |---|---|---|---|
-| GET | `/api/suggestions/:type` | session + requireTrustedOrigin | Personalized (or trending, or cold-start) movie/TV suggestions. Routes to the local recommender sidecar when `USE_LOCAL_RECOMMENDER=1` (local takes precedence over `ALLOW_EXTERNAL_RANKING`). When local ranking is off and `ALLOW_EXTERNAL_RANKING=1` is explicitly set, a member who opts in with a paid key uses external ranking. In unreleased source builds, the server filters the household library, rejections, likes, dislikes, and recent titles locally and sends Anthropic only public candidates with release years and approximate genre preferences. In published v0.10.0, when external ranking is opted in and used, it can send library and rejection lists, likes, and recent titles (not all dislikes) to Anthropic. Configured TMDB and other external lookups stay separate. When neither mode is enabled (including upgrades with local ranking off and `ALLOW_EXTERNAL_RANKING=1` unset), the route serves filtered Trending without loading or using any saved paid key. |
+| GET | `/api/suggestions/:type` | session + trusted origin unless bearer-only | Get suggestions for `movie` or `tv`. With TMDB configured, `?force=trending` requests Trending in any mode. A failed library lookup returns `502 library_unavailable`. |
+
+`USE_LOCAL_RECOMMENDER=1` selects local ranking even when the operator
+also set `ALLOW_EXTERNAL_RANKING=1`. Otherwise the gateway requires TMDB
+(`503 tmdb_not_configured`) and uses these rules in order.
+
+1. A library with fewer than ten titles of the requested type gets Trending.
+2. Without `ALLOW_EXTERNAL_RANKING=1`, the gateway serves filtered Trending
+   without loading a saved paid key.
+3. External ranking requires the caller's saved Anthropic key. A missing key
+   returns `402 api_key_required`.
+
+In v0.11.0, the server filters library titles, rejections, likes, dislikes
+and recent suggestions locally. Anthropic receives only public candidates,
+release years and approximate genre preferences. In v0.10.0 external ranking
+could send the library and rejection lists, likes and recent titles to
+Anthropic, but did not send all dislikes. TMDB and other configured lookups
+are separate.
+
+</details>
 
 ## /api/settings
 
+<details>
+<summary>Check, set or remove a personal Anthropic key</summary>
+
 [`crates/gateway/src/routes.rs`](../crates/gateway/src/routes.rs)
 
-Per-user, admin-free; every route scopes to `session.sub`.
+These routes use the caller's `session.sub`. For writes,
+`X-EEX-Expected-Sub` must match that subject. A missing or stale value
+returns `409 principal_changed`.
 
 | Method | Path | Auth | Purpose |
 |---|---|---|---|
@@ -543,7 +872,12 @@ Per-user, admin-free; every route scopes to `session.sub`.
 | PUT | `/api/settings/anthropic-key` | session + `X-EEX-Expected-Sub` header match | Set or replace the caller's encrypted-at-rest Anthropic key. Requires `USE_LOCAL_RECOMMENDER` off and `ALLOW_EXTERNAL_RANKING=1`, returning `403 external_ranking_disabled` when setup is disabled. |
 | DELETE | `/api/settings/anthropic-key` | session + `X-EEX-Expected-Sub` header match | Clear the caller's key. Works even when external ranking is disabled or local ranking is active. |
 
+</details>
+
 ## /api/feedback
+
+<details>
+<summary>Record a viewer’s reaction</summary>
 
 [`crates/gateway/src/routes.rs`](../crates/gateway/src/routes.rs)
 
@@ -552,10 +886,15 @@ Feedback belongs to the acting member.
 | Method | Path | Auth | Purpose |
 |---|---|---|---|
 | GET | `/api/feedback` | session | Caller's own like/dislike feedback. |
-| POST | `/api/feedback` | session | Set a like/dislike signal; keeps the personal feedback store and the household rejection veto in sync, with rollback on partial failure. |
-| DELETE | `/api/feedback/:type/:tmdbId/:signal` | session | Clear a signal; drops the household veto too if no other member still dissents. |
+| POST | `/api/feedback` | session | Set a like or dislike and update the household rejection veto. Partial failures trigger a rollback. |
+| DELETE | `/api/feedback/:type/:tmdbId/:signal` | session | Clear a signal and drop the household veto if no other member dissents. |
+
+</details>
 
 ## /api/watchlist
+
+<details>
+<summary>List, add and remove saved titles</summary>
 
 [`crates/gateway/src/routes.rs`](../crates/gateway/src/routes.rs)
 
@@ -567,7 +906,12 @@ The watchlist is scoped to the acting member.
 | PUT | `/api/watchlist/:kind/:id` | session | Add/update a watchlist entry. |
 | DELETE | `/api/watchlist/:kind/:id` | session | Remove a watchlist entry. |
 
+</details>
+
 ## /api/syncplay
+
+<details>
+<summary>Coordinate playback across devices</summary>
 
 [`crates/gateway/src/syncplay.rs`](../crates/gateway/src/syncplay.rs)
 
@@ -579,49 +923,100 @@ Poll and command operations require membership in the relevant group.
 | POST | `/api/syncplay/groups` | session | Create a group pinned to one media item. |
 | POST | `/api/syncplay/groups/:id/join` | session | Join a group. |
 | POST | `/api/syncplay/groups/:id/leave` | session | Leave a group. |
-| GET | `/api/syncplay/groups/:id` | session, must be a group member | Poll shared transport state; doubles as the liveness heartbeat. |
+| GET | `/api/syncplay/groups/:id` | session, must be a group member | Poll shared transport state and renew the membership heartbeat. |
 | POST | `/api/syncplay/groups/:id/command` | session, must be a group member | Drive the shared transport (play/pause/seek). |
 
+</details>
+
 ## /api/usage
+
+<details>
+<summary>Read usage information</summary>
 
 [`crates/gateway/src/usage.rs`](../crates/gateway/src/usage.rs)
 
 | Method | Path | Auth | Purpose |
 |---|---|---|---|
 | GET | `/api/usage/me` | session | Caller's own last-30-day Claude usage summary. |
-| GET | `/api/usage/admin` | admin | Same summary keyed by every user. |
-| GET | `/api/usage/log` | admin | Recent raw usage events. |
+| GET | `/api/usage/admin` | admin | Array of 30-day summaries for subjects with logged usage, highest `costCents` first. |
+| GET | `/api/usage/log` | admin | Recent raw usage events. The default `limit` is 50, maximum 200. |
+
+</details>
 
 ## /api/recommender
+
+<details>
+<summary>Read funnel metrics and report clicks or visible cards</summary>
 
 [`crates/gateway/src/recommender.rs`](../crates/gateway/src/recommender.rs)
 
 | Method | Path | Auth | Purpose |
 |---|---|---|---|
-| GET | `/api/recommender/metrics` | admin | Funnel metrics (impressions to added/clicked/dot-feedback with Wilson CIs). |
-| POST | `/api/recommender/event` | session | Mirror a `clicked` client-side conversion signal to the local recommender. |
-| POST | `/api/recommender/seen` | session | Report which cards of one suggestion lineup came on screen. |
+| GET | `/api/recommender/metrics` | admin | Funnel metrics from impressions to adds, clicks and feedback with Wilson confidence intervals, plus Tonight metrics. Returns `503 recommender_disabled` if local ranking is off, or `502 metrics_unavailable` if the metrics request fails. |
+| POST | `/api/recommender/event` | session | Report a `clicked` signal with `kind`, `tmdbId` and optional `impressionId`. |
+| POST | `/api/recommender/seen` | session | Report visible cards for one impression with `kind`, `impressionId` and up to 200 `tmdbIds`. |
+
+Both POST routes validate input even when local ranking is off. In that
+case, valid requests succeed without forwarding events to the recommender.
+
+</details>
 
 ## /api/tonight
+
+<details>
+<summary>Choose a title together</summary>
 
 [`crates/gateway/src/tonight.rs`](../crates/gateway/src/tonight.rs)
 
 | Method | Path | Auth | Purpose |
 |---|---|---|---|
-| GET | `/api/tonight` | session | Owned titles nobody in the room has finished, best first. `members` (handles from `household`) names the room; only an admin can add others unless `TONIGHT_SHARED_PICKER=1`. |
+| GET | `/api/tonight` | session | Owned titles for the room, subject to every viewer's rating cap. Returns `{ items, source, room, household }`. |
 | POST | `/api/tonight/event` | session | Record that playback started from the row. |
 
+The room defaults to the caller. Pass `members` as up to eight comma-separated
+handles from `household`, including the caller. Only admins can see and select
+other members unless `TONIGHT_SHARED_PICKER` is `1` or `true`. Omitting the
+caller from a nonempty room or naming an unavailable member returns `403`.
+
+With a readable media-core library, `source` is `recommender` for a ranked
+result or `recent` when local ranking is off or fails. The fallback lists
+recent additions nobody in the room has finished. Without a readable library,
+the response has `source: "none"` and empty `items`.
+
+</details>
+
 ## /api/search
+
+<details>
+<summary>Search with a phrase and handle unavailable search</summary>
 
 [`crates/gateway/src/plain_search.rs`](../crates/gateway/src/plain_search.rs),
 [`crates/gateway/src/moments.rs`](../crates/gateway/src/moments.rs)
 
 | Method | Path | Auth | Purpose |
 |---|---|---|---|
-| POST | `/api/search/plain` | session | Plain-language title search: `{query}` to `{scope, parsed, results}`, answered by the local recommender. Only with `PLAIN_SEARCH_ENABLED=1` and `USE_LOCAL_RECOMMENDER=1` (`/api/limits` says `plainSearchEnabled`). The member and their rating cap come from the session, never the body. "we", "us" and "our" mean every member whose access is not revoked, under the strictest cap among them. 503 `plain_search_disabled` / `plain_search_not_ready`, 502 `plain_search_unavailable`: the app then shows its title search alone. |
-| POST | `/api/search/moments` | session | A remembered line of dialogue: `{query}` to `{moments: [{kind, id, title, year, season, episode, episodeTitle, line, startSecs, fidelity}]}`, best first, at most 8; `fidelity` is `exact`, `close`, or `guess` (only when nothing better was found); `kind` and `id` are the player's, `startSecs` is shortly before the line. Only with `MOMENTS_ENABLED=1` and media-core (`/api/limits` says `momentsEnabled`). Every moment passes the member's rating cap as its playback grant would; one that does not is left out without a trace. 503 `moments_disabled`, 502 `moments_unavailable`. |
+| POST | `/api/search/plain` | session, rate-limited | Find titles using `{ query }`. Returns `{ scope, parsed, results }` from the local recommender. Errors include `503 plain_search_disabled`, `503 plain_search_not_ready` and `502 plain_search_unavailable`. The app then shows its title search alone. |
+| POST | `/api/search/moments` | session + rating cap, rate-limited | Find a remembered line with `{ query }`. Returns up to eight movie or episode matches, best first, omitting titles the caller cannot play. Errors include `503 moments_disabled` and `502 moments_unavailable`. |
+
+Check [`/api/limits`](#apihealth-apilimits) before offering either search.
+
+- `plainSearchEnabled` requires `USE_LOCAL_RECOMMENDER=1` and
+  `PLAIN_SEARCH_ENABLED` set to `1` or `true`. The session supplies the member
+  and rating policy. Household wording such as "we", "our" or "the two of us"
+  searches for active household members under their strictest cap. A title
+  such as "The Last of Us" does not select the household.
+- `momentsEnabled` requires `USE_MEDIA_CORE=1` and `MOMENTS_ENABLED` set to
+  `1` or `true`. Each entry in `moments` has `kind`, `id`, `title`, `year`,
+  `season`, `episode`, `episodeTitle`, `line`, `startSecs` and `fidelity`.
+  Use `kind` and `id` for playback. `startSecs` is shortly before the line.
+  Fidelity is `exact`, `close` or, when no better match exists, `guess`.
+
+</details>
 
 ## /api/telemetry
+
+<details>
+<summary>Deliver error reports</summary>
 
 [`crates/gateway/src/telemetry.rs`](../crates/gateway/src/telemetry.rs)
 
@@ -630,43 +1025,162 @@ Poll and command operations require membership in the relevant group.
 | POST | `/api/telemetry/tunnel` | public | Relay an envelope for the configured telemetry project, subject to size and rate limits. |
 | GET | `/api/telemetry/config` | public | Distributes the Sentry/Glitchtip DSN + environment so client apps can init their own SDK. |
 
+</details>
+
 ## /api/media
+
+<details>
+<summary>Browse, play and manage the library, subtitles, viewing history and content marks</summary>
 
 [`crates/gateway/src/proxy/media.rs`](../crates/gateway/src/proxy/media.rs)
 
-Library playback needs `USE_MEDIA_CORE=1`. The gateway checks the title
-and member policy before issuing a grant. Set `force_hls` to request buffered
-video when direct play would otherwise be selected. A successful
-grant identifies a session but does not guarantee a decodable first frame.
-See the [playback check](../DEPLOY.md#playback-check). The artwork fallback
-for TMDB can also be available without media-core.
+Start with [playback](#library-playback), or jump to the
+[catalog](#library-catalog), [playlists and collections](#playlists-and-collections),
+[podcasts](#podcasts), [room correction](#room-correction),
+[library administration](#library-administration), [subtitles](#subtitle-availability),
+[watch history](#watch-history) or [content marks](#content-marks-and-reports).
+
+Library routes require `USE_MEDIA_CORE=1` except for the public TMDB artwork
+redirect. The proxies for media, transcoding, IPTV and DVR forward only
+[registered service routes](../crates/emerald-contracts/src/routes.rs) under
+[each route's access policy](../crates/gateway/src/proxy/policy.rs). They
+accept `HEAD` on `GET` routes. Unmatched methods and paths return `404`.
+Control request bodies over 1 MiB return `413 payload_too_large`. Room
+captures have a separate limit.
+
+### Library playback
+
+Use `POST /api/media/playback/:kind/:id` to start a movie, episode, video
+or music track. For audiobooks, use the `streamUrl` from the book details.
+Set `force_hls` to request buffered video even when direct play is available.
+Tracks always play directly. The gateway checks member policy before issuing
+a grant. Only HLS creates a transcoder session. A successful grant does not
+guarantee a decodable first frame. See the
+[playback check](../DEPLOY.md#playback-check).
 
 | Method | Path | Auth | Purpose |
 |---|---|---|---|
-| POST | `/api/media/playback/:kind/:id` | session + rating cap | Orchestrate a media-core playback grant: direct-play token, or start a transcoder HLS session and return a remux token + manifest/heartbeat/stop URLs. |
-| POST | `/api/media/watch` | session | Save a progress sample. Only a committed sample can emit a watched signal. |
-| any | `/api/media/*` | per route, stream token (`?t=`) or session + rating cap on `/stream/:kind/:id` | Proxy the media-core routes listed below. |
+| POST | `/api/media/playback/:kind/:id` | session + rating cap | Get a progressive URL with a title token or an HLS manifest with a session token, `sessionId`, `heartbeatUrl` and `stopUrl`. |
+| POST | `/api/media/play/:kind/:id/grant` | session + rating cap | Ask media-core for the capability decision, including `directPlay`, `transcoderRequired`, `reason`, file details and `streamUrl`. |
+| GET | `/api/media/stream/:kind/:id` | stream token (`?t=`, kind `vod`) or session + rating cap | Stream the file with range support. Video requests that advertise client capabilities can return a transcoder handoff. |
+| GET | `/api/media/stream/:kind/:id/subtitles` | stream token or session + rating cap | List prepared tracks for direct playback of a movie, episode or video. |
+| GET | `/api/media/stream/:kind/:id/subs/:file` | stream token or session + rating cap | Read a prepared WebVTT file. Use `:key.vtt` from the track list. |
+| GET | `/api/media/chapters/:kind/:id` | session + rating cap | Read embedded chapters for a movie, episode or video. |
+| GET | `/api/media/markers` | session | Get intro, recap and credits markers by `media_kind` and `media_id`. |
 
-The proxies for `/api/media`, `/api/transcode`, `/api/iptv` and `/api/dvr`
-forward only the routes in the services' own tables
-([`routes.rs`](../crates/emerald-contracts/src/routes.rs)), each under the
-policy stated in [`policy.rs`](../crates/gateway/src/proxy/policy.rs); any
-other path or method is a 404. Under `/api/media`, scanning, refreshing and
-matching titles, the duplicate and language reports, downloading or
-transcribing subtitles, the subtitle coverage count, the subtitle preparation
-schedule, and writing markers are admin-only.
+### Library catalog
+
+Movie, show and episode lists accept `q`, `limit` and `offset`. The default
+page size is 50, with a maximum of 200. Offsets start at zero. A listing
+can include titles the caller's rating cap blocks at playback.
+
+| Method | Path | Auth | Purpose |
+|---|---|---|---|
+| GET | `/api/media/movies` | session | List or search movies. |
+| GET | `/api/media/movies/:id` | session | Get one movie. |
+| GET | `/api/media/shows` | session | List or search shows. |
+| GET | `/api/media/shows/:id` | session | Get one show. |
+| GET | `/api/media/shows/:id/episodes` | session | List a show's episodes in playback order. |
+| GET | `/api/media/episodes` | session | List or search episodes across shows. |
+| GET | `/api/media/episodes/:id` | session | Get one episode. |
+| GET | `/api/media/music/artists` | session | List artists. |
+| GET | `/api/media/music/albums` | session | List albums, optionally filtered by `artist_id`. |
+| GET | `/api/media/music/tracks` | session | List tracks, optionally filtered by `album_id`. |
+| GET | `/api/media/audiobooks` | session | List audiobooks. |
+| GET | `/api/media/audiobooks/:id` | session | Get a book's chapters, cover and direct `streamUrl`. |
+| GET | `/api/media/photos` | session | List photos in timeline order. |
+| GET | `/api/media/photos/:id/file` | session | Read the original photo. |
+| GET | `/api/media/images/:kind/:id` | session | With media-core, serve resized WebP artwork for `album`, `audiobook`, `photo` or `tmdb`. Set `w` for width. |
+| GET | `/api/media/images/tmdb/:name` | public, only without media-core | Redirect a valid TMDB JPG or PNG filename to the CDN. The optional `w` selects a size. With media-core, the preceding session rule applies. |
+| GET | `/api/media/theme/show/:id` | session | Serve a show's theme as MP3. Returns `404` when absent. |
+| GET | `/api/media/youtube/channels` | session + uncapped | List channels in the local YouTube library. |
+| GET | `/api/media/youtube/channel-art` | session + uncapped | Read artwork by `channel` and `kind` (`poster` by default, or `fanart`). |
+| GET | `/api/media/youtube/videos` | session + uncapped | List videos, optionally filtered by `channel`. |
+| GET | `/api/media/youtube/videos/:id/thumb` | session + uncapped | Read a video's thumbnail. |
+
+### Playlists and collections
+
+Playlists are private, ordered lists of movies and episodes. Collections
+are shared, unordered groups of movies and shows. Every member can open a
+collection. Its creator or an admin can edit it (`can_edit`).
+`scripts/import-plex-collections.sh` copies Plex collections in once.
+
+| Method | Path | Auth | Purpose |
+|---|---|---|---|
+| GET | `/api/media/playlists` | session | List the caller's playlists. |
+| POST | `/api/media/playlists` | session | Create a playlist with `{ name }`. |
+| GET | `/api/media/playlists/:id` | session, owner | Get a playlist and its items. |
+| PUT | `/api/media/playlists/:id` | session, owner | Rename a playlist with `{ name }`. |
+| DELETE | `/api/media/playlists/:id` | session, owner | Delete a playlist. |
+| POST | `/api/media/playlists/:id/items` | session, owner | Add `{ media_kind, media_id }` to a playlist. |
+| PUT | `/api/media/playlists/:id/items` | session, owner | Reorder with `{ items }`, listing every item exactly once. |
+| DELETE | `/api/media/playlists/:id/items` | session, owner | Remove an item by query parameters `media_kind` and `media_id`. |
+| GET | `/api/media/collections` | session | List household collections. |
+| POST | `/api/media/collections` | session | Create a collection with `{ name }`. |
+| GET | `/api/media/collections/:id` | session | Get a collection and its items. |
+| PUT | `/api/media/collections/:id` | creator or admin | Rename a collection with `{ name }`. |
+| DELETE | `/api/media/collections/:id` | creator or admin | Delete a collection. |
+| POST | `/api/media/collections/:id/items` | creator or admin | Add `{ media_kind, media_id }` to a collection. |
+| DELETE | `/api/media/collections/:id/items` | creator or admin | Remove an item by query parameters `media_kind` and `media_id`. |
+
+### Podcasts
+
+Subscriptions are shared. Only an admin can change a legacy subscription
+with no recorded owner.
+
+| Method | Path | Auth | Purpose |
+|---|---|---|---|
+| GET | `/api/media/podcasts` | session | List household subscriptions and episode counts. |
+| POST | `/api/media/podcasts` | session | Subscribe with `{ feed_url }`. |
+| GET | `/api/media/podcasts/:id/episodes` | session | List podcast episodes. |
+| POST | `/api/media/podcasts/:id/refresh` | subscriber or admin | Refresh the feed. |
+| DELETE | `/api/media/podcasts/:id` | subscriber or admin | Remove the subscription. |
+
+### Room correction
+
+Check `roomCorrection` in [`/api/limits`](#apihealth-apilimits). Members
+can read the household's measurements and profiles. Only a profile's
+creator or an admin can start a verification session for it.
+
+| Method | Path | Auth | Purpose |
+|---|---|---|---|
+| GET | `/api/media/room/sessions` | session | List measurement sessions. |
+| POST | `/api/media/room/sessions` | session | Start with `{ name, layout, verify_profile? }`. |
+| DELETE | `/api/media/room/sessions/:id` | creator or admin | Delete the measurement session and its captures. |
+| GET | `/api/media/room/sessions/:id/signal.m4a` | session | Play the measurement signal. |
+| POST | `/api/media/room/sessions/:id/captures` | creator or admin | Send a mono WAV recording up to 24 MiB with `seat` and `spot` query parameters. |
+| POST | `/api/media/room/sessions/:id/solve` | creator or admin | Compute or verify a correction profile from accepted captures. |
+| GET | `/api/media/room/profiles` | session | List profiles. |
+| DELETE | `/api/media/room/profiles/:id` | creator or admin | Delete a profile. |
+
+### Library administration
+
+| Method | Path | Auth | Purpose |
+|---|---|---|---|
+| POST | `/api/media/scan` | admin | Start a library scan. Returns `202` with a job ID or `409` when already running. |
+| GET | `/api/media/scan/status` | admin | Read current or last scan status. |
+| POST | `/api/media/refresh/:kind/:id` | admin | Refresh metadata for a `movie` or `show`. |
+| GET | `/api/media/match/:kind/:id/candidates` | admin | Find alternative TMDB matches for a movie or show. Optional filters are `q` and `year`. |
+| POST | `/api/media/match/:kind/:id` | admin | Set a movie or show's match with `{ tmdb_id }`. |
+| GET | `/api/media/duplicates` | admin | Review duplicate files. |
+| GET | `/api/media/language-checks` | admin | Review files flagged by language checks. |
+| GET | `/api/media/second-reading` | admin | Read open match proposals and counts by type. |
+| GET | `/api/media/moments` | admin | Check subtitle indexing progress. Members search via [`/api/search/moments`](#apisearch). |
+| PUT | `/api/media/markers` | admin | Add or update an intro, recap or credits marker. |
+| DELETE | `/api/media/markers` | admin | Remove a marker using `media_kind`, `media_id` and `marker_type`. |
+| GET | `/api/media/markers/coverage` | admin | Check detection progress and marker counts by source. |
 
 ### Playback recovery
 
-A grant with `videoCopied: true` uses the source video in HLS. In unreleased
-source builds, on an active, visible copied-video HLS decode error the player
-automatically runs one conversion recovery attempt, releasing the failed
-session first and requesting a new grant at the last title position with
+A grant with `videoCopied: true` uses the source video in HLS. In v0.11.0,
+the web player tries one automatic conversion on a decode error during
+active, visible playback. It asks the server to stop the failed session
+and requests a new grant at the last title position with
 `start_secs`, `force_hls: true` and `force_reencode: true` for a fresh
-H.264/AAC encode. Recovery stays manual when playback is paused or hidden,
-during review, or if stopping the failed session times out (published v0.10.0
-offered manual recovery only). Plain `force_hls` still allows a video copy.
-Paired devices on one account have separate sessions.
+H.264/AAC encode. Recovery stays manual during review, while paused or
+hidden, at the "Still watching?" prompt or if stopping the session times out.
+Version 0.10.0 offered manual recovery only. Plain `force_hls` still allows
+a video copy. Paired devices on one account have separate sessions.
 
 A `504` with `transcode_planning_timeout` means planning ran out of time.
 A `415` with `dolby_vision_unsupported` means the server cannot perform
@@ -674,45 +1188,71 @@ the required conversion. Retrying that same conversion will not help.
 
 ### Subtitle availability
 
+| Method | Path | Auth | Purpose |
+|---|---|---|---|
+| GET | `/api/media/subtitles/status` | session | Check the transcription job. |
+| GET | `/api/media/subtitles/coverage` | admin | Check library subtitle preparation coverage. |
+| GET | `/api/media/subtitles/schedule` | admin | Read the effective nightly schedule. |
+| PUT | `/api/media/subtitles/schedule` | admin | Update the nightly schedule. |
+| GET | `/api/media/subtitles/:kind/:id` | session + rating cap | List saved subtitles for a movie or episode. |
+| GET | `/api/media/subtitles/:kind/:id/file` | session + rating cap | Read a saved subtitle by `language` and `source`. |
+| POST | `/api/media/subtitles/:kind/:id/download` | admin | Download a movie or episode subtitle from OpenSubtitles. |
+| POST | `/api/media/subtitles/:kind/:id/transcribe` | admin | Start transcription for a movie or episode. |
+| POST | `/api/media/subtitles/:kind/:id/prepare-picture` | session + rating cap | Request on-demand OCR for a movie, episode or video. |
+
 A grant's optional `pictureSubtitleCount` counts the image-based tracks in
 the file. Compare with the number of offered `ocr` tracks. A gap indicates
 unavailable picture subtitles. Only show a running job when `pending` is
 true. See [nightly preparation](../DEPLOY.md#nightly-subtitle-preparation).
 
-A title's prepared subtitle tracks are listed at
-`/stream/:kind/:id/subtitles` and served at `/stream/:kind/:id/subs/:key.vtt`,
-under the same token or session and rating cap as the bytes. A transcoder
-session has the same two under `/api/transcode/session/:sid/`. Both lists answer
-`{ subtitles, pending }`; `pending` means more tracks are being read.
+For direct play, fetch `subtitlesUrl` under `/api/media/stream/:kind/:id`.
+For HLS, use the [session's subtitle list](#apitranscode). Both return
+`{ subtitles, pending }`. A true `pending` means more tracks are being read.
+Each `subs/:key.vtt` URL uses the same authorization as the corresponding
+video. A missing or unreachable worker can give direct play an empty list
+with `pending: false`.
 
-In unreleased source builds, admins read and update the nightly schedule live
-with `GET /api/media/subtitles/schedule` and `PUT /api/media/subtitles/schedule`
-(published v0.10.0 does not include live schedule editing). Both routes require
-admin auth. `GET` reads the current effective schedule, while `PUT` persists
-changes in `media.db` and takes effect within 60 s when idle so an active file
-can finish. `PUT` accepts `{"mode":"off"}`, `{"mode":"inherit"}` (uses
-`MEDIA_SUBTITLE_WINDOW`, off by default), or
-`{"mode":"window","window":"HH:MM-HH:MM"}` and returns `400` on invalid input.
+In v0.11.0, admins can read and update the nightly schedule with
+`GET` and `PUT` on `/api/media/subtitles/schedule`. Version 0.10.0 lacks
+live schedule editing. `GET` reads the effective schedule. `PUT` persists
+changes in `media.db`. The scheduler checks for changes within 60 seconds
+when idle and lets any active file finish. Send up to 4 KiB of JSON with
+`{"mode":"off"}`, `{"mode":"inherit"}` (uses `MEDIA_SUBTITLE_WINDOW`, off by
+default) or `{"mode":"window","window":"HH:MM-HH:MM"}`. Invalid schedule
+values return `400`.
+
 Both routes return JSON such as
 `{"mode":"window","window":"23:17-06:01","timezone":"UTC+00:00","available":true}`,
 where `window` is the effective `HH:MM-HH:MM` string or `null`, `timezone` is
 the server UTC offset, and `available` reports whether a transcoder is
 configured. Worker count, cache cap, and `TZ` remain manual startup settings.
 
-In unreleased source builds, `POST /api/media/subtitles/:kind/:id/prepare-picture`
-(signed-in session plus title rating gate, no token-only access, `kind` in
-`movie`, `episode`, or `video`, empty `{}` body only) lets a member explicitly
-request on-demand OCR for the currently playing title. It prepares primary
-eligible picture tracks for that title only, requires active playback, honors
-explicit server `off` and load or cooldown limits, and may take several minutes.
-It answers `202 {"pending":true}` when started or already running and
-`200 {"pending":false}` when ready, after which the client rechecks the live
-grant's `subtitlesUrl`. Errors return `409` (`picture_read_disabled` or
-`playback_inactive`), `429` (`picture_read_busy`), `422`
-(`picture_read_unavailable`), `503` when the OCR worker is unavailable, or
-standard auth and `404` statuses.
+In v0.11.0, send `Content-Type: application/json` and `{}` to
+`POST /api/media/subtitles/:kind/:id/prepare-picture` (1 KiB maximum).
+A stream token alone cannot request OCR. The caller must own an active
+session for the file or have polled its direct-play subtitles within the
+last 150 seconds. Preparation reads the primary eligible picture tracks,
+respects the server's explicit `off` setting and load or cooldown limits,
+and may take several minutes.
+
+A new or running job returns `202 {"pending":true}`. When ready,
+`200 {"pending":false}` means the client can recheck `subtitlesUrl`.
+Invalid JSON, nonempty objects and an incorrect content type return `400`.
+Other responses include `404` for a missing source, `409 picture_read_disabled`
+or `409 playback_inactive`, `429 picture_read_busy`,
+`422 picture_read_unavailable` and `503 picture_read_worker_unavailable`
+for an absent, unreachable or misbehaving worker.
 
 ### Watch history
+
+| Method | Path | Auth | Purpose |
+|---|---|---|---|
+| GET | `/api/media/watch` | session | List the caller's watch state, newest first. |
+| POST | `/api/media/watch` | session | Save `media_kind`, `media_id` and `position_secs`, optionally with `duration_secs` and `completed`. Only a committed sample can emit a watched signal. |
+| DELETE | `/api/media/watch` | session | Clear the caller's history, progress ordering, content reports and Plex watch import marker. Account deletion also uses this operation. |
+| GET | `/api/media/watch/next-up` | session | Get up to 40 next unwatched episodes, one per eligible show. |
+| POST | `/api/media/watch/bulk` | session | Send `{ show_id, season?, completed }` to mark a season or a whole show watched or unwatched. Whole-show updates exclude specials. |
+| DELETE | `/api/media/watch/:kind/:id` | session | Forget one title. |
 
 For movies, episodes and videos, send `ordered_progress: true` with the
 playback request. When the grant includes `watchEpoch`, send that value
@@ -728,84 +1268,92 @@ A committed write returns `200`. A partial or nonpositive pair returns
 `400`. Forgetting a title, clearing history or marking a season invalidates
 the affected cursors. Legacy reports still use arrival order.
 
-Watch state is per member. `GET /watch/next-up` lists the next unwatched
-episode of each show the member is between episodes of. `POST /watch/bulk`
-(`{ show_id, season?, completed }`) marks a show, specials aside, or one
-season. `DELETE /watch/:kind/:id` forgets one title, while `DELETE /watch`
-erases the member's whole history (account deletion). Only `POST /watch`
-earns the recommender signal. Collections (`/collections`) belong to the
-household: every member lists and opens all of them, and only the maker or an
-admin changes one (`can_edit`). Playlists stay private.
-`scripts/import-plex-collections.sh` copies Plex's collections in once.
+Next Up looks back 112 days. A show's latest watch row must be complete,
+with no episode in progress. The next episode must be on a different file
+from the one just watched. Specials are skipped unless the latest episode
+was itself a special.
 
-Family filters skip or mute; they never alter the film file. Media-core
-keeps the marks and the gateway proxies them like any other media route.
-They are a help, not a guarantee.
+### Content marks and reports
 
-What the scene detector finds is a suggestion. Its violence, sex and flashing
-marks reach nobody's player until an admin approves them (`#/review` in the
-web app). `AUTO_CATEGORIES` in media-core names the categories that apply
-without review: `language` only, until the detector catches 98% of strong
-moments with under 2 wrong cuts per film.
+Family filters skip or mute during playback and leave the file unchanged.
+Media-core stores the marks. Some scenes may go undetected.
+
+An admin must approve detected violence, sex and flashing marks in the web
+app (`#/review`) before a player receives them. Media-core's `AUTO_CATEGORIES`
+applies only language marks automatically. The target for widening automatic
+approval is to catch 98% of strong moments with fewer than two wrong cuts
+per film.
 
 | Method | Path | Auth | Purpose |
 |---|---|---|---|
-| GET | `/api/media/content-marks/:kind/:id` | session + rating cap | `{ analysis, items }`: a title's approved marks ordered by `start_ms`. `analysis: null` means the title has not been checked, or its file was since replaced by one of another length, and `analysis.checked` lists only the categories that need no review or are signed off. |
-| PUT | `/api/media/content-marks` | admin | Store an analyzer's marks document: replaces the title's `detected` marks nobody has reviewed, in one transaction, and records the analysis, clearing its sign-offs. Returns `{ ok, replaced }`, the number of marks stored. |
-| POST | `/api/media/content-marks/manual` | admin | Add one hand-placed mark. Returns `{ ok, id }`. |
-| GET | `/api/media/content-marks/review` | admin | `{ auto, films }`: every analyzed title with its `suggested`, `approved` and `rejected` counts, raw `checked`, `reviewed` and `analyzed_at`; the ones needing review first. `?media_kind=` narrows it. |
-| GET | `/api/media/content-marks/review/:kind/:id` | admin | `{ title, auto, analysis, items }`: every mark of one title with its `status`, `detector` and `note`, and the raw `checked` and `reviewed` in `analysis`. |
-| PUT | `/api/media/content-marks/:id` | admin | Approve, reject or adjust one mark: `{ status?, start_ms?, end_ms?, level? }`. Returns `{ ok, mark }`. |
-| POST | `/api/media/content-marks/reviewed` | admin | Sign categories off: `{ media_kind, media_id, categories }`. Returns `{ ok, reviewed }`. 409 while a mark in them is still `suggested`; 400 for one the analyzer did not check. |
+| GET | `/api/media/content-marks/:kind/:id` | session + rating cap | Get `{ analysis, items }` with approved marks in start order. `analysis.checked` lists only automatically applied or signed-off categories. |
+| PUT | `/api/media/content-marks` | admin | Store the analyzer's document in one transaction, replacing unreviewed detections and clearing category sign-offs. Returns `{ ok, replaced }` with the number stored. |
+| POST | `/api/media/content-marks/manual` | admin | Add a hand-placed mark. Returns `{ ok, id }`. |
+| GET | `/api/media/content-marks/review` | admin | Get `{ auto, films }` with suggested, approved and rejected counts, raw `checked`, `reviewed` and `analyzed_at`. Titles needing review come first. Filter with `media_kind`. |
+| GET | `/api/media/content-marks/review/:kind/:id` | admin | Get `{ title, auto, analysis, items }` with every mark's `status`, `detector` and `note`, plus the raw `checked` and `reviewed` in `analysis`. |
+| PUT | `/api/media/content-marks/:id` | admin | Approve, reject or adjust a mark with at least one of `status`, `start_ms`, `end_ms` and `level`. Returns `{ ok, mark }`. |
+| POST | `/api/media/content-marks/reviewed` | admin | Sign off with `{ media_kind, media_id, categories }`. Returns `{ ok, reviewed }`, `409` for outstanding suggestions or `400` for a category the analyzer did not check. |
 | DELETE | `/api/media/content-marks/:id` | admin | Remove one mark. |
-| POST | `/api/media/content-reports` | session | Report a `missed` moment or a `wrong_cut` at `position_ms`, stored under the caller's sub. |
-| GET | `/api/media/content-reports` | admin | With `media_kind` and `media_id`: `{ missed, wrong_cut, items }`. Without `media_id`: `{ films }`, the counts per reported title. |
+| POST | `/api/media/content-reports` | session | Report `missed` or `wrong_cut` at `position_ms`. The limit is 200 reports per member per title. |
+| GET | `/api/media/content-reports` | admin | With `media_kind` and `media_id`, get `{ missed, wrong_cut, items }` with up to 500 recent reports. Without `media_id`, get `{ films }` with counts per reported title. |
 
-A mark is `{ category, level, start_ms, end_ms, action }` on a `movie` or
-`episode`: `level` 1 mild to 3 strong, `action` `skip` or `mute` (`mute` for
-`language` only), and `0 <= start_ms < end_ms`. The marks document adds
-`analyzer_version`, `duration_ms`, optional `analysis_secs`, `by_ear` (true when
-swearing was found by listening, without subtitles; default false), `checked` (the
-categories really looked at; the player says which were not) and up to 20,000
-`marks` in those categories, each with optional `confidence` (0 to 1), `detector` and `note`.
-A mark's `status` is `suggested`, `approved` or `rejected`. Manual marks are
-always `approved`: delete one instead of rejecting it. A re-analysis keeps
-every mark an admin decided on or adjusted, and drops a new one when a decided
-mark of the same category covers at least half of it.
-Setting a mark back to `suggested` undoes the decision and takes back its
-category's sign-off. A member gets a 403 from every admin route here.
-Invalid input is a 400 and stores nothing; an unknown title is a 404. The
-gateway caps a proxied body at 1 MiB, so a larger document goes to media-core
-directly. A member's reports are erased with their watch history
-(`DELETE /watch`).
+A mark has `category`, `level` (1 mild to 3 strong), `start_ms`, `end_ms` and
+`action` (`skip` or `mute`, with `mute` only for `language`). The span must
+satisfy `0 <= start_ms < end_ms` and end within 48 hours. Manual marks and
+analysis documents identify a `movie` or `episode` by `media_kind` and `media_id`.
+
+An analysis document also includes `analyzer_version`, `duration_ms`,
+`checked` (distinct categories examined) and up to 20,000 `marks` in those
+categories. `analysis_secs` is optional. `by_ear` defaults to false and means
+the analyzer found swearing by listening without subtitles. Each mark may
+carry `confidence` (0 to 1), `detector` and `note`. The public gateway accepts
+at most 1 MiB, even though media-core's own document limit is 8 MiB.
+
+Detected marks can be `suggested`, `approved` or `rejected`. Manual marks stay
+`approved` until deleted. A new analysis keeps manual marks and detections an
+admin reviewed or adjusted. It drops a new detection when a retained detection
+in the same category covers at least half the new span. Returning a detection
+to `suggested` undoes the decision and that category's sign-off.
+
+The player reads `analysis: null` for an unchecked title. If the known file
+duration differs from the analyzed duration by more than five seconds, the
+player receives `{ analysis: null, items: [] }` to avoid applying marks to a
+different cut. The player lookup can also return an empty result for an
+unknown title. Under a rating cap, an unresolved title is blocked first.
+
+Non-admins get `403` on admin routes. Invalid spans or report fields return
+`400`. Submitting an analysis, manual mark, sign-off or report for a missing
+title returns `404`, as does opening its admin review. Clearing watch history
+also erases the member's reports.
 
 ### What a player needs for family filters
 
-The web player is the reference: `src/lib/familyFilters.ts` (the plan, the
-wording and the age presets) and `src/components/media/cutPlayback.ts` (acting
-on it). Any other client must turn the same marks and filters into the same
-cuts; `src/lib/familyFilters.test.ts` holds the cases.
+Use the web player's [cut plan and age presets](../src/lib/familyFilters.ts)
+and [playback behavior](../src/components/media/cutPlayback.ts) as the
+reference. Other clients must produce the same cuts for the same inputs.
+See the [test cases](../src/lib/familyFilters.test.ts).
 
 1. **Settings.** Read `filters` from `GET /api/policy`, for admins too. With
    no category on, do nothing further and show nothing.
 2. **Marks.** `GET /api/media/content-marks/:kind/:id` once per movie or episode.
-   Never hold playback for it. Use `analysis.checked` for the notice. Every mark
-   in the answer is approved: there is no status to look at.
-3. **Cut plan, in this order.** Keep marks whose category is on and whose
-   `level >= minLevel`; the action is the person's, not the mark's. Clamp to
-   the title's length. Merge cuts of the same action that overlap or are less
-   than 1500 ms apart. Take skips out of mutes (a mute across a skip becomes
-   two). Drop cuts under 200 ms.
-4. **Playback.** Entering a skip seeks to its end, 40 ms early; seeking into
-   one lands at its end; one that reaches the end of the title finishes it.
-   Never retry a skip more than twice. A mute starts 60 ms early, touches only
-   the mute state, and gives way to a viewer who mutes or unmutes. Both leads
-   scale with playback speed.
-5. **Reports.** "Missed one" and "Should not have cut" post `missed` and
-   `wrong_cut` with the position where the viewer opened the menu, plus the
-   last cut's `category` for `wrong_cut`.
+   Never hold playback for it. Use `analysis.checked` for the notice. The
+   response includes only approved marks and omits their status.
+3. **Cut plan.** Keep enabled categories with `level >= minLevel`. Apply the
+   member's chosen action. Clamp to zero and, when known, the title's length.
+   Merge same-action cuts that overlap or are less than 1500 ms apart. Drop
+   skips shorter than 200 ms **before** subtracting skips from mutes. Then
+   drop any remaining mute spans shorter than 200 ms.
+4. **Playback.** Start a skip 40 ms early and seek to its end, including when
+   the viewer seeks into it. Treat the final 10 ms as past the cut. If the
+   skip ends within 1500 ms of the title's end, finish playback. Allow two
+   seek attempts total per encounter. Never retry during a seek or after a
+   playback handoff. Start a mute 60 ms early, change only the mute state
+   and yield to the viewer's own mute or unmute. Scale both leads with speed.
+5. **Reports.** "Missed one" and "Should not have cut" send `missed` and
+   `wrong_cut` with the position where the viewer opened the menu. For
+   `wrong_cut`, include the first category of the last applied cut if known.
 
-The notice before playback, for a person with any category on:
+Show a notice before playback when at least one category is enabled.
 
 | State | Text |
 |---|---|
@@ -817,9 +1365,10 @@ The notice before playback, for a person with any category on:
 | `analysis.by_ear`, and swearing is filtered and checked | The first two texts, with `Swearing was found by listening, so expect some misses.` before the last sentence |
 | Marks failed to load | `Family filters could not be loaded. Nothing will be skipped.` |
 
-The admin's member settings need, per category, off or skip (language also
-mute) and a level: mild and above, moderate and above, strong only. The age
-starting points (`AGE_PRESETS`) fill these in for editing and are not stored:
+In member settings, let an admin choose off or skip per category, or mute
+for language. Levels are mild and above, moderate and above, or strong only.
+Age presets (`AGE_PRESETS`) fill these settings for editing. Only the
+resulting settings are stored.
 
 | Age | `violence` | `sex` | `language` |
 |---|---|---|---|
@@ -830,23 +1379,45 @@ starting points (`AGE_PRESETS`) fill these in for editing and are not stored:
 
 `flashing` is separate from age and is kept when a starting point is applied.
 
+</details>
+
 ## /api/transcode
+
+<details>
+<summary>Use a playback grant, fetch HLS assets, seek, send a heartbeat and stop</summary>
 
 [`crates/gateway/src/proxy/transcode.rs`](../crates/gateway/src/proxy/transcode.rs)
 
-With `USE_MEDIA_CORE=1`, session URLs carry a session-bound stream token.
-Close a video by posting to the returned `stopUrl`. The gateway adds
-the stream token to relative HLS references, including initialization maps.
-Grant creation, warm-up and language checks are internal service operations.
+With `USE_MEDIA_CORE=1`, use the URLs from the
+[playback grant](#library-playback).
+A player can use the `?t=` stream token (kind `remux`) bound to a session.
+A signed-in owner or admin can also access that session. The gateway
+forwards the caller's identity and adds the stream token to relative HLS
+references, including initialization maps. The session list requires sign-in.
+Grant creation, warm-up and language checks remain internal service operations.
 
 | Method | Path | Auth | Purpose |
 |---|---|---|---|
-| any | `/api/transcode/sessions`, `/api/transcode/session/:sid/*` | stream token (`?t=`, kind media-HLS, on `/session/:sid/*`) or session | Authenticated proxy for the transcoder's HLS surface (manifest + segments), minting the internal-principal bearer on every forwarded request and rewriting manifest URIs to carry the token. |
+| GET | `/api/transcode/sessions` | session | List the caller's sessions with media IDs and positions, plus total `active` and `active_cpu` counts. Admins see full details for all sessions. |
+| GET | `/api/transcode/session/:sid/index.m3u8` | stream token or session (owner or admin) | Read the HLS media playlist. |
+| GET | `/api/transcode/session/:sid/:segment` | stream token or session (owner or admin) | Read an asset named by the grant or playlist, including a segment, initialization file or additional playlist. |
+| GET | `/api/transcode/session/:sid/subtitles` | stream token or session (owner or admin) | List prepared tracks and whether more are pending. |
+| GET | `/api/transcode/session/:sid/subs/:file` | stream token or session (owner or admin) | Fetch a WebVTT track using `:key.vtt` from the list. |
+| POST | `/api/transcode/session/:sid/heartbeat` | stream token or session (owner or admin) | Keep a session alive. An expired or unknown session returns `404`. |
+| POST | `/api/transcode/session/:sid/seek` | stream token or session (owner or admin) | Seek with `?to=` in whole seconds. Returns `503 seek_respawn_failed` if the worker cannot restart, `404` if the session is gone. |
+| POST | `/api/transcode/session/:sid/stop` | stream token or session (owner or admin) | Post to `stopUrl` when closing the player. The owner releases one playback grant. An admin stopping another member's session ends it. An already closed session returns `200`. |
+
+</details>
 
 ## SPA fallback
 
-[The gateway](../crates/gateway/src/app.rs) applies this fallback when SPA serving is enabled.
+[The gateway](../crates/gateway/src/app.rs) applies this fallback when SPA
+serving is enabled, including before the first owner claims the server.
 
 | Method | Path | Auth | Purpose |
 |---|---|---|---|
-| GET | `*` (non-`/api` paths only) | public | Serves the built SPA (`./dist`) same-origin; `/api/*` always falls through to the JSON 404 instead of `index.html`. |
+| GET, HEAD | `*` (paths outside the `/api` prefix) | public | Serve the built SPA from `./dist`. Unknown page paths return `index.html` for deep links. |
+
+After claim, unknown API paths and unsupported methods return a JSON `404`.
+Before claim, the [ownership check](#reading-the-access-column) returns
+`503 server_unclaimed` for other API paths and allows the setup shell.

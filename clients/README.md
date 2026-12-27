@@ -1,108 +1,206 @@
+<div align="center">
+
 # TV, phone and Cast clients
 
-The Android phone app is native ([android/](android/README.md)); so is [roku/](roku/). The rest is packaging that turns the web client into installable TV apps, plus the Chromecast receiver (the sender is part of the web client). Every such package
-consumes **a directory of static web assets** (an `index.html` and what it references):
+<em>Start with the screen you have. Check the build, the pairing code and the first frame.</em>
+
+</div>
+
+One TV bundle runs inside [Samsung Tizen](tizen/README.md), [LG webOS](webos/README.md)
+and [Android TV or Fire OS](androidtv/README.md) packages. [Android phones](android/README.md)
+and [Roku](roku/DEVICE-TEST.md) have native apps. [Chromecast](chromecast/README.md)
+loads a receiver page from the web, with the browser as its remote.
+
+## Build and check
+
+Run from the repository root with **Node 26 or newer**. Tizen needs `zip` or Python 3.
+For webOS use `ares-package` or `ar` and `tar`. Android builds also need JDK 17–24 and
+`ANDROID_HOME` pointing to an SDK with platform 35 and build-tools 35.
 
 ```sh
-npm run build:tv                       # the TV-mode bundle -> dist-tv/   (lands with the TV-mode work)
-scripts/build-clients.sh dist-tv       # everything that can be built on this machine
-node clients/test/verify-packages.mjs  # load the results in headless Chromium
+npm ci &&
+npm run build:tv &&
+scripts/build-clients.sh dist-tv
+```
+
+The [build script](../scripts/build-clients.sh) writes to `clients/build/` and prints
+`PASS`, `SKIP` or `FAIL` per target. Missing Android tools can skip both APKs without
+failing the build. Check `clients/build/logs/` for details.
+
+Roku has its own lockfile and output directory. Its packager checks the ZIP with `unzip`.
+
+```sh
+(cd clients/roku && npm ci && npm test && npm run package)
+```
+
+For Cast, `scripts/build-clients.sh` collects receiver files only. To publish the receiver and enable
+the web sender, [register its URL](chromecast/README.md#owner-steps), set
+`VITE_CAST_APP_ID` and run `npm run build:spa`. Serve the resulting `dist/` over HTTPS.
+
+Run these checks before signing the Samsung widget. They use `unzip`, `ar` and `tar`.
+
+```sh
+npx playwright install chromium &&
+node clients/test/verify-packages.mjs &&
 npx vitest run tests/contracts/clients-packaging.test.ts tests/contracts/clients-chromecast.test.ts tests/contracts/cast-sender-receiver.test.ts
 ```
 
-Until `build:tv` exists, `scripts/build-clients.sh dist` (the normal `npm run build`) exercises the same
-path. Artifacts go to `clients/build/` (ignored by git).
+The [browser checks](test/verify-packages.mjs) simulate the platforms and expect
+first-run setup, so leave `EMERALD_SERVER_URL` unset when packaging for these checks.
+A `WARN` or `SKIP` can still exit successfully. The Android check can run on staged
+web assets even when APK compilation was skipped.
+If several builds are present, select exact inputs with `--wgt`, `--ipk`, `--android-assets`
+or `--cast`. Supplying any one of these checks only the inputs you name.
 
 ## Platforms
 
-Sizes are from `scripts/build-clients.sh dist` on 2026-12-22; `dist/` carries about 18 MB of background
-video, which dominates them.
+| Target and guide | Build from the repository root | Output |
+|---|---|---|
+| [Samsung Tizen](tizen/README.md) | `clients/tizen/package.sh dist-tv` | `clients/build/emerald-tizen-unsigned.wgt`, unsigned |
+| [LG webOS](webos/README.md) | `clients/webos/package.sh dist-tv` | `clients/build/com.example.emerald.tv_<version>_all.ipk`, version from [package.json](../package.json) by default |
+| [Android TV and Fire OS](androidtv/README.md) | `scripts/build-clients.sh dist-tv` with the Android SDK | `clients/build/emerald-androidtv-debug.apk`, debug-signed |
+| [Android phone](android/README.md) | `scripts/build-clients.sh dist-tv` with the SDK, or `clients/android/check.sh apk` alone | Debug-signed `clients/build/emerald-android-debug.apk` with the script. The standalone build writes `clients/android/app/build/outputs/apk/debug/app-debug.apk` |
+| [Roku](roku/DEVICE-TEST.md) | `(cd clients/roku && npm ci && npm run package)` | `clients/roku/out/emerald-exchange-roku.zip` |
+| [Chromecast](chromecast/README.md) | `npm run build:spa` with `VITE_CAST_APP_ID` set | `dist/cast/index.html` on the site. The package script also writes `clients/build/emerald-chromecast-receiver.tar.gz` |
 
-| Platform | Artifact | Build command | Verified here, and how | Needs a real device or account |
-|---|---|---|---|---|
-| Samsung Tizen ([tizen/](tizen/README.md)) | `clients/build/emerald-tizen-unsigned.wgt` (19.0 MB), **unsigned** | `clients/tizen/package.sh <assets>` | `config.xml` rules and zip layout (vitest); page loads from the unpacked widget, keys 13 / 37-40 / 10009 reach the page, media keys registered on a stubbed `tizen`, Back falls back to history then exit, first-run form with D-pad (`verify-packages.mjs`) | Samsung developer account + certificate with the TV's DUID to sign; a TV in Developer Mode; Seller Office for the store |
-| LG webOS ([webos/](webos/README.md)) | `clients/build/com.example.emerald.tv_0.9.0_all.ipk` (19.1 MB) | `clients/webos/package.sh <assets>` | `appinfo.json` rules, icon sizes, `ar` layout (vitest); built with both `ares-package` (@webos-tools/cli 3.2.6 from npm) and the direct `ar`+`tar` builder, same file list; page loads, keys 13 / 37-40 / 461 reach the page, Back falls back to history then `platformBack` (`verify-packages.mjs`) | LG developer account + Developer Mode app on a TV to install; Seller Lounge for the store |
-| Android TV + Fire TV on Fire OS ([androidtv/](androidtv/README.md)) | `clients/build/emerald-androidtv-debug.apk` (20.2 MB), debug-signed | `ANDROID_HOME=… scripts/build-clients.sh <assets>` | **Compiled** with AGP 8.13.0 / SDK 35; `aapt2 dump badging` shows the leanback launcher activity and banner; lint 0 errors; address validation run with the JDK (`check-java.sh`); staged assets + Back bridge in Chromium (`verify-packages.mjs`) | **Not run** (no KVM for an emulator, no device). Release keystore, Play Console and/or Amazon Appstore accounts. Fire TV sticks on **Vega OS** are not covered: [FIRE-TV.md](androidtv/FIRE-TV.md) |
-| Android phone ([android/](android/README.md)), native, no web assets | `clients/build/emerald-android-debug.apk` (15.6 MB), debug-signed | `ANDROID_HOME=… scripts/build-clients.sh <assets>` or `clients/android/check.sh apk` | **Compiled** with AGP 8.13.0 / SDK 35, lint 0 errors; client logic, API vectors and contract conformance on the JVM, also against the real gateway; UI journeys and ExoPlayer's HLS loading under Robolectric (`clients/android/check.sh`) | **Not run on a phone** ([DEVICE-TEST.md](android/DEVICE-TEST.md)). Decoding, Keystore, picture-in-picture, TalkBack; release keystore and Play Console account |
-| Chromecast ([chromecast/](chromecast/README.md)) | the receiver page, published by the web client itself at `/cast/` (also `clients/build/emerald-chromecast-receiver.tar.gz`, 0.2 MB); the Cast button is in the web client | `VITE_CAST_APP_ID=<id> npm run build:spa` | The real receiver and the real web sender against each other with both Google SDKs faked (vitest and Chromium); which origins may host the receiver, asked of the real gateway (`clients/test/cast-origin.ts`) | Google Cast Developer Console account to register the receiver and get the id; a Chromecast; a public https address |
+### What the lab checks cover
 
-Nothing here has run on a television, a streaming stick or a Chromecast. Playback quality questions
-(codecs, 4K, HDR, surround, memory limits on low-end devices) are all open.
+| Target | Evidence | Still needs hardware or an account |
+|---|---|---|
+| Samsung | Vitest checks `config.xml` and ZIP layout. Chromium exercises keys 13, 37–40 and 10009, media key registration on a stubbed `tizen`, Back through history to exit and D-pad setup. | Samsung developer account, certificate with the TV's DUID, a TV in Developer Mode and Seller Office for distribution |
+| LG | Vitest checks `appinfo.json`, icon sizes and direct `ar` layout. A separate comparison with `ares-package` 3.2.6 found the same files. Chromium exercises keys 13, 37–40 and 461, history and a stubbed `platformBack`. | LG developer account, Developer Mode app on the TV and Seller Lounge for distribution |
+| Android TV | AGP 8.13.0 and SDK 35 compiled the APK. `aapt2 dump badging` showed the leanback launcher and banner. Lint reported no errors. `check-java.sh` exercises address validation and Chromium checks the Back bridge. | No emulator or device run. Check the WebView and remote. Release needs a keystore and Play Console or Amazon Appstore. [Vega OS](androidtv/FIRE-TV.md) cannot use this APK. |
+| Android phone | AGP 8.13.0 and SDK 35 compiled the APK with no lint errors. JVM checks cover logic, API vectors and gateway contracts. Robolectric exercises the UI and ExoPlayer HLS loading. | [Phone tests](android/DEVICE-TEST.md) cover decoding, Keystore, picture-in-picture and TalkBack. Release needs a keystore and Play Console. |
+| Roku | BrightScript unit tests, recorded requests, a mock server and the gateway route inventory | [Test on Roku](roku/DEVICE-TEST.md) for focus, playback, captions and audio switching |
+| Cast | Vitest and Chromium run the sender and receiver with stand-ins for both Google SDKs. [Origin checks](test/cast-origin.ts) use the gateway. | Google Cast Developer Console, registered receiver ID, public HTTPS address and Chromecast |
+
+The build record from 2026-12-22 used `scripts/build-clients.sh dist`. That web bundle
+included about 18 MB of background video. The Samsung, LG, Android TV, phone and Cast
+artifacts measured 19.0, 19.1, 20.2, 15.6 and 0.2 MB respectively. The TV build
+removes the background videos. Use the sizes printed for your own build.
+
+There are no recorded hardware runs here. Use [Device day](DEVICE-DAY.md) to check
+codecs, 4K, HDR, surround sound and memory limits on the devices you plan to support.
 
 ## Join contract with the TV-mode web build
 
-The packages do not know the web client's internals. They rely on three things, and offer three:
+[`npm run build:tv`](../vite.config.tv.ts) enables TV mode, emits `dist-tv/index.html`
+with relative paths and classic scripts, and targets `chrome 85` by default
+(`TV_TARGET`). The intended starting points are 2022 Samsung Tizen 6.5 and LG webOS 22.
+An installable package can still fail on an older browser.
 
-**The bundle must**
+The normal `npm run build` output in `dist/` can exercise the packagers. Its module
+scripts can fail from `file://` on Tizen and webOS even if Android's HTTPS WebView
+loads them. [`stage.mjs`](shared/stage.mjs) rewrites root-absolute `src` and `href`
+paths in `index.html` only.
 
-1. have `index.html` at its root and reference its assets with **relative** paths
-   (`stage.mjs` rewrites root-absolute `src`/`href` inside `index.html` only, as a convenience);
-2. use **classic scripts** for Tizen and webOS. Those apps are loaded from local files, and browsers
-   refuse `<script type="module">` from `file://`. `verify-packages.mjs` reports exactly this for today's
-   `npm run build` output ("web app rendered": WARN on Tizen/webOS, PASS on Android, where the origin is
-   https);
-3. take its API base URL at runtime from `window.__EMERALD_CONFIG__.apiBaseUrl`.
-
-**The packages provide** (`shared/emerald-platform.js`, injected as the first script of `index.html`)
-
-1. `window.__EMERALD_CONFIG__ = { platform, tvMode: true, apiBaseUrl }`, set before any bundle code runs;
-2. `window.EmeraldTV`: `platform`, `keys` (this remote's key codes, `keys.BACK` etc.), `getServerUrl()`,
-   `setServerUrl()`, `clearServerUrl()`, `exit()`;
-3. remote keys as plain `keydown` events. Back is 10009 (Tizen), 461 (webOS), a synthesized 4 (Android).
-   `preventDefault()` on it means "the page handled Back"; left alone, the package goes back in history
-   and leaves the app at the root.
-
-If the TV-mode build reads its base URL from somewhere else, the one-line adapter belongs in
-`emerald-platform.js`, next to where `__EMERALD_CONFIG__` is set.
-
-The server address comes from, in order: what the viewer entered on the TV (first-run screen: a packaged
-D-pad form on Tizen/webOS, a native screen on Android), else `EMERALD_SERVER_URL` given at build time,
-else nothing (first run). It is never committed.
+1. Staging loads `emerald-config.js` first, then [`emerald-platform.js`](shared/emerald-platform.js)
+   before the bundle. The shim sets `window.__EMERALD_CONFIG__` with `platform`,
+   `tvMode: true` and `apiBaseUrl`.
+2. `window.EmeraldTV` exposes `platform`, `keys`, `getServerUrl()`, `setServerUrl()`,
+   `clearServerUrl()` and `exit()`.
+3. Remote keys arrive as `keydown` events. Back is 10009 on Tizen, 461 on webOS and
+   a synthesized 4 on Android. [The page](../src/tv/remote.ts) calls `preventDefault()`
+   when it handles Back. At the root, the shim or Android activity handles navigation and exit.
 
 ## Packaged TV pairing and CORS
 
-The [packaged client](../src/tv/packaged.ts) sends a new viewer straight to
-device pairing. Android TV uses `https://appassets.androidplatform.net`.
-Tizen and webOS load a `file://` page whose origin is `null`. Leave both
-out of `ALLOWED_ORIGINS`. Neither origin proves who is using the TV.
+Enter the **gateway origin**, including the scheme and any non-default port.
+On a split deployment the TV connects to the API host and you approve the code on the
+web site. Check `/api/version` on the gateway from a computer on the same network.
+The [gateway](../crates/gateway/src/app.rs) returns only `release` until the server
+has an owner. After setup, `accepting_device_pairs: true` confirms a device token
+secret is configured. Test the TV's connection separately.
 
-The [gateway](../crates/auth/src/csrf.rs) accepts cookie-free POSTs to
-`/api/auth/device/link/start` and `/api/auth/device/link/poll`. Once an
-existing member approves the TV, the client sends its device token in
-`Authorization` to the configured server. For native media playback, a
-successful GET or HEAD on a designated stream route with its own stream
-token is also readable without a cookie. An expired device token may look
-like a network error to the page.
+```mermaid
+%%{init: {"flowchart": {"defaultRenderer": "elk"}} }%%
+flowchart TD
+  saved{"Saved address or package default?"}
+  setup["Enter and verify the gateway address"]
+  start["TV requests a link code"]
+  member["Signed-in member checks the code"]
+  poll["TV polls the gateway"]
+  token["TV gets its device token"]
+  saved -->|"No"| setup
+  saved -->|"Yes"| start
+  setup --> start
+  start -->|"Code on TV"| member
+  start -->|"Code and device ID"| poll
+  member -->|"Approve"| token
+  poll -->|"Authorized reply"| token
+  classDef decision fill:#3a3a1a,stroke:#ffcc00,color:#e0e0e0
+  classDef client fill:#2a4858,stroke:#00f0ff,color:#e0e0e0
+  classDef paired fill:#1a3a2a,stroke:#00ff88,color:#e0e0e0
+  class saved decision
+  class setup,start,member,poll client
+  class token paired
+```
 
-The hosted web client uses its normal session. The [Cast receiver](chromecast/README.md#hosting-which-origins-work)
-runs under the hosted site's origin at `/cast/`. Allow-list its origin if
-hosting it separately. Browser simulations cover pairing. Verify playback
-and Back on each target device before distribution.
+A saved address overrides `EMERALD_SERVER_URL` supplied to the package script.
+Without either, [Samsung and LG](shared/emerald-setup.html) show a D-pad form.
+[Android TV](androidtv/README.md) uses a native HTTPS-only form. Keep personal addresses
+out of source control.
+
+**If Connect fails**, verify the address separately. The form checks `GET /api/health`.
+A packaged `file://` page may be unable to read that response before pairing. Pressing
+**Connect** again with the same address saves it without verification. Check that a
+link code appears and that the signed-in browser recognizes the request before approval.
+
+The [API client](../src/lib/api/base.ts) reads `window.__EMERALD_CONFIG__.apiBaseUrl`
+first. The standalone TV bundle also checks `?api=` (saved locally), the saved pairing
+address and `window.__EEX_CONFIG__.apiBase` in `dist-tv/config.js`, in that order.
+`VITE_TV_API_BASE` sets that file's default. With no runtime address the client
+falls back to `VITE_API_BASE_URL`, if configured. A local file with no address opens
+the [standalone address form](../src/tv/TvPairing.tsx). The hosted site ignores TV query
+and storage overrides.
+
+The [packaged client](../src/tv/packaged.ts) starts pairing without a session cookie.
+Android TV uses `https://appassets.androidplatform.net`. Tizen and webOS load a
+`file://` page with origin `null`. **Keep both origins out of `ALLOWED_ORIGINS`.**
+Neither identifies the viewer.
+
+- The [gateway](../crates/auth/src/csrf.rs) permits cookie-free POSTs to
+  `/api/auth/device/link/start` and `/api/auth/device/link/poll`.
+- A signed-in member checks the displayed code and chooses **Link device**.
+  If the server cannot confirm a shared network, type the code from the device.
+  Admin controls are off by default in the [approval dialog](../src/components/auth/LinkDeviceModal.tsx).
+- After approval, the [TV](../src/tv/deviceAuth.ts) sends a device token in `Authorization`
+  on API requests to the configured server. A successful cookie-free GET or HEAD on
+  designated stream routes can also be read with a stream token alone. A refused device
+  token can look like a network error to the page.
+
+The hosted site uses its normal session. The [Cast receiver](chromecast/README.md#hosting-which-origins-work)
+loads at `/cast/` on that site. Separate hosting requires a trusted, allow-listed origin.
 
 ## Layout
 
-```
-shared/emerald-platform.js   the platform shim (ES5)
-shared/emerald-setup.html    first-run server form for Tizen/webOS
-shared/stage.mjs             copy assets + inject shim + config, per platform
-shared/make-icons.mjs        regenerate the placeholder icons from public/brand
-shared/browser.mjs           Playwright Chromium launcher used by the scripts
-tizen/ webos/ androidtv/ chromecast/
+```text
+shared/emerald-platform.js   ES5 platform shim
+shared/emerald-setup.html    first-run form for Tizen and webOS
+shared/stage.mjs             copy assets and inject config, then shim
+shared/make-icons.mjs        regenerate placeholder icons from public/brand
+shared/browser.mjs           Playwright Chromium launcher
+tizen/ webos/ androidtv/     TV packages
+android/ roku/               native clients
+chromecast/receiver/         hosted Cast receiver
 test/verify-packages.mjs     browser checks for the built artifacts
 ```
 
-Re-runnable checks: `scripts/build-clients.sh <assets>`, `node clients/test/verify-packages.mjs`,
-`clients/androidtv/check-java.sh`, and the two vitest files under `tests/contracts/clients-*.test.ts`
-(part of `npm test`).
-
-Steps for one sitting with every device: [DEVICE-DAY.md](DEVICE-DAY.md).
+For further checks, run `clients/androidtv/check-java.sh` with a JDK and
+`npm run test:tv` with Chromium. The [gateway pairing tests](../tests/tv/gateway.journey.spec.ts)
+need `dist-tv/` and `EEX_GATEWAY_BIN`. The [live tests](../tests/tv/live-gateway.journey.spec.ts)
+also need `EEX_IPTV_BIN` and FFmpeg. Check the skipped tests before recording results.
+The client Vitest files are part of `npm test`.
 
 ## Needed from the owner
 
-- Accounts: Samsung developer (certificate), LG developer (Developer Mode / Seller Lounge), Google Play
-  Console and/or Amazon Appstore, Google Cast Developer Console.
-- Identities that can never change once published: Tizen package id, webOS app id, Android application id
-  (all placeholders today), plus a release keystore for Android.
-- Devices: at least one Samsung TV, one LG TV, one Android TV or Fire OS device, one Chromecast.
-- Decisions: oldest supported TV model year per brand (sets Tizen `required_version` and the legacy
-  bundle's targets); whether to build a Vega OS app for newer Fire TV sticks; how packaged apps authenticate (see "Origin and CORS"); real launcher artwork.
+- Developer accounts for Samsung, LG, Google Play or Amazon Appstore, Google Cast and
+  Roku for store distribution.
+- Final Tizen package ID, webOS app ID and Android application IDs before publication.
+  The defaults are placeholders. Keep Android release signing keys private.
+- A Samsung TV, LG TV, Android TV or Fire OS device, Android phone, Roku and Chromecast.
+- Confirm the oldest supported model years against device results, set Tizen
+  `required_version` and the bundle target accordingly, decide whether to build for
+  Vega OS, and replace placeholder launcher artwork.
+
+[Contributing](../CONTRIBUTING.md) · [License](../LICENSE)

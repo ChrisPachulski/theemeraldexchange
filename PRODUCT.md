@@ -6,8 +6,11 @@
 
 adaptive
 
-The web client lives here. Native iOS, iPadOS and tvOS clients share the
-same gateway and live in `theemeraldexchange-apple`.
+The browser and TV web builds live here, with apps for Android phones,
+Android TV, Fire OS, Roku, Tizen and webOS and a Cast receiver. See
+[the device matrix](clients/README.md#platforms) for the status of each.
+Native iOS, iPadOS and tvOS clients share the gateway and live in
+`theemeraldexchange-apple`.
 
 ## Register
 
@@ -37,9 +40,10 @@ owned and polished. (Owner-confirmed 2026-08-04.)
 
 ## Users
 
-Identity comes from parallel providers — WorkOS AuthKit (Google/Apple), Plex OAuth,
-Sign in with Apple, and Sign in with Google — all converging on one invite/members
-allowlist the owner controls. Three audiences, treated identically once authorized:
+A household can start with a local name and password. Optional providers
+include WorkOS AuthKit, Plex, Apple and Google. A member can also link a
+device to the same identity. The server checks membership and policy for
+each person. The three audiences share one viewing experience.
 
 - **The owner (you)** — technical, administers the library and invites. Uses
   this nightly to curate content and watch. Does not want operator UIs cluttering
@@ -49,7 +53,7 @@ allowlist the owner controls. Three audiences, treated identically once authoriz
   the system catches them (confirmation modal); it doesn't pretend they can't
   reach it.
 - **Invited remote member** — same shape as a household member, reaching the
-  service over the Cloudflare Tunnel rather than the LAN.
+  service through the owner’s Cloudflare Tunnel or a private Tailscale connection.
 
 There is **no admin/family split** in the consumption surface. Same surface,
 same affordances, for everyone authorized. Capability differences (owner-only
@@ -75,9 +79,11 @@ confirmations, not hidden modes.
 - React and TypeScript power the web client. The Rust gateway links the auth
   crate and talks to media-core, the transcoder, IPTV and the recommender.
   The Swift client binds the same account and playback contracts.
-- In-browser playback of the local library ships via transcoded HLS through
-  media-core and the transcoder when `USE_MEDIA_CORE=1`.
-- **Live** appears only when IPTV is enabled; **Users** is owner-only.
+- With `USE_MEDIA_CORE=1`, the browser plays compatible local files directly
+  and uses HLS for files that need repackaging or conversion.
+- **Live** depends on the service and the member’s section access. **Users**
+  is the Plex roster for admins signed in with Plex. Household membership
+  is managed separately in the account menu.
 - No public sign-up exists or ever will; authorization is the invite/members
   allowlist by construction.
 - The repository is public and source-visible, but proprietary: reading is
@@ -152,7 +158,7 @@ Voice: short, confident, no jargon. No "successfully added!" exclamations; just
    `ALLOW_EXTERNAL_RANKING=1`. Upgrading an install with local ranking off
    also defaults to Trending until the operator opts in. When external ranking
    is enabled, members can supply their own paid key and still clear saved
-   keys at any time. In unreleased source builds, the household library,
+   keys at any time. In v0.11.0, the household library,
    rejections, likes, dislikes, and recent titles are filtered locally, and
    setup explains that external ranking sends only public candidates with
    release years and approximate genre preferences. Configured TMDB and other
@@ -163,18 +169,21 @@ Voice: short, confident, no jargon. No "successfully added!" exclamations; just
 
 ## Surface map
 
-```
-Home   ·   TV   ·   Movies   ·   Live   ·   Downloads   ·   Users
-```
+[Navigation and direct links](src/components/nav/useRouteAccess.ts) use
+the same access rules. [The app](src/App.tsx) returns a member to Home
+when a route is unavailable.
 
-The consumption tabs are shared; **Users** (invites/members/devices) is
-owner-only and bounces non-admins home; **Live** appears only when IPTV is
-enabled. There is no separate "Media" tab: the local-library experience is
-folded into **TV** and **Movies** (the `useMediaLibrary` hooks plus
-`MediaPlayer`), which light up in-browser playback affordances when
-media-core is mounted (`USE_MEDIA_CORE=1`). One catalog surface per content
-type — a member never has to know whether a title plays from the local
-library or is merely tracked.
+| Surface | When it appears |
+|---|---|
+| Home and Search | Shared starting points. Home opens the catalog and the server can add search by description or a remembered line. |
+| TV Shows and Movies | Each uses its configured catalog or the local library. Without Sonarr or Radarr the corresponding tab can still show files through media-core. There is no separate Media tab. |
+| Music and YouTube | Each needs its configured library. A rating cap also hides YouTube. |
+| Live and Downloads | Each needs both the service and the member’s section permission. Live includes the guide and optional recording. |
+| Users and Filter review | Users requires an admin with a Plex session. Admins open Filter review from the account menu. |
+
+**Watch** appears for Plex identities. Admins manage invites, members and
+devices from the account menu. Membership, section access and rating
+limits remain server decisions even when a tab is hidden.
 
 ## Evidence on Hand
 
@@ -184,7 +193,8 @@ library or is merely tracked.
   rendered by `EmeraldMark`), brand files under `public/brand/`, and legal
   pages (`public/privacy.html`, `public/support.html`).
 - The real content is the household's own media library, served live through
-  the running stack; screenshots and demos can use it directly.
+  the running stack. Use fictional listings or fixture data for public
+  screenshots, as in the [live guide example](README.md#quick-start-run-your-own-emerald-server).
 - There are no testimonials, case studies, press mentions, or external
   customers — this is a private household product. Future work must not
   fabricate any.

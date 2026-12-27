@@ -11,7 +11,7 @@ export const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../..')
 const { rows } = JSON.parse(readFileSync(resolve(ROOT, 'crates/gateway/tests/security_matrix/policy.json'), 'utf8')) as { rows: Row[] }
 // The proxies' catch-alls would match anything; the services behind them have
 // rows of their own. `internal` ones are not reachable by a client.
-const SERVED = rows.filter((r) => r.access !== 'internal' && !r.path.includes('{*') && r.method !== 'ANY' && r.method !== '*')
+export const SERVED = rows.filter((r) => r.access !== 'internal' && !r.path.includes('{*') && r.method !== 'ANY' && r.method !== '*')
 
 const matches = (template: string, path: string) => {
   const t = template.split('/')
