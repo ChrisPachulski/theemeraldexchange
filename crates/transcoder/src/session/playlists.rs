@@ -288,6 +288,11 @@ impl SessionManager {
         loop {
             let mut ready = Vec::new();
             for offer in subs.ready() {
+                // Native HLS clients can keep the initial master for the whole
+                // title. Only the web track list can replace an opening track.
+                if crate::subs::offer::full_key_for_opening_preview(&offer.key).is_some() {
+                    continue;
+                }
                 if tokio::fs::try_exists(dir.join(track_file_name(&offer.key)))
                     .await
                     .unwrap_or(false)
@@ -309,5 +314,49 @@ impl SessionManager {
             tokio::time::sleep(MASTER_SUBTITLE_POLL).await;
             waited += MASTER_SUBTITLE_POLL;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn native_master_advertises_the_full_track_once_it_is_ready() {
+        let directory = tempfile::tempdir().unwrap();
+        let subs = Arc::new(SessionSubs::default());
+        let mut track = Offer {
+            key: "opening-ocr-3".into(),
+            language: Some("eng".into()),
+            title: None,
+            forced: true,
+            sdh: false,
+            source: "ocr",
+            shifted: false,
+        };
+        std::fs::write(
+            directory.path().join(track_file_name(&track.key)),
+            "WEBVTT\n",
+        )
+        .unwrap();
+        subs.add(track.clone());
+        let input = || (None, subs.clone(), directory.path().to_owned());
+        assert!(
+            SessionManager::advertisable_subtitles(input())
+                .await
+                .is_empty()
+        );
+
+        track.key = "ocr-3".into();
+        std::fs::write(
+            directory.path().join(track_file_name(&track.key)),
+            "WEBVTT\n",
+        )
+        .unwrap();
+        subs.add(track);
+        assert_eq!(
+            SessionManager::advertisable_subtitles(input()).await.len(),
+            1
+        );
     }
 }
