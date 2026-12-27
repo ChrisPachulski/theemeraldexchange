@@ -1389,7 +1389,7 @@ async fn preview_growing_pgs<Fut: std::future::Future<Output = ()> + Send>(
                     latest = latest.max(Some(cue.start_ms));
                 }
             }
-            (latest > last_start).then(|| (latest, bytes))
+            (latest > last_start).then_some((latest, bytes))
         })
         .await
         .map_err(|error| OcrError::Engine(error.to_string()))?;
