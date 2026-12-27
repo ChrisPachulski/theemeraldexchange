@@ -398,11 +398,14 @@ add('t-corrupt-packets-warm-mkv', 'timestamps', 'mkv', null,
 // The same with scene-cut GOPs: a re-encode cuts every 2 s, the copy it takes
 // over from cut at the source's keyframes (0, 0.7, 3.1, 3.6, 6.9, 9.2 s), so a
 // playlist announced on the keyframe grid no longer matches after the repair.
-const CORRUPT_IRREGULAR = async (h) => {
+const CORRUPT_IRREGULAR_KEYS = '0,0.7,3.1,3.6,6.9,9.2'
+const corruptIrregular = (extraKeys = '') => async (h) => {
   const f = h.tmp('full.mkv')
-  await h.ff([...h.vsrc({ dur: 14 }), ...h.asrc({ dur: 14 }), '-c:v', 'libx264', '-preset', 'veryfast', '-pix_fmt', 'yuv420p', '-g', '250', '-force_key_frames', '0,0.7,3.1,3.6,6.9,9.2', ...h.aac(2), ...h.DET, f])
+  const keys = extraKeys ? `${CORRUPT_IRREGULAR_KEYS},${extraKeys}` : CORRUPT_IRREGULAR_KEYS
+  await h.ff([...h.vsrc({ dur: 14 }), ...h.asrc({ dur: 14 }), '-c:v', 'libx264', '-preset', 'veryfast', '-pix_fmt', 'yuv420p', '-g', '250', '-force_key_frames', keys, ...h.aac(2), ...h.DET, f])
   await h.ff(['-i', f, '-c', 'copy', '-bsf:v', "noise=amount='if(between(pts*tb\\,10\\,11)*not(key)\\,40\\,0)'", '-bsf:a', "noise=amount='if(between(pts*tb\\,10\\,11)\\,40\\,0)'", ...h.DET, h.out])
 }
+const CORRUPT_IRREGULAR = corruptIrregular()
 const FILM_IRREGULAR = { from: 0, to: 13, lost: [10, 11], maxRepeat: 4 }
 add('t-corrupt-irregular-gop-mkv', 'timestamps', 'mkv', CORRUPT_IRREGULAR,
   { reach: 13, film: FILM_IRREGULAR, note: '14 s, scene-cut GOPs, noise over 10–11 s (cold)' })
@@ -591,6 +594,23 @@ async function dolbyVision(h, container, profile = 81) {
 }
 
 export const MATRIX = cases
+
+/** Non-matrix variant for interactive recovery: reuses the irregular-GOP
+ *  corrupt recipe (0..9.2 s keyframes and 10–11 s noise) with one recovery
+ *  keyframe at 11.5 s so post-damage seconds 12–13 stay decodable across
+ *  libx264 thread counts, while MATRIX keeps the harsh no-anchor clip. */
+export function repairIrregularFixture() {
+  const base = MATRIX.find((c) => c.id === 't-corrupt-irregular-gop-mkv')
+  const extraKeys = '11.5'
+  return {
+    ...base,
+    id: 't-corrupt-irregular-gop-repair-mkv',
+    make: corruptIrregular(extraKeys),
+    src: `${base.src}\n// repair-recovery-keys:${extraKeys}`,
+    shared: base.shared,
+    note: '14 s, scene-cut GOPs with 11.5 s recovery keyframe, noise over 10–11 s (repair only)',
+  }
+}
 
 {
   const seen = new Set()

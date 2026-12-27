@@ -29,10 +29,14 @@ copied HLS stream is decoding picture and audio before the damaged interval,
 it triggers a real `MediaSource.endOfStream('decode')` if a natural
 `MEDIA_ERR_DECODE` has not already fired, so decoder error concealment does
 not bypass recovery while the forced conversion still processes the corrupt
-bytes. It clicks **Try video conversion** once and checks decoded audio, the
-source clock, the scrubber and the saved position after a delayed progress
-event. The raw matrix still runs the unmodified clips and reports a damaged
-copy that stops before this viewer action.
+bytes. For the irregular-GOP case, it uses a dedicated repair-only fixture
+variant that keeps the `0..9.2 s` keyframes and `10–11 s` damage while adding
+one recovery keyframe at `11.5 s` so seconds `12–13` remain decodable across
+libx264 thread layouts. It clicks **Try video conversion** once and checks
+decoded audio, the source clock, the scrubber and the saved position after a
+delayed progress event. The raw matrix still runs the unmodified clips
+(including the original no-anchor irregular clip) and reports a damaged copy
+that stops before this viewer action.
 
 ### Runtime
 
