@@ -317,6 +317,171 @@ describe('MediaPlayer (mounted) — damaged copied HLS', () => {
     mediaError(3, 30)
     expect(repairButton()).toBeInTheDocument()
   })
+
+  function activeVideo(seconds: number) {
+    const video = document.createElement('video')
+    video.currentTime = seconds
+    Object.defineProperty(video, 'textTracks', { value: Object.assign(new EventTarget(), { length: 0 }) })
+    act(() => engineProps.current?.onVideoElement?.(video))
+    fireEvent.playing(video)
+    return video
+  }
+  const decodeFail = (video: HTMLVideoElement, withErrorPause = false) => {
+    Object.defineProperty(video, 'error', { value: { code: 3 } })
+    if (withErrorPause) fireEvent.pause(video)
+    fireEvent.error(video)
+  }
+
+  it('auto-recovers once during active playback after stop settles, keeps subtitles and focus, and stops on a second error', async () => {
+    const spa = (url: string): PlaybackSubtitleTrack => ({
+      key: 'emb-4', url, language: 'spa', title: null, forced: false, sdh: false, source: 'embedded', shifted: false,
+    })
+    const copied = hlsGrant({ startSecs: 92.7, videoCopied: true, subtitles: [spa('https://api.example/subs/spa-1.vtt')] })
+    let resolveStop: () => void = () => {}
+    let resolveReencode: (g: PlaybackGrant) => void = () => {}
+    stopMock.mockReturnValueOnce(new Promise<void>((resolve) => { resolveStop = resolve }))
+    playbackMock
+      .mockResolvedValueOnce(copied)
+      .mockImplementationOnce(() => new Promise<PlaybackGrant>((resolve) => { resolveReencode = resolve }))
+    render(<MediaPlayer kind="movie" id={9} title="Film" startPositionSecs={95} autoResume onClose={() => {}} />)
+    await flush()
+    const video = activeVideo(3.65)
+    fireEvent.click(screen.getByRole('radio', { name: 'Spanish', hidden: true }))
+    screen.getByRole('button', { name: 'Subtitles: Spanish' }).focus()
+    decodeFail(video, true)
+    fireEvent.error(video)
+    expect(stopMock).toHaveBeenCalledExactlyOnceWith(copied.stopUrl)
+    expect(playbackMock).toHaveBeenCalledTimes(1)
+    expect(repairButton()).toBeNull()
+    expect(screen.getByRole('status')).toHaveTextContent(/video conversion/i)
+    expect(screen.getByRole('dialog')).toHaveFocus()
+    await act(async () => { resolveStop(); await Promise.resolve() })
+    expect(playbackMock).toHaveBeenLastCalledWith('movie', 9, undefined, 96, 'reencode')
+    expect(screen.getByRole('status')).toHaveTextContent(/video conversion/i)
+    resolveReencode(hlsGrant({ startSecs: 96, subtitles: [spa('https://api.example/subs/spa-2.vtt')] }))
+    await flush()
+    expect(engineProps.current?.subtitle?.url).toBe('https://api.example/subs/spa-2.vtt')
+    expect(screen.queryByRole('status')).toBeNull()
+    decodeFail(activeVideo(4.2))
+    expect(screen.getByRole('alert')).toHaveTextContent(/decode/i)
+    expect(repairButton()).toBeNull()
+    expect(playbackMock).toHaveBeenCalledTimes(2)
+  })
+
+  it('keeps manual conversion when intentionally paused, hidden, or reviewing', async () => {
+    playbackMock.mockResolvedValue(hlsGrant({ videoCopied: true }))
+    const paused = render(<MediaPlayer kind="movie" id={9} title="Film" onClose={() => {}} />)
+    await flush()
+    const v1 = activeVideo(5)
+    fireEvent.pause(v1)
+    decodeFail(v1)
+    expect(repairButton()).toBeInTheDocument()
+    paused.unmount()
+
+    Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'hidden' })
+    try {
+      const hidden = render(<MediaPlayer kind="movie" id={9} title="Film" onClose={() => {}} />)
+      await flush()
+      decodeFail(activeVideo(5))
+      expect(repairButton()).toBeInTheDocument()
+      hidden.unmount()
+    } finally {
+      Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'visible' })
+    }
+
+    render(<MediaPlayer kind="movie" id={9} title="Film" reviewBar={<div>Review</div>} onClose={() => {}} />)
+    await flush()
+    decodeFail(activeVideo(5))
+    expect(repairButton()).toBeInTheDocument()
+    expect(playbackMock).toHaveBeenCalledTimes(3)
+  })
+
+  it('skips stale conversion grants after episode swap, unmount, or session loss', async () => {
+    vi.useFakeTimers()
+    const setTimeoutSpy = vi.spyOn(globalThis, 'setTimeout')
+    const clearTimeoutSpy = vi.spyOn(globalThis, 'clearTimeout')
+    const repairTimer = () => {
+      const idx = setTimeoutSpy.mock.calls.findIndex(([, ms]) => ms === 3_000)
+      return idx >= 0 ? setTimeoutSpy.mock.results[idx]?.value : undefined
+    }
+    try {
+      let resolveStop1: () => void = () => {}
+      let resolveStop2: () => void = () => {}
+      stopMock
+        .mockReturnValueOnce(new Promise<void>((resolve) => { resolveStop1 = resolve }))
+        .mockReturnValueOnce(new Promise<void>((resolve) => { resolveStop2 = resolve }))
+      playbackMock
+        .mockResolvedValueOnce(hlsGrant({ videoCopied: true, stopUrl: 'https://api.example/stop/1' }))
+        .mockResolvedValueOnce(hlsGrant({ videoCopied: true, stopUrl: 'https://api.example/stop/2' }))
+      const ep = (id: number) => <MediaPlayer kind="episode" id={id} title={`Ep ${id}`} onClose={() => {}} />
+      const { rerender, unmount } = render(ep(1))
+      await flush()
+      const v1 = activeVideo(5)
+      setTimeoutSpy.mockClear()
+      clearTimeoutSpy.mockClear()
+      decodeFail(v1)
+      const firstTimer = repairTimer()
+      expect(firstTimer).toBeDefined()
+      rerender(ep(2))
+      expect(clearTimeoutSpy).toHaveBeenCalledWith(firstTimer)
+      await flush()
+      await act(() => vi.advanceTimersByTimeAsync(3_000))
+      await act(async () => { resolveStop1(); await Promise.resolve() })
+      expect(playbackMock).toHaveBeenLastCalledWith('episode', 2, undefined, undefined, false)
+      expect(repairButton()).toBeNull()
+
+      const v2 = activeVideo(6)
+      setTimeoutSpy.mockClear()
+      clearTimeoutSpy.mockClear()
+      decodeFail(v2)
+      const secondTimer = repairTimer()
+      expect(secondTimer).toBeDefined()
+      unmount()
+      expect(clearTimeoutSpy).toHaveBeenCalledWith(secondTimer)
+      await act(() => vi.advanceTimersByTimeAsync(3_000))
+      await act(async () => { resolveStop2(); await Promise.resolve() })
+      expect(playbackMock).toHaveBeenCalledTimes(2)
+
+      heartbeatMock.mockResolvedValue(404)
+      playbackMock.mockResolvedValueOnce(hlsGrant({ videoCopied: true }))
+      render(<MediaPlayer kind="movie" id={9} title="Film" onClose={() => {}} />)
+      await flush()
+      const v3 = activeVideo(7)
+      await act(() => vi.advanceTimersByTimeAsync(HEARTBEAT_INTERVAL_MS))
+      decodeFail(v3)
+      expect(playbackMock).toHaveBeenCalledTimes(3)
+    } finally {
+      setTimeoutSpy.mockRestore()
+      clearTimeoutSpy.mockRestore()
+    }
+  })
+
+  it('falls back to manual conversion if stop stalls for 3 seconds and ignores late stop settlement', async () => {
+    vi.useFakeTimers()
+    let resolveStop: () => void = () => {}
+    stopMock.mockReturnValueOnce(new Promise<void>((resolve) => { resolveStop = resolve }))
+    playbackMock
+      .mockResolvedValueOnce(hlsGrant({ startSecs: 10, videoCopied: true }))
+      .mockResolvedValueOnce(hlsGrant({ startSecs: 15 }))
+    render(<MediaPlayer kind="movie" id={9} title="Film" startPositionSecs={12} autoResume onClose={() => {}} />)
+    await flush()
+    decodeFail(activeVideo(5.4))
+    expect(screen.getByRole('status')).toHaveTextContent(/video conversion/i)
+    await act(() => vi.advanceTimersByTimeAsync(2_999))
+    expect(repairButton()).toBeNull()
+    expect(playbackMock).toHaveBeenCalledTimes(1)
+    await act(() => vi.advanceTimersByTimeAsync(1))
+    expect(screen.getByRole('alert')).toHaveTextContent(/too long to stop/i)
+    expect(repairButton()).toHaveFocus()
+    expect(playbackMock).toHaveBeenCalledTimes(1)
+    await act(async () => { resolveStop(); await Promise.resolve() })
+    expect(playbackMock).toHaveBeenCalledTimes(1)
+    fireEvent.click(screen.getByRole('button', { name: 'Try video conversion' }))
+    await flush()
+    expect(playbackMock).toHaveBeenCalledTimes(2)
+    expect(playbackMock).toHaveBeenLastCalledWith('movie', 9, undefined, 15, 'reencode')
+    expect(screen.getByTestId('player-engine')).toBeInTheDocument()
+  })
 })
 
 describe('MediaPlayer (mounted) — heartbeat 404 (reaped transcode session)', () => {

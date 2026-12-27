@@ -74,6 +74,8 @@ export type MediaPlayerViewProps = {
   error: string | null
   /** The transcoder reaped the session mid-watch — offer a re-grant. */
   sessionLost: boolean
+  /** Video-conversion recovery is releasing the failed session or re-granting. */
+  recoveringVideo?: boolean
   streamGrant: StreamGrant | null
   startPositionSecs?: number
   /** Known total session duration for HLS grants — pins the player timeline
@@ -153,6 +155,7 @@ function EndCardRelated({ related, onPick }: { related: TmdbRef; onPick: (item: 
 
 /** Watch reporting while reviewing: nothing is saved. */
 const noWatchReport: ReturnType<typeof useReportWatch> = () => undefined
+const REPAIR_STOP_TIMEOUT_MS = 3_000
 
 /** Presentational half of the player modal, exported so the node vitest env
  *  (no DOM — the stateful component's effects can't be mounted) can assert
@@ -161,6 +164,7 @@ export function MediaPlayerView({
   title,
   error,
   sessionLost,
+  recoveringVideo,
   streamGrant,
   startPositionSecs,
   pinnedDurationSecs,
@@ -255,7 +259,11 @@ export function MediaPlayerView({
         />
       )}
       {!error && !streamGrant && !promptingResume && (
-        <p className="iptv-tab__status">Starting playback…</p>
+        <p className="iptv-tab__status" role={recoveringVideo ? 'status' : undefined}>
+          {recoveringVideo
+            ? 'This section couldn’t be decoded. Trying video conversion…'
+            : 'Starting playback…'}
+        </p>
       )}
       {streamGrant && (
         <>
@@ -385,10 +393,19 @@ export function MediaPlayer({
   const [sessionLost, setSessionLost] = useState(false)
   // Bumped by "Play again" after a session-lost 404 to re-run the grant flow.
   const [sessionKey, setSessionKey] = useState(0)
-  // Offer at most one repair per title. Bind the conversion to that one
+  // Attempt at most one repair per title. Bind the conversion to that one
   // grant so later seeks, quality changes and retries use the normal plan.
-  const [repair, setRepair] = useState<{ at: number } | { sessionKey: number } | null>(null)
-  const repairing = repair != null && 'sessionKey' in repair && repair.sessionKey === sessionKey
+  const [repair, setRepair] = useState<
+    | { stage: 'offered'; at: number }
+    | { stage: 'recovering'; at: number }
+    | { stage: 'active'; sessionKey: number }
+    | null
+  >(null)
+  const repairing = repair?.stage === 'active' && repair.sessionKey === sessionKey
+  const recoveringVideo = repair?.stage === 'recovering' || (repairing && !grant && !error)
+  const sessionActiveRef = useRef(false)
+  const activePlaybackRef = useRef(false)
+  const pendingReleaseCleanupRef = useRef<(() => void) | null>(null)
   const cursor = useRef<WatchCursor | null>(null)
   const saveWatch = useReportWatch(kind, id, cursor)
   const report = reviewing ? noWatchReport : saveWatch
@@ -518,6 +535,7 @@ export function MediaPlayer({
       return undefined
     }
     playedHereRef.current = true
+    sessionActiveRef.current = false
     const session = startPlaybackSession({
       kind,
       id,
@@ -528,13 +546,18 @@ export function MediaPlayer({
       api: mediaApi,
       handlers: {
         onGrant: (next) => {
+          sessionActiveRef.current = true
           cursor.current = watchCursor(next.watchEpoch)
           setGrant(next)
         },
-        onGrantError: setError,
+        onGrantError: (message) => {
+          sessionActiveRef.current = false
+          setError(message)
+        },
         onSessionLost: () => {
           // The stream is a corpse (transcoder 404). Tear the player down and
           // surface a re-grant-able error instead of a frozen video.
+          sessionActiveRef.current = false
           setGrant(null)
           setSessionLost(true)
           setError('Playback session expired; the transcoder shut it down.')
@@ -543,6 +566,8 @@ export function MediaPlayer({
     })
     sessionRef.current = session
     return () => {
+      pendingReleaseCleanupRef.current?.()
+      sessionActiveRef.current = false
       sessionRef.current = null
       session.dispose()
     }
@@ -645,6 +670,7 @@ export function MediaPlayer({
         now: Date.now(),
       })
       if (!stalled) return
+      sessionActiveRef.current = false
       void sessionRef.current?.stop()
       setGrant(null)
       setSessionLost(true)
@@ -815,6 +841,7 @@ export function MediaPlayer({
   const onEnded = useCallback(() => {
     if (activeIdRef.current !== id || latest.current.ended) return
     latest.current.ended = true
+    sessionActiveRef.current = false
     const dur = latest.current.dur ?? grant?.durationSecs ?? null
     report(latest.current.pos, dur, true, true)
     // Free the transcoder slot immediately (also stops the heartbeat).
@@ -940,26 +967,121 @@ export function MediaPlayer({
   const sessionOffsetSecs =
     grant?.delivery === 'hls' ? Math.max(0, grant.startSecs ?? effectiveStartSecs ?? 0) : 0
 
+  // Track active playback independently of videoEl.paused because browsers can
+  // pause an element on decoder error, while non-error pauses are intentional.
+  useEffect(() => {
+    if (!videoEl) {
+      activePlaybackRef.current = false
+      return undefined
+    }
+    activePlaybackRef.current = !videoEl.paused && !videoEl.ended && !videoEl.error
+    const markPlaying = () => { activePlaybackRef.current = true }
+    const markPaused = () => { if (!videoEl.error) activePlaybackRef.current = false }
+    const markEnded = () => { activePlaybackRef.current = false }
+    videoEl.addEventListener('play', markPlaying)
+    videoEl.addEventListener('playing', markPlaying)
+    videoEl.addEventListener('pause', markPaused)
+    videoEl.addEventListener('ended', markEnded)
+    return () => {
+      activePlaybackRef.current = false
+      videoEl.removeEventListener('play', markPlaying)
+      videoEl.removeEventListener('playing', markPlaying)
+      videoEl.removeEventListener('pause', markPaused)
+      videoEl.removeEventListener('ended', markEnded)
+    }
+  }, [videoEl])
+
+  // Keep keyboard focus inside the modal when recovery unmounts the controls.
+  useEffect(() => {
+    if (!recoveringVideo) return
+    const modal = modalRef.current
+    if (modal && !modal.contains(document.activeElement)) modal.focus()
+  }, [recoveringVideo, modalRef])
+
   // A corrupt packet can stop the decoder with a full buffer and no fatal
   // hls.js event. Retrying the copied segment would serve the same bytes.
   useEffect(() => {
     if (!videoEl || grant?.delivery !== 'hls' || (!grant.videoCopied && !repairing)) return
+    let handled = false
     const onDecodeError = () => {
-      if (videoEl.error?.code !== 3 || activeIdRef.current !== id) return // MEDIA_ERR_DECODE
-      const at = Math.floor(sessionOffsetSecs + videoEl.currentTime)
-      void sessionRef.current?.stop()
+      const failedSession = sessionRef.current
+      if (
+        handled ||
+        !failedSession ||
+        videoEl.error?.code !== 3 ||
+        activeIdRef.current !== id ||
+        !sessionActiveRef.current ||
+        latest.current.ended
+      ) return // MEDIA_ERR_DECODE
+      handled = true
+      sessionActiveRef.current = false
+      const rawAt = sessionOffsetSecs + videoEl.currentTime
+      const at = Number.isFinite(rawAt) ? Math.max(0, Math.floor(rawAt)) : Math.max(0, Math.floor(sessionOffsetSecs))
+      let stopDone: Promise<unknown>
+      try {
+        stopDone = failedSession.stop()
+      } catch {
+        stopDone = Promise.resolve()
+      }
       setGrant(null)
       setUpNextSecs(null)
-      if (repair == null) {
-        setRepair({ at })
-        setError('This section couldn’t be decoded. The server can try converting the video from here.')
-      } else {
+      if (repair != null) {
+        void stopDone.catch(() => undefined)
         setError('Playback stopped. This section still couldn’t be decoded.')
+        return
       }
+      const offerManual = (message: string) => {
+        setRepair({ stage: 'offered', at })
+        setError(message)
+      }
+      const autoRecover =
+        activePlaybackRef.current &&
+        document.visibilityState === 'visible' &&
+        !reviewing &&
+        stillWatching == null &&
+        !ended
+      if (!autoRecover) {
+        void stopDone.catch(() => undefined)
+        offerManual('This section couldn’t be decoded. The server can try converting the video from here.')
+        return
+      }
+      setError(null)
+      setSessionLost(false)
+      setRepair({ stage: 'recovering', at })
+      pendingReleaseCleanupRef.current?.()
+      let settled = false
+      const timer = setTimeout(() => {
+        if (settled) return
+        settled = true
+        pendingReleaseCleanupRef.current = null
+        if (sessionRef.current !== failedSession || activeIdRef.current !== id) return
+        offerManual('Previous stream took too long to stop. Try video conversion when ready.')
+      }, REPAIR_STOP_TIMEOUT_MS)
+      const cleanup = () => {
+        settled = true
+        clearTimeout(timer)
+        if (pendingReleaseCleanupRef.current === cleanup) {
+          pendingReleaseCleanupRef.current = null
+        }
+      }
+      pendingReleaseCleanupRef.current = cleanup
+      const finish = () => {
+        if (settled) return
+        cleanup()
+        if (sessionRef.current !== failedSession || activeIdRef.current !== id) return
+        if (document.visibilityState !== 'visible') {
+          offerManual('This section couldn’t be decoded. The server can try converting the video from here.')
+          return
+        }
+        setError(null)
+        setRepair({ stage: 'active', sessionKey: sessionKey + 1 })
+        onSeekBeforeStart(at)
+      }
+      void stopDone.then(finish, finish)
     }
     videoEl.addEventListener('error', onDecodeError)
     return () => videoEl.removeEventListener('error', onDecodeError)
-  }, [grant, videoEl, sessionOffsetSecs, id, repair, repairing])
+  }, [grant, videoEl, sessionOffsetSecs, id, repair, repairing, reviewing, stillWatching, ended, sessionKey, onSeekBeforeStart])
 
   const { menu: subtitles, subtitle, onAudioLanguage } = useSubtitles({
     grant,
@@ -974,6 +1096,7 @@ export function MediaPlayer({
       title={title}
       error={error}
       sessionLost={sessionLost}
+      recoveringVideo={recoveringVideo}
       streamGrant={streamGrant}
       startPositionSecs={effectiveStartSecs ?? startPositionSecs}
       pinnedDurationSecs={pinnedDurationSecs}
@@ -989,11 +1112,11 @@ export function MediaPlayer({
       ) : undefined}
       onClose={onClose}
       onRetry={retry}
-      onRepair={repair && 'at' in repair ? () => {
+      onRepair={repair?.stage === 'offered' ? () => {
         // The button unmounts during the new grant. Keep Escape in the dialog.
         modalRef.current?.focus()
         setError(null)
-        setRepair({ sessionKey: sessionKey + 1 })
+        setRepair({ stage: 'active', sessionKey: sessionKey + 1 })
         onSeekBeforeStart(repair.at)
       } : undefined}
       onResume={onResume}

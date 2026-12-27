@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 // node rig/tools/repair.mjs   (Node 26, npm ci, the same binaries and FFmpeg
 // settings as rig/run.sh). The raw rig fails on a decoder error by design.
-// Here the production SPA must offer a repair, then play past the damage
-// after one click. Once the copied HLS stream is decoding picture and audio
+// Here the production SPA must recover automatically during active playback
+// and play past the damage without a click. Once the copied HLS stream is decoding picture and audio
 // before the damaged stretch, the test invokes MediaSource.endOfStream('decode')
 // if a natural MEDIA_ERR_DECODE has not already fired, so decoder error
 // concealment does not skip recovery while the forced conversion still has to
@@ -165,15 +165,13 @@ async function check({ fixture, title, file, triggerAt }, row, wrapper) {
     { clock: CLOCK, afterSecs: triggerAt },
     { polling: 50 },
   )).jsonValue()
-  const repair = page.getByRole('button', { name: 'Try video conversion' })
-  await repair.waitFor()
-  assert.equal(grants.length, 1)
   assert.equal(await page.evaluate(() => window.__repairMse.armed), false)
-  await repair.click()
-  // Both intact seconds after the damaged interval must be shown, in order.
+  // Both intact seconds after the damaged interval must be shown, in order,
+  // through automatic conversion without clicking a manual repair button.
   for (const goal of [fixture.reach - 1, fixture.reach]) {
     await page.waitForFunction(reached, { clock: CLOCK, goal }, { polling: 100 })
   }
+  assert.equal(await page.getByRole('button', { name: 'Try video conversion' }).count(), 0)
   const failures = await page.evaluate(() => window.decodeFailures)
   assert.equal(failures.length, 1)
   assert.equal(stopped, 1, 'the failed session must release its slot')
