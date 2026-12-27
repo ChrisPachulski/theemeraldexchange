@@ -18,6 +18,14 @@ per-feature release. The current package version is 0.10.0.
   Playback → Subtitle preparation (`GET` reads, `PUT` persists in `media.db`,
   and changes apply within 60 s when idle so an active file can finish, while
   worker count, cache cap, and `TZ` stay manual startup config).
+- Explicit on-demand picture subtitle preparation (`POST
+  /api/media/subtitles/:kind/:id/prepare-picture`) and a **Prepare picture
+  subtitles** action in the player subtitle menu for an authorized member's
+  actively playing `movie`, `episode`, or `video` in source builds. It prepares
+  primary eligible picture tracks for the requested title only, honors
+  `TRANSCODER_PLAY_OCR_MBPS=off` and load limits, can take several minutes, and
+  leaves `TRANSCODER_PLAY_OCR_MBPS` defaulting to `quick` (no full-length scan
+  on ordinary playback).
 
 ### Changed
 

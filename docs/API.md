@@ -699,6 +699,19 @@ where `window` is the effective `HH:MM-HH:MM` string or `null`, `timezone` is
 the server UTC offset, and `available` reports whether a transcoder is
 configured. Worker count, cache cap, and `TZ` remain manual startup settings.
 
+In unreleased source builds, `POST /api/media/subtitles/:kind/:id/prepare-picture`
+(signed-in session plus title rating gate, no token-only access, `kind` in
+`movie`, `episode`, or `video`, empty `{}` body only) lets a member explicitly
+request on-demand OCR for the currently playing title. It prepares primary
+eligible picture tracks for that title only, requires active playback, honors
+explicit server `off` and load or cooldown limits, and may take several minutes.
+It answers `202 {"pending":true}` when started or already running and
+`200 {"pending":false}` when ready, after which the client rechecks the live
+grant's `subtitlesUrl`. Errors return `409` (`picture_read_disabled` or
+`playback_inactive`), `429` (`picture_read_busy`), `422`
+(`picture_read_unavailable`), `503` when the OCR worker is unavailable, or
+standard auth and `404` statuses.
+
 ### Watch history
 
 For movies, episodes and videos, send `ordered_progress: true` with the

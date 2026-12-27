@@ -234,6 +234,7 @@ export type ScanResponse = ScanStarted | ScanRunning
 /** Media kinds the playback grant accepts (server/routes/media.ts): 'video' is
  *  a YouTube-library video, 'track' a music track (always direct-play). */
 export type PlayableKind = 'movie' | 'episode' | 'video' | 'track'
+export type PictureSubtitleKind = 'movie' | 'episode' | 'video'
 
 /** Capabilities advertised to the grant. snake_case to match the backend body
  *  (which forwards them to media-core's ClientCaps). */
@@ -1238,4 +1239,13 @@ export const mediaApi = {
       return { tracks: [], pending: false, failed: true }
     }
   },
+
+  /** Request explicit on-demand OCR preparation for an eligible playing title. */
+  preparePictureSubtitles: (kind: PictureSubtitleKind, id: number, req?: RequestOpts): Promise<{ pending: boolean }> =>
+    post<unknown, Record<string, never>>(`/subtitles/${kind}/${id}/prepare-picture`, {}, req).then((body) => {
+      if (!body || typeof body !== 'object' || typeof (body as { pending?: unknown }).pending !== 'boolean') {
+        throw new ApiError(0, 'Invalid picture subtitle response')
+      }
+      return { pending: (body as { pending: boolean }).pending }
+    }),
 }

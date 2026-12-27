@@ -680,6 +680,17 @@ integer MB/s (such as `50`) to opt into full-file first-play OCR (forced track
 and first language, one file at a time, idle priority, waiting 20 s after any
 playback starts and yielding when load reaches the CPU thread count).
 
+In unreleased source builds, an authorized member watching a movie, episode, or
+video with unprepared picture subtitles can also choose **Prepare picture
+subtitles** in the player subtitle menu (`POST
+/api/media/subtitles/:kind/:id/prepare-picture`). That explicit opt-in reads
+only the requested title during active playback, honors
+`TRANSCODER_PLAY_OCR_MBPS=off` and server load or cooldown limits, and can take
+several minutes without reading every non-primary image track. Ordinary
+playback in `quick` mode still skips large files unless a member asks. Read rate
+control is a target using Linux `/proc` PID I/O accounting, so platform support
+varies.
+
 `GET /api/media/subtitles/coverage` (admin) counts what the library can show.
 Its first block works before the pass has ever run.
 

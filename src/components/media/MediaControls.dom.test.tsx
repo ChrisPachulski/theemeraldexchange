@@ -12,6 +12,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-li
 import { useState } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { MediaControls } from './MediaControls'
+import type { PicturePrepareStatus } from './useSubtitles'
 import type { MediaEpisode } from '../../lib/api/media'
 import type { Cut } from '../../lib/familyFilters'
 import { setPlaybackPrefs } from '../../lib/playbackPrefs'
@@ -144,14 +145,16 @@ describe('MediaControls subtitle menu', () => {
     { key: 'gen-1', name: 'Spanish', origin: 'Auto-generated' },
   ]
 
-  function Bar({ initial = null, pending = false, status, picturesUnavailable, options = OPTIONS, onPick, onRetry }: {
+  function Bar({ initial = null, pending = false, status, picturesUnavailable, picturePrepareStatus, options = OPTIONS, onPick, onRetry, onPreparePicture }: {
     initial?: string | null
     pending?: boolean
     status?: 'idle' | 'checking' | 'pending' | 'failed' | 'exhausted'
     picturesUnavailable?: boolean
+    picturePrepareStatus?: PicturePrepareStatus
     options?: typeof OPTIONS
     onPick?: (key: string | null) => void
     onRetry?: () => void
+    onPreparePicture?: () => void
   }) {
     const [selectedKey, setSelectedKey] = useState(initial)
     const [video] = useState(makeVideo)
@@ -165,7 +168,17 @@ describe('MediaControls subtitle menu', () => {
         offsetSecs={0}
         totalDurationSecs={3600}
         onSeekBelowOffset={() => undefined}
-        subtitles={{ options, selectedKey, pending, status, picturesUnavailable, onSelect, onRetry }}
+        subtitles={{
+          options,
+          selectedKey,
+          pending,
+          status,
+          picturesUnavailable,
+          picturePrepareStatus,
+          onSelect,
+          onRetry,
+          onPreparePicture,
+        }}
       />
     )
   }
@@ -223,6 +236,106 @@ describe('MediaControls subtitle menu', () => {
     // Genuinely empty settled list hides the subtitle button.
     rerender(<Bar options={[]} status="idle" onRetry={onRetry} />)
     expect(screen.queryByRole('button', { name: /^Subtitles/ })).toBeNull()
+  })
+
+  it('offers explicit picture subtitle preparation alongside Check again with loading and error states', () => {
+    const onRetry = vi.fn()
+    const onPreparePicture = vi.fn()
+    const { rerender } = render(
+      <Bar options={[]} status="idle" picturesUnavailable onRetry={onRetry} onPreparePicture={onPreparePicture} />,
+    )
+    const group = screen.getByRole('radiogroup', { name: 'Subtitle track', hidden: true })
+    const prepareBtn = screen.getByRole('button', { name: 'Prepare picture subtitles', hidden: true })
+    const checkBtn = screen.getByRole('button', { name: 'Check again', hidden: true })
+    expect(group.contains(prepareBtn)).toBe(false)
+    expect(checkBtn).toBeInTheDocument()
+    expect(screen.getByRole('status', { hidden: true })).toHaveTextContent(
+      'Preparing subtitles scans the whole video and can take a few minutes. Pause now to catch the opening lines.',
+    )
+
+    const hide = vi.fn()
+    popover().hidePopover = hide
+    fireEvent.click(prepareBtn)
+    expect(onPreparePicture).toHaveBeenCalledTimes(1)
+    expect(hide).not.toHaveBeenCalled()
+
+    rerender(
+      <Bar
+        options={[]}
+        status="idle"
+        picturesUnavailable
+        picturePrepareStatus="requesting"
+        onRetry={onRetry}
+        onPreparePicture={onPreparePicture}
+      />,
+    )
+    const loadingBtn = screen.getByRole('button', { name: 'Preparing…', hidden: true })
+    expect(loadingBtn).toHaveAttribute('aria-disabled', 'true')
+    expect(screen.getByRole('button', { name: 'Check again', hidden: true })).toHaveAttribute('aria-disabled', 'true')
+    fireEvent.click(loadingBtn)
+    fireEvent.click(screen.getByRole('button', { name: 'Check again', hidden: true }))
+    expect(onPreparePicture).toHaveBeenCalledTimes(1)
+    expect(onRetry).not.toHaveBeenCalled()
+
+    rerender(
+      <Bar
+        options={[]}
+        status="idle"
+        picturesUnavailable
+        picturePrepareStatus="disabled"
+        onRetry={onRetry}
+        onPreparePicture={onPreparePicture}
+      />,
+    )
+    expect(screen.getByRole('status', { hidden: true })).toHaveTextContent(/turned off/i)
+    expect(screen.queryByRole('button', { name: /Prepare picture subtitles|Preparing/, hidden: true })).toBeNull()
+    expect(screen.getByRole('button', { name: 'Check again', hidden: true })).toBeInTheDocument()
+
+    rerender(
+      <Bar
+        options={[]}
+        status="idle"
+        picturesUnavailable
+        picturePrepareStatus="busy"
+        onRetry={onRetry}
+        onPreparePicture={onPreparePicture}
+      />,
+    )
+    expect(screen.getByRole('status', { hidden: true })).toHaveTextContent(/busy/i)
+    expect(screen.getByRole('button', { name: 'Prepare picture subtitles', hidden: true })).toBeInTheDocument()
+
+    rerender(
+      <Bar
+        options={[]}
+        status="idle"
+        picturesUnavailable
+        picturePrepareStatus="done"
+        onRetry={onRetry}
+        onPreparePicture={onPreparePicture}
+      />,
+    )
+    expect(screen.getByRole('status', { hidden: true })).toHaveTextContent(/No readable picture subtitles/i)
+    expect(screen.queryByRole('button', { name: /Prepare picture subtitles/, hidden: true })).toBeNull()
+    expect(screen.getByRole('button', { name: 'Check again', hidden: true })).toBeInTheDocument()
+
+    rerender(
+      <Bar
+        options={[]}
+        status="pending"
+        picturesUnavailable
+        picturePrepareStatus="done"
+        onRetry={onRetry}
+        onPreparePicture={onPreparePicture}
+      />,
+    )
+    expect(screen.getByRole('status', { hidden: true })).toHaveTextContent(
+      'Preparing picture subtitles… This can take a few minutes when the server is busy.',
+    )
+    expect(screen.queryByRole('button', { name: /Prepare picture subtitles/, hidden: true })).toBeNull()
+
+    rerender(<Bar options={[]} status="pending" picturesUnavailable onRetry={onRetry} onPreparePicture={onPreparePicture} />)
+    expect(screen.getByRole('status', { hidden: true })).toHaveTextContent('Preparing more subtitles…')
+    expect(screen.queryByRole('button', { name: /Prepare picture subtitles/, hidden: true })).toBeNull()
   })
 
   it('is a named radio group of Off plus every track, each read with its origin', () => {

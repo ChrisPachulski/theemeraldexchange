@@ -81,7 +81,11 @@ lines. In unreleased source builds, `TRANSCODER_PLAY_OCR_MBPS` defaults to `quic
 for low-priority first-play OCR on small files (`<=32 MiB`, one worker, 20 MB/s
 target, 60 s cap, yielding to load), while `off` disables it and a positive
 integer MB/s opts into full files after a 20 s quiet period. Full OCR is heavy on
-disk and CPU, so larger titles still need scheduled prep or explicit opt-in. In
+disk and CPU, so larger titles still need scheduled prep or explicit opt-in.
+In unreleased source builds, authorized members can click **Prepare picture
+subtitles** in the subtitle menu during active playback. That reads only the
+playing movie, episode, or video. It honors `off` and server load and can take
+minutes. In
 unreleased source builds, **Subtitle preparation** is live for admins to save a
 window, disable with an override, or use the server default (persisted in
 `media.db`, picked up within 60 s when idle so an active file can finish), while

@@ -1085,6 +1085,8 @@ export function MediaPlayer({
 
   const { menu: subtitles, subtitle, onAudioLanguage } = useSubtitles({
     grant,
+    kind,
+    id,
     titleKey: `${kind}-${id}`,
     showId: queue?.episodes.find((e) => e.id === id)?.showId ?? null,
     video: videoEl,

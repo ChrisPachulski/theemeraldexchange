@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { mediaApi, type PlaybackGrant, type PlaybackSubtitleTrack } from '../../lib/api/media'
+import { mediaApi, type PictureSubtitleKind, type PlayableKind, type PlaybackGrant, type PlaybackSubtitleTrack } from '../../lib/api/media'
 import { rememberShowSubtitle, showTrackMemory, startupSubtitleIndex, usePlaybackPrefs } from '../../lib/playbackPrefs'
 import {
   findPickedTrack,
@@ -14,6 +14,8 @@ import {
 import type { SidecarSubtitle } from '../player/IptvPlayer'
 
 export type SubtitleStatus = 'idle' | 'checking' | 'pending' | 'failed' | 'exhausted'
+export type PicturePrepareStatus =
+  | 'requesting' | 'done' | 'disabled' | 'unavailable' | 'inactive' | 'busy' | 'service_unavailable' | 'failed'
 
 /** The subtitle menu's contents (MediaControls draws it). */
 export type SubtitleMenu = {
@@ -25,9 +27,12 @@ export type SubtitleMenu = {
   /** Lookup state for the popover status line and manual recheck control. */
   status?: SubtitleStatus
   picturesUnavailable?: boolean
+  picturePrepareStatus?: PicturePrepareStatus
   onSelect: (key: string | null) => void
   /** Recheck the current grant's subtitle list URL without requesting a new playback grant. */
   onRetry?: () => void
+  /** Explicitly opt into on-demand OCR preparation for the active title. */
+  onPreparePicture?: () => void
 }
 
 export function resolveSubtitleStatus(menu: Pick<SubtitleMenu, 'status' | 'pending'>): SubtitleStatus {
@@ -45,6 +50,20 @@ function nextSubtitleStatus(
   if (update.failed) return 'failed'
   if (update.exhausted) return 'exhausted'
   return 'idle'
+}
+
+function isPictureSubtitleKind(kind: PlayableKind | undefined): kind is PictureSubtitleKind {
+  return kind === 'movie' || kind === 'episode' || kind === 'video'
+}
+
+function classifyPrepareError(err: unknown): PicturePrepareStatus {
+  const e = err && typeof err === 'object' ? (err as { status?: unknown; code?: unknown }) : null
+  if (e?.code === 'picture_read_disabled') return 'disabled'
+  if (e?.code === 'playback_inactive') return 'inactive'
+  if (e?.code === 'picture_read_busy' || e?.status === 429) return 'busy'
+  if (e?.code === 'picture_read_unavailable' || e?.status === 422 || e?.status === 404) return 'unavailable'
+  if (e?.status === 503) return 'service_unavailable'
+  return 'failed'
 }
 
 function validSubtitlesUrl(url: string | null | undefined): string | null {
@@ -98,12 +117,16 @@ function showOwnTrack(video: HTMLVideoElement, selectedKey: string | null): void
  */
 export function useSubtitles({
   grant,
+  kind,
+  id,
   titleKey,
   showId,
   video,
   offsetSecs,
 }: {
   grant: PlaybackGrant | null
+  kind?: PlayableKind
+  id?: number
   /** Identifies the title; a pick does not outlive it. */
   titleKey: string
   showId: number | null
@@ -122,12 +145,15 @@ export function useSubtitles({
     status: SubtitleStatus
   } | null>(null)
   const [retryState, setRetryState] = useState<{ grant: PlaybackGrant; count: number } | null>(null)
+  const [prepareState, setPrepareState] = useState<{ grant: PlaybackGrant; status: PicturePrepareStatus } | null>(null)
   const [audio, setAudio] = useState<{ grant: PlaybackGrant; language: string | null } | null>(null)
   const [picked, setPicked] = useState<{ titleKey: string; pick: SubtitlePick | null } | null>(null)
   const [ownTracks, setOwnTracks] = useState<PlaybackSubtitleTrack[]>([])
   const pollingRef = useRef(false)
+  const prepareAbortRef = useRef<AbortController | null>(null)
   const subtitlesUrl = validSubtitlesUrl(grant?.subtitlesUrl)
   const retryCount = retryState?.grant === grant ? retryState.count : 0
+  const pictureKind = isPictureSubtitleKind(kind) ? kind : null
 
   useEffect(() => {
     void retryCount
@@ -151,19 +177,30 @@ export function useSubtitles({
     }
   }, [grant, subtitlesUrl, retryCount])
 
-  const onRetry = useCallback(() => {
-    if (!grant || !subtitlesUrl || pollingRef.current) return
+  useEffect(() => {
+    void grant
+    void pictureKind
+    void id
+    return () => {
+      prepareAbortRef.current?.abort()
+      prepareAbortRef.current = null
+    }
+  }, [grant, pictureKind, id])
+
+  const triggerRecheck = useCallback((targetGrant: PlaybackGrant, nextStatus: 'checking' | 'pending') => {
     pollingRef.current = true
     setListed((prev) => ({
-      grant,
-      tracks: prev?.grant === grant ? prev.tracks : (grant.subtitles ?? []),
-      status: 'checking',
+      grant: targetGrant,
+      tracks: prev?.grant === targetGrant ? prev.tracks : (targetGrant.subtitles ?? []),
+      status: nextStatus,
     }))
-    setRetryState((prev) => ({
-      grant,
-      count: prev?.grant === grant ? prev.count + 1 : 1,
-    }))
-  }, [grant, subtitlesUrl])
+    setRetryState((prev) => ({ grant: targetGrant, count: prev?.grant === targetGrant ? prev.count + 1 : 1 }))
+  }, [])
+
+  const onRetry = useCallback(() => {
+    if (!grant || !subtitlesUrl || pollingRef.current || prepareAbortRef.current) return
+    triggerRecheck(grant, 'checking')
+  }, [grant, subtitlesUrl, triggerRecheck])
 
   const current = listed?.grant === grant ? listed : null
   const offered = useMemo(
@@ -229,7 +266,34 @@ export function useSubtitles({
   }, [tracks])
 
   const status: SubtitleStatus = current?.status ?? 'idle'
-  const picturesUnavailable = (grant?.pictureSubtitleCount ?? 0) > offered.filter((track) => track.source === 'ocr').length
+  const ocrCount = offered.filter((track) => track.source === 'ocr').length
+  const pictureCount = grant?.pictureSubtitleCount ?? 0
+  const picturesUnavailable = pictureCount > ocrCount
+  const unpreparedPictures = pictureCount > 0 && ocrCount === 0
+  const activePrepare = unpreparedPictures && prepareState?.grant === grant ? prepareState.status : undefined
+  const canPreparePicture =
+    grant != null && pictureKind != null && id != null && subtitlesUrl != null && current != null &&
+    unpreparedPictures && activePrepare !== 'done' && activePrepare !== 'disabled' && activePrepare !== 'unavailable'
+
+  const onPreparePicture = useCallback(() => {
+    if (!canPreparePicture || !grant || !pictureKind || id == null || status !== 'idle' || pollingRef.current || prepareAbortRef.current) return
+    const controller = new AbortController()
+    prepareAbortRef.current = controller
+    setPrepareState({ grant, status: 'requesting' })
+    void mediaApi.preparePictureSubtitles(pictureKind, id, { signal: controller.signal }).then(
+      (res) => {
+        if (controller.signal.aborted || prepareAbortRef.current !== controller) return
+        prepareAbortRef.current = null
+        setPrepareState({ grant, status: 'done' })
+        triggerRecheck(grant, res.pending ? 'pending' : 'checking')
+      },
+      (err) => {
+        if (controller.signal.aborted || prepareAbortRef.current !== controller) return
+        prepareAbortRef.current = null
+        setPrepareState({ grant, status: classifyPrepareError(err) })
+      },
+    )
+  }, [canPreparePicture, grant, pictureKind, id, status, triggerRecheck])
 
   return {
     menu: {
@@ -238,8 +302,10 @@ export function useSubtitles({
       pending: status === 'pending',
       status,
       picturesUnavailable,
+      ...(activePrepare ? { picturePrepareStatus: activePrepare } : {}),
       onSelect,
       ...(subtitlesUrl && current ? { onRetry } : {}),
+      ...(canPreparePicture ? { onPreparePicture } : {}),
     },
     subtitle: selected?.url
       ? {
