@@ -541,6 +541,33 @@ async fn limits_flags_follow_the_config() {
 }
 
 #[tokio::test]
+async fn limits_external_ranking_requires_explicit_opt_in_and_yields_to_local() {
+    let b = limits_body(&[], false).await;
+    assert_eq!(b.get("externalRankingEnabled"), None);
+    assert_eq!(b["useLocalRecommender"], json!(false));
+
+    let b = limits_body(&[("ALLOW_EXTERNAL_RANKING", "true")], false).await;
+    assert_eq!(b.get("externalRankingEnabled"), None);
+    assert_eq!(b["useLocalRecommender"], json!(false));
+
+    let b = limits_body(&[("ALLOW_EXTERNAL_RANKING", "1")], false).await;
+    assert_eq!(b["externalRankingEnabled"], json!(true));
+    assert_eq!(b["useLocalRecommender"], json!(false));
+
+    let b = limits_body(
+        &[
+            ("ALLOW_EXTERNAL_RANKING", "1"),
+            ("USE_LOCAL_RECOMMENDER", "1"),
+            ("RECOMMENDER_EVENT_SECRET", "rec-secret"),
+        ],
+        false,
+    )
+    .await;
+    assert_eq!(b.get("externalRankingEnabled"), None);
+    assert_eq!(b["useLocalRecommender"], json!(true));
+}
+
+#[tokio::test]
 async fn root_folders_need_a_session() {
     let both = [
         ("DEFAULT_SONARR_ROOT_FOLDER_PATH", "/mnt/tv"),

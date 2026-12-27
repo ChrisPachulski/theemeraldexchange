@@ -572,10 +572,13 @@ async fn run(fx: Arc<Fixture>, row: Arc<Row>, caller: Caller) -> Vec<Cell> {
             sent: 0,
         })
         .collect();
+    let external_ranking = row.surface == Surface::Edge
+        && row.method == "PUT"
+        && row.path == "/api/settings/anthropic-key";
     let shared = if row.fresh {
         None
     } else {
-        Some(fx.world(!row.no_media_core).await)
+        Some(fx.world(!row.no_media_core, external_ranking).await)
     };
     for shape in shapes(&row, caller) {
         if let Cred::Session = shape.cred
@@ -592,7 +595,7 @@ async fn run(fx: Arc<Fixture>, row: Arc<Row>, caller: Caller) -> Vec<Cell> {
                 let w = match &shared {
                     Some(w) => w,
                     None => {
-                        own = fx.world(!row.no_media_core).await;
+                        own = fx.world(!row.no_media_core, external_ranking).await;
                         &own
                     }
                 };
@@ -615,7 +618,7 @@ async fn run(fx: Arc<Fixture>, row: Arc<Row>, caller: Caller) -> Vec<Cell> {
                 let w = match &shared {
                     Some(w) => w,
                     None => {
-                        own = fx.world(!row.no_media_core).await;
+                        own = fx.world(!row.no_media_core, external_ranking).await;
                         &own
                     }
                 };

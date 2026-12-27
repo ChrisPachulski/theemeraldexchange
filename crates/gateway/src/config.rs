@@ -43,6 +43,10 @@ pub struct Config {
     pub tmdb_api_key: Option<String>,
     pub omdb_api_key: Option<String>,
     pub use_local_recommender: bool,
+    /// Operator opt-in for external suggestion ranking (ALLOW_EXTERNAL_RANKING=1).
+    /// Off unless set to `1`. Local ranking always wins when both are set.
+    /// Read through [`Config::external_ranking_enabled`].
+    pub allow_external_ranking: bool,
     /// PLAIN_SEARCH_ENABLED=1: plain-language search in the app's search box.
     /// Read through [`Config::plain_search_enabled`].
     pub plain_search: bool,
@@ -156,6 +160,7 @@ impl Config {
         let positive_int = |k: &str, default: u64| positive_integer(k, opt(k), default);
 
         let use_local_recommender = flag("USE_LOCAL_RECOMMENDER");
+        let allow_external_ranking = flag("ALLOW_EXTERNAL_RANKING");
         let recommender_event_secret = opt("RECOMMENDER_EVENT_SECRET");
         if use_local_recommender && recommender_event_secret.is_none() {
             return Err(
@@ -246,6 +251,7 @@ impl Config {
             tmdb_api_key: opt("TMDB_API_KEY"),
             omdb_api_key: opt("OMDB_API_KEY"),
             use_local_recommender,
+            allow_external_ranking,
             plain_search: matches!(get("PLAIN_SEARCH_ENABLED").as_deref(), Some("1" | "true")),
             moments: matches!(get("MOMENTS_ENABLED").as_deref(), Some("1" | "true")),
             recommender_url: by_env(
@@ -326,6 +332,12 @@ impl Config {
     /// Plain-language search is the local recommender's, so it needs both.
     pub fn plain_search_enabled(&self) -> bool {
         self.plain_search && self.use_local_recommender
+    }
+
+    /// External ranking needs explicit operator opt-in and yields to the
+    /// local recommender whenever USE_LOCAL_RECOMMENDER=1.
+    pub fn external_ranking_enabled(&self) -> bool {
+        self.allow_external_ranking && !self.use_local_recommender
     }
 
     /// The lines are media-core's, so it needs both.

@@ -671,6 +671,9 @@ async fn key_put(
 ) -> Result<Response, Response> {
     let sub = &p.session.sub;
     expected_sub(&headers, sub)?;
+    if !st.config.external_ranking_enabled() {
+        return Err(err(StatusCode::FORBIDDEN, "external_ranking_disabled"));
+    }
     let body = auth::json_body(body, SMALL_BODY_LIMIT).await?;
     let key = auth::js_trim(body.get("key").and_then(Value::as_str).unwrap_or_default());
     if !stores::plausible_anthropic_key(key) {

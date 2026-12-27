@@ -299,6 +299,10 @@ async fn replays_the_ts_suggestions_goldens() {
         }
         if sc["recommender"] == true {
             env.push(("USE_LOCAL_RECOMMENDER".into(), "1".into()));
+        } else {
+            // Frozen TS goldens exercise the external ranking path. Opt in per
+            // scenario here without enabling it in general defaults.
+            env.push(("ALLOW_EXTERNAL_RANKING".into(), "1".into()));
         }
         match sc["tmdb"].as_str().unwrap_or("key") {
             "key" => env.push((

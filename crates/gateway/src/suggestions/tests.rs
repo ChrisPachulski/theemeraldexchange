@@ -246,7 +246,7 @@ async fn the_candidate_pool_is_shuffled_per_request() {
                 &json!({ "results": pool }),
             ),
         ],
-        &[],
+        &[("ALLOW_EXTERNAL_RANKING", "1")],
         fast(),
         true,
     )
@@ -266,7 +266,13 @@ async fn the_candidate_pool_is_shuffled_per_request() {
 
 #[tokio::test]
 async fn each_request_gets_a_fresh_16_hex_salt() {
-    let t = setup(vec![radarr_eleven()], &[], fast(), true).await;
+    let t = setup(
+        vec![radarr_eleven()],
+        &[("ALLOW_EXTERNAL_RANKING", "1")],
+        fast(),
+        true,
+    )
+    .await;
     let salt = regex::Regex::new(r"^\[Request salt: ([0-9a-f]{16})\]").unwrap();
     let mut salts = vec![];
     for _ in 0..2 {
@@ -323,7 +329,7 @@ async fn an_always_overloaded_api_is_retried_once() {
             radarr_eleven(),
             Route::json("POST", "/anthropic/v1/messages", 529, &overloaded),
         ],
-        &[],
+        &[("ALLOW_EXTERNAL_RANKING", "1")],
         fast(),
         true,
     )
@@ -357,7 +363,7 @@ async fn a_503_is_retried_and_a_400_is_not() {
             )
             .times(1),
         ],
-        &[],
+        &[("ALLOW_EXTERNAL_RANKING", "1")],
         fast(),
         true,
     )
@@ -377,7 +383,7 @@ async fn a_503_is_retried_and_a_400_is_not() {
                 &json!({ "message": "bad prompt" }),
             ),
         ],
-        &[],
+        &[("ALLOW_EXTERNAL_RANKING", "1")],
         fast(),
         true,
     )
@@ -395,7 +401,13 @@ async fn a_503_is_retried_and_a_400_is_not() {
 
 #[tokio::test]
 async fn the_anthropic_key_header_is_ignored() {
-    let t = setup(vec![radarr_eleven()], &[], fast(), false).await;
+    let t = setup(
+        vec![radarr_eleven()],
+        &[("ALLOW_EXTERNAL_RANKING", "1")],
+        fast(),
+        false,
+    )
+    .await;
     let (status, body) = t
         .get("/api/suggestions/movie", &[("x-anthropic-api-key", KEY)])
         .await;
@@ -990,4 +1002,179 @@ async fn a_sidecar_without_impression_ids_serves_the_old_shapes() {
                 { "tmdb_id": 501, "rank": 0, "score": 0.5, "provenance": "personalized", "model_version": "v7" }] })
         );
     }
+}
+
+// --- external ranking operator consent --------------------------------------------------
+
+#[tokio::test]
+async fn external_ranking_disabled_serves_filtered_trending_and_preserves_guards() {
+    let trending = Route::json(
+        "GET",
+        "/tmdb/3/trending/movie/week",
+        200,
+        &json!({
+            "results": [
+                { "id": 7100, "title": "Lib Film 0", "poster_path": null, "release_date": "2010-01-01" },
+                { "id": 6001, "title": "Vetoed Film", "poster_path": null, "release_date": "2024-01-01" },
+                { "id": 5999, "title": "Clean Pick", "poster_path": null, "release_date": "2025-01-01" },
+            ]
+        }),
+    );
+    for (label, extra) in [
+        ("default", &[][..]),
+        ("malformed", &[("ALLOW_EXTERNAL_RANKING", "true")][..]),
+    ] {
+        let t = setup(vec![radarr_eleven(), trending.clone()], extra, fast(), true).await;
+        t.st.stores
+            .rejections
+            .add(Kind::Movie, 6001, "Vetoed Film")
+            .await
+            .unwrap();
+        let (status, body) = t
+            .get("/api/suggestions/movie", &[("x-anthropic-api-key", KEY)])
+            .await;
+        assert_eq!(status, 200, "{label}");
+        assert_eq!(body["source"], "trending", "{label}");
+        let ids: Vec<i64> = body["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|i| i["id"].as_i64().unwrap())
+            .collect();
+        assert_eq!(ids, vec![5999], "{label}");
+        assert!(t.calls("/anthropic").await.is_empty(), "{label}");
+        let usage_path = std::path::Path::new(t.st.usage.path());
+        assert!(!usage_path.exists(), "{label}");
+        let secret = &t.st.config.auth.session_secret;
+        let stored = crate::stores::api_key(&t.st.auth.pool, secret, ALICE)
+            .await
+            .unwrap();
+        assert_eq!(stored.as_deref(), Some(KEY), "{label}");
+    }
+
+    // Cold start still runs when disabled.
+    let one_movie = Route::json(
+        "GET",
+        "/radarr/api/v3/movie",
+        200,
+        &json!([{ "title": "Solo", "year": 2020, "tmdbId": 1, "genres": ["Drama"] }]),
+    );
+    let t = setup(vec![one_movie, trending_one()], &[], fast(), true).await;
+    let (status, body) = t.get("/api/suggestions/movie", &[]).await;
+    assert_eq!(status, 200);
+    assert_eq!(body["source"], "trending");
+    assert_eq!(body["_diag"]["reason"], "library_below_threshold");
+    assert!(t.calls("/anthropic").await.is_empty());
+
+    // Missing TMDB still returns 503 with or without force=trending.
+    let t = setup(
+        vec![radarr_eleven()],
+        &[("TMDB_API_KEY", ""), ("TMDB_READ_ACCESS_TOKEN", "")],
+        fast(),
+        true,
+    )
+    .await;
+    for path in [
+        "/api/suggestions/movie",
+        "/api/suggestions/movie?force=trending",
+    ] {
+        let (status, body) = t.get(path, &[]).await;
+        assert_eq!(
+            (status, body),
+            (503, json!({ "error": "tmdb_not_configured" })),
+            "{path}"
+        );
+    }
+    assert!(t.calls("/anthropic").await.is_empty());
+}
+
+#[tokio::test]
+async fn external_ranking_local_precedence_and_explicit_opt_in() {
+    let both = [
+        ("USE_LOCAL_RECOMMENDER", "1"),
+        ("RECOMMENDER_EVENT_SECRET", "rec-secret"),
+        ("ALLOW_EXTERNAL_RANKING", "1"),
+    ];
+    let t = setup(
+        vec![
+            radarr_eleven(),
+            trending_one(),
+            scored(json!(IMP), json!([pick(501, json!({}))])),
+        ],
+        &both,
+        fast(),
+        true,
+    )
+    .await;
+    let (status, body) = t.get("/api/suggestions/movie", &[]).await;
+    assert_eq!(
+        (status, body["source"].as_str()),
+        (200, Some("recommender"))
+    );
+    let calls = t.fake.settle().await;
+    assert!(calls.iter().any(|c| c.path == "/rec/score"));
+    assert!(!calls.iter().any(|c| c.path.starts_with("/anthropic")));
+
+    let (status, body) = t.get("/api/suggestions/movie?force=trending", &[]).await;
+    assert_eq!((status, body["source"].as_str()), (200, Some("trending")));
+    let calls = t.fake.settle().await;
+    assert!(!calls.iter().any(|c| c.path == "/rec/score"));
+    assert!(!calls.iter().any(|c| c.path.starts_with("/anthropic")));
+
+    // Local failure falls back to Trending, never to paid ranking.
+    let t = setup(
+        vec![
+            radarr_eleven(),
+            trending_one(),
+            Route::json("POST", "/rec/score", 500, &json!({ "error": "down" })),
+        ],
+        &both,
+        fast(),
+        true,
+    )
+    .await;
+    let (status, body) = t.get("/api/suggestions/movie", &[]).await;
+    assert_eq!((status, body["source"].as_str()), (200, Some("trending")));
+    assert!(t.calls("/anthropic").await.is_empty());
+
+    // Explicit opt-in with local off runs external ranking and honors force=trending.
+    let pool_pick = json!({
+        "id": 9001,
+        "title": "External Pick",
+        "poster_path": null,
+        "release_date": "2024-01-01",
+    });
+    let reply = message(json!([{
+        "title": "External Pick",
+        "year": 2024,
+        "reason": "Fits your taste",
+    }]));
+    let t = setup(
+        vec![
+            radarr_eleven(),
+            trending_one(),
+            Route::json(
+                "GET",
+                "/tmdb/3/discover/movie",
+                200,
+                &json!({ "results": [pool_pick] }),
+            ),
+            Route::json("POST", "/anthropic/v1/messages", 200, &reply),
+        ],
+        &[("ALLOW_EXTERNAL_RANKING", "1")],
+        fast(),
+        true,
+    )
+    .await;
+    let (status, body) = t.get("/api/suggestions/movie", &[]).await;
+    assert_eq!(status, 200);
+    assert_eq!(body["source"], "personalized_filled");
+    assert_eq!(body["items"][0]["id"], 9001);
+    let calls = t.calls("/anthropic").await;
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].key.as_deref(), Some(KEY));
+
+    let (status, body) = t.get("/api/suggestions/movie?force=trending", &[]).await;
+    assert_eq!((status, body["source"].as_str()), (200, Some("trending")));
+    assert!(t.calls("/anthropic").await.is_empty());
 }

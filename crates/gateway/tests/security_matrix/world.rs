@@ -400,7 +400,7 @@ impl Fixture {
         pool.close().await;
     }
 
-    pub async fn world(self: &Arc<Self>, media_core: bool) -> World {
+    pub async fn world(self: &Arc<Self>, media_core: bool, external_ranking: bool) -> World {
         let dir = tempfile::tempdir_in(self.dir.path()).unwrap();
         let from = self.dir.path().join("template");
         for f in ["server.db", "policies.json"] {
@@ -410,7 +410,11 @@ impl Fixture {
             // Kept beside server.db, or in it, depending on the commit.
             let _ = std::fs::copy(from.join(f), dir.path().join(f));
         }
-        let config = self.config(&dir.path().join("server.db"), media_core);
+        let mut config = self.config(&dir.path().join("server.db"), media_core);
+        if external_ranking {
+            config.use_local_recommender = false;
+            config.allow_external_ranking = true;
+        }
         let pool = auth::db::open(&config.auth.server_db_path).await.unwrap();
         World {
             router: gateway::router(gateway::AppState::new(pool, config)),

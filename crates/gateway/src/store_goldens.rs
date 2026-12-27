@@ -126,6 +126,14 @@ async fn replays_the_ts_store_goldens() {
     ]);
     let st = state_in(&dir, &env).await;
     let app = crate::router(st.clone());
+    // The frozen TS store goldens exercise PUT /api/settings/anthropic-key in
+    // the same run as local-recommender feedback steps. Route only the key
+    // endpoint through a sibling router sharing server.db with external ranking
+    // explicitly enabled, leaving the fixture untouched.
+    let mut ext_cfg = (*st.config).clone();
+    ext_cfg.use_local_recommender = false;
+    ext_cfg.allow_external_ranking = true;
+    let ext_app = crate::router(crate::AppState::new(st.auth.pool.clone(), ext_cfg));
 
     let mut cookies = HashMap::new();
     for (who, m) in g["members"].as_object().unwrap() {
@@ -141,9 +149,10 @@ async fn replays_the_ts_store_goldens() {
     for s in g["steps"].as_array().unwrap() {
         let name = s["name"].as_str().unwrap();
         let method = s["method"].as_str().unwrap_or("GET");
+        let resolved_path = norm.resolve(s["path"].as_str().unwrap());
         let mut b = Request::builder()
             .method(method)
-            .uri(norm.resolve(s["path"].as_str().unwrap()));
+            .uri(resolved_path.as_str());
         if let Some(who) = s["as"].as_str() {
             b = b.header("cookie", &cookies[who]);
         }
@@ -176,7 +185,14 @@ async fn replays_the_ts_store_goldens() {
         for store in &readonly {
             chmod(files[*store].parent().unwrap(), 0o555);
         }
-        let r = send(&app, b.body(body).unwrap()).await;
+        let target = if resolved_path == "/api/settings/anthropic-key"
+            || resolved_path.starts_with("/api/settings/anthropic-key?")
+        {
+            &ext_app
+        } else {
+            &app
+        };
+        let r = send(target, b.body(body).unwrap()).await;
         for store in &readonly {
             chmod(files[*store].parent().unwrap(), 0o755);
         }

@@ -962,7 +962,7 @@ fn key_req(
 
 #[tokio::test]
 async fn settings_key_lifecycle() {
-    let t = setup(&[]).await;
+    let t = setup(&[("ALLOW_EXTERNAL_RANKING", "1")]).await;
     for m in ["GET", "PUT", "DELETE"] {
         let r = t
             .call(
@@ -1085,6 +1085,123 @@ async fn settings_rows_are_sub_scoped_and_bound_to_the_expected_principal() {
             .unwrap(),
         None
     );
+}
+
+#[tokio::test]
+async fn settings_key_put_refuses_when_disabled_and_keeps_info_and_delete() {
+    let t = setup(&[]).await;
+    let c = member(&t.st, ALICE, "alice", "user").await;
+    let secret = t.st.config.auth.session_secret.clone();
+    stores::set_api_key(&t.st.auth.pool, &secret, ALICE, KEY)
+        .await
+        .unwrap();
+
+    // Auth and expected_sub run before the feature flag.
+    let unauth = t
+        .call(
+            "PUT",
+            "/api/settings/anthropic-key",
+            None,
+            Some(json!({ "key": KEY })),
+        )
+        .await;
+    assert_eq!(unauth.status, 401);
+    for expected in [None, Some(BOB)] {
+        let r = send(
+            &t.app,
+            key_req("PUT", &c, expected, Some(json!({ "key": KEY }))),
+        )
+        .await;
+        assert_eq!(
+            (r.status.as_u16(), r.body.as_str()),
+            (409, r#"{"error":"principal_changed"}"#)
+        );
+    }
+
+    // Disabled PUT refuses before reading or echoing the body.
+    for raw_body in [
+        json!({ "key": "sk-ant-api03-new-secret-key-9999" }).to_string(),
+        "{not valid json".to_string(),
+        format!("sk-ant-do-not-echo-{}", "x".repeat(8 * 1024)),
+    ] {
+        let req = axum::http::Request::builder()
+            .method("PUT")
+            .uri("/api/settings/anthropic-key")
+            .header("cookie", &c)
+            .header("content-type", "application/json")
+            .header(EXPECTED_SUB_HEADER, ALICE)
+            .body(Body::from(raw_body))
+            .unwrap();
+        let r = send(&t.app, req).await;
+        assert_eq!(
+            (r.status.as_u16(), r.body.as_str()),
+            (403, r#"{"error":"external_ranking_disabled"}"#)
+        );
+        assert!(!r.body.contains("sk-ant-"));
+    }
+
+    // Existing key stays intact while masked GET and caller-scoped DELETE still work.
+    let stored = stores::api_key(&t.st.auth.pool, &secret, ALICE)
+        .await
+        .unwrap();
+    assert_eq!(stored.as_deref(), Some(KEY));
+    let r = send(&t.app, key_req("GET", &c, None, None)).await;
+    assert_eq!(
+        (r.status.as_u16(), r.body.as_str()),
+        (200, r#"{"set":true,"last4":"ZZZZ"}"#)
+    );
+    let r = send(&t.app, key_req("DELETE", &c, Some(BOB), None)).await;
+    assert_eq!(
+        (r.status.as_u16(), r.body.as_str()),
+        (409, r#"{"error":"principal_changed"}"#)
+    );
+    let r = send(&t.app, key_req("DELETE", &c, Some(ALICE), None)).await;
+    assert_eq!(
+        (r.status.as_u16(), r.body.as_str()),
+        (200, r#"{"set":false}"#)
+    );
+    assert_eq!(
+        stores::api_key(&t.st.auth.pool, &secret, ALICE)
+            .await
+            .unwrap(),
+        None
+    );
+
+    // Malformed flags and local-recommender precedence also refuse PUT while
+    // keeping masked info and DELETE working.
+    let cases: &[(&str, &[(&str, &str)])] = &[
+        ("malformed", &[("ALLOW_EXTERNAL_RANKING", "true")]),
+        (
+            "local_precedence",
+            &[
+                ("ALLOW_EXTERNAL_RANKING", "1"),
+                ("USE_LOCAL_RECOMMENDER", "1"),
+                ("RECOMMENDER_EVENT_SECRET", "rec-secret"),
+            ],
+        ),
+    ];
+    for (label, env) in cases {
+        let t = setup(env).await;
+        let c = member(&t.st, ALICE, "alice", "user").await;
+        let secret = t.st.config.auth.session_secret.clone();
+        stores::set_api_key(&t.st.auth.pool, &secret, ALICE, KEY)
+            .await
+            .unwrap();
+        let r = send(
+            &t.app,
+            key_req("PUT", &c, Some(ALICE), Some(json!({ "key": KEY }))),
+        )
+        .await;
+        assert_eq!(
+            (r.status.as_u16(), r.body.as_str()),
+            (403, r#"{"error":"external_ranking_disabled"}"#),
+            "{label}"
+        );
+        let r = send(&t.app, key_req("GET", &c, None, None)).await;
+        assert_eq!(r.body, r#"{"set":true,"last4":"ZZZZ"}"#, "{label}");
+        let r = send(&t.app, key_req("DELETE", &c, Some(ALICE), None)).await;
+        assert_eq!(r.body, r#"{"set":false}"#, "{label}");
+    }
 }
 
 // --- helpers --------------------------------------------------------------------------------

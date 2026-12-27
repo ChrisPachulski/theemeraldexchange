@@ -663,18 +663,22 @@ async fn suggestions(
 
     // An explicit Trending choice, honoured in every mode (it needs TMDB).
     if force_trending && tmdb::configured(&st) {
-        let start = Instant::now();
-        let items = ctx.trending().await;
-        ctx.timing.end("trending", start);
-        let items = ctx
-            .tag_iptv(items.into_iter().take(TARGET_COUNT).collect())
-            .await;
-        return Ok(ctx.ok("trending", items, ctx.diag(json!({}))));
+        return Ok(serve_trending(&mut ctx, json!({})).await);
     }
     if st.config.use_local_recommender {
         return recommender_path(ctx).await;
     }
-    claude_path(ctx).await
+    nonlocal_path(ctx).await
+}
+
+async fn serve_trending(ctx: &mut Ctx<'_>, extra_diag: Value) -> Response {
+    let start = Instant::now();
+    let items = ctx.trending().await;
+    ctx.timing.end("trending", start);
+    let items = ctx
+        .tag_iptv(items.into_iter().take(TARGET_COUNT).collect())
+        .await;
+    ctx.ok("trending", items, ctx.diag(extra_diag))
 }
 
 // --- the local recommender path --------------------------------------------------------
@@ -1094,8 +1098,10 @@ async fn record_usage(log: &JsonlLog, ev: &usage::Event<'_>, failed: &mut bool) 
     }
 }
 
-/// The BYO-key pipeline (only when the local recommender is off).
-async fn claude_path(mut ctx: Ctx<'_>) -> Result<Response, Response> {
+/// Non-local suggestions: preserves missing-TMDB and cold-start handling,
+/// serves household-filtered Trending unless ALLOW_EXTERNAL_RANKING=1, and
+/// runs the BYO-key pipeline only when external ranking is enabled.
+async fn nonlocal_path(mut ctx: Ctx<'_>) -> Result<Response, Response> {
     let st = ctx.st;
     let kind = ctx.kind;
     if !tmdb::configured(st) {
@@ -1107,20 +1113,17 @@ async fn claude_path(mut ctx: Ctx<'_>) -> Result<Response, Response> {
     }
     if ctx.library.len() < COLD_START_THRESHOLD {
         tracing::warn!(event = "suggestions", diag = %ctx.diag(json!({})), "Cold-start path: library too small to filter");
-        let start = Instant::now();
-        let items = ctx.trending().await;
-        ctx.timing.end("trending", start);
         let n = ctx.library.len();
-        let diag = ctx.diag(json!({
+        let extra = json!({
             "reason": "library_below_threshold",
             "libraryCount": n,
             "threshold": COLD_START_THRESHOLD,
             "hint": format!("Add at least {} more title(s) to get personalized recommendations", COLD_START_THRESHOLD - n),
-        }));
-        let items = ctx
-            .tag_iptv(items.into_iter().take(TARGET_COUNT).collect())
-            .await;
-        return Ok(ctx.ok("trending", items, diag));
+        });
+        return Ok(serve_trending(&mut ctx, extra).await);
+    }
+    if !st.config.external_ranking_enabled() {
+        return Ok(serve_trending(&mut ctx, json!({})).await);
     }
 
     // The caller's own key, stored encrypted per sub. 402: they must

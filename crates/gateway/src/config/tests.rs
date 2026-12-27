@@ -327,6 +327,7 @@ fn defaults() {
         (12, 12, 60_000)
     );
     assert!(!c.use_media_core && !c.music_roots_configured && !c.youtube_roots_configured);
+    assert!(!c.allow_external_ranking && !c.external_ranking_enabled());
     assert!(!c.dvr_enabled && !c.dvr_mounted());
     let c = build(
         &baseline(),
@@ -388,6 +389,40 @@ fn local_recommender_needs_its_event_secret() {
         ))
         .contains("placeholder")
     );
+}
+
+#[test]
+fn external_ranking_requires_explicit_opt_in_and_yields_to_local() {
+    let c = build(&baseline(), &[]).unwrap();
+    assert!(!c.allow_external_ranking && !c.external_ranking_enabled());
+    for raw in ["", " ", "0", "false", "true", "TRUE", "yes", " 1 ", "2"] {
+        let c = build(&baseline(), &[("ALLOW_EXTERNAL_RANKING", raw)]).unwrap();
+        assert!(!c.allow_external_ranking, "{raw:?}");
+        assert!(!c.external_ranking_enabled(), "{raw:?}");
+    }
+    let c = build(&baseline(), &[("ALLOW_EXTERNAL_RANKING", "1")]).unwrap();
+    assert!(c.allow_external_ranking && c.external_ranking_enabled());
+    let c = build(
+        &baseline(),
+        &[
+            ("ALLOW_EXTERNAL_RANKING", "1"),
+            ("USE_LOCAL_RECOMMENDER", "0"),
+        ],
+    )
+    .unwrap();
+    assert!(c.allow_external_ranking && !c.use_local_recommender);
+    assert!(c.external_ranking_enabled());
+    let c = build(
+        &baseline(),
+        &[
+            ("ALLOW_EXTERNAL_RANKING", "1"),
+            ("USE_LOCAL_RECOMMENDER", "1"),
+            ("RECOMMENDER_EVENT_SECRET", "shared-secret"),
+        ],
+    )
+    .unwrap();
+    assert!(c.allow_external_ranking && c.use_local_recommender);
+    assert!(!c.external_ranking_enabled());
 }
 
 #[test]

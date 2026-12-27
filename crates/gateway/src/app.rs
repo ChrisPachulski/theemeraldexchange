@@ -518,6 +518,9 @@ async fn limits(State(st): State<AppState>, headers: HeaderMap) -> Response {
         /// Left out unless switched on.
         #[serde(skip_serializing_if = "std::ops::Not::not")]
         room_correction: bool,
+        /// Left out unless external ranking is enabled.
+        #[serde(skip_serializing_if = "std::ops::Not::not")]
+        external_ranking_enabled: bool,
     }
     let c = &st.config;
     let signed_in = auth::session::read_cookie(&headers)
@@ -553,6 +556,7 @@ async fn limits(State(st): State<AppState>, headers: HeaderMap) -> Response {
         plain_search_enabled: c.plain_search_enabled(),
         moments_enabled: c.moments_enabled(),
         room_correction: c.room_correction(),
+        external_ranking_enabled: c.external_ranking_enabled(),
     })
     .into_response()
 }
