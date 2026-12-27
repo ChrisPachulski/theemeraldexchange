@@ -176,6 +176,7 @@ export function useSubtitles({
     if (!grant || !subtitlesUrl) return undefined
     pollingRef.current = true
     const stop = pollSubtitleTracks({
+      opening: Boolean(grant.forcedPictureSubtitleLanguages?.length),
       fetchList: (signal) => mediaApi.subtitleTracks(subtitlesUrl, { signal }),
       onList: (update) => {
         if (!update.pending) pollingRef.current = false

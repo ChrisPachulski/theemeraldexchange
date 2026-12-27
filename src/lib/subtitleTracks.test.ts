@@ -225,6 +225,18 @@ describe('subtitleLabels', () => {
 })
 
 describe('pollSubtitleTracks', () => {
+  it('checks once per second at a forced opening before returning to the usual backoff', async () => {
+    const fetchList = vi.fn().mockResolvedValue({ tracks: [], pending: true })
+    const stop = pollSubtitleTracks({ fetchList, onList: vi.fn(), opening: true })
+    await vi.advanceTimersByTimeAsync(7_000)
+    expect(fetchList).toHaveBeenCalledTimes(8)
+    await vi.advanceTimersByTimeAsync(1_999)
+    expect(fetchList).toHaveBeenCalledTimes(8)
+    await vi.advanceTimersByTimeAsync(1)
+    expect(fetchList).toHaveBeenCalledTimes(9)
+    stop()
+  })
+
   beforeEach(() => vi.useFakeTimers())
   afterEach(() => vi.useRealTimers())
   const none = { tracks: [], pending: false }

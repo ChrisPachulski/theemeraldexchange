@@ -57,7 +57,7 @@ impl Background {
             ));
         }
         let mut sink = tokio::fs::File::create_new(output).await?;
-        let chunk = (self.bytes_per_sec / 20).clamp(1, 64 * 1024) as usize;
+        let chunk = (self.bytes_per_sec / 20).clamp(1, 256 * 1024) as usize;
         let mut buf = vec![0; chunk];
         let mut left = limit;
         while left != 0 {
@@ -183,15 +183,15 @@ mod prefix_tests {
         let tmp = tempfile::tempdir().unwrap();
         let source = tmp.path().join("title.mkv");
         let prefix = tmp.path().join("prefix.mkv");
-        let data: Vec<u8> = (0..140_000).map(|n| (n % 251) as u8).collect();
+        let data: Vec<u8> = (0..600_000).map(|n| (n % 251) as u8).collect();
         tokio::fs::write(&source, &data).await.unwrap();
         let background = Background::new(20_000_000);
         background.pause(false);
         background
-            .copy_prefix(&source, &prefix, 70_000)
+            .copy_prefix(&source, &prefix, 350_000)
             .await
             .unwrap();
-        assert_eq!(tokio::fs::read(&prefix).await.unwrap(), data[..70_000]);
+        assert_eq!(tokio::fs::read(&prefix).await.unwrap(), data[..350_000]);
 
         let link = tmp.path().join("link.mkv");
         std::os::unix::fs::symlink(&source, &link).unwrap();

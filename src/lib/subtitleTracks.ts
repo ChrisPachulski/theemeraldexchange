@@ -178,6 +178,7 @@ export function subtitlePollDelayMs(poll: number): number {
 export function pollSubtitleTracks(opts: {
   fetchList: (signal: AbortSignal) => Promise<SubtitleList>
   onList: (list: SubtitlePollUpdate) => void
+  opening?: boolean
 }): () => void {
   let request: AbortController | null = null
   let timer: ReturnType<typeof setTimeout> | undefined
@@ -213,7 +214,11 @@ export function pollSubtitleTracks(opts: {
     }
   }
   const schedule = (n: number) => {
-    timer = setTimeout(() => void poll(n), subtitlePollDelayMs(n))
+    // A ready forced cue should reach the player inside the short
+    // opening wait. Limit the extra polling to that opening interval.
+    const steadyPoll = opts.opening ? Math.max(1, n - 6) : n
+    const delay = subtitlePollDelayMs(n === 0 ? 0 : failures > 0 ? n : steadyPoll)
+    timer = setTimeout(() => void poll(n), delay)
   }
   schedule(0)
   return () => {
