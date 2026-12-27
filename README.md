@@ -47,20 +47,33 @@ admin panels use them.
 
 ## Quick start: run your own Emerald server
 
-Run these commands in a POSIX shell with `curl` and Docker 19.03 or newer. The
-installer fetches the digest-pinned Compose file from the latest signed release
-(starting with [v0.10.0](https://github.com/ChrisPachulski/theemeraldexchange/releases/tag/v0.10.0)),
-starts one container by default, and prints the one-time owner claim code at the
-end of setup. Replace `/path/to/media` with the folder containing your films and
-shows.
+Use a POSIX shell with `curl` and Docker 19.03 or newer. The installer uses the
+[latest signed release](https://github.com/ChrisPachulski/theemeraldexchange/releases/latest)
+and pins its container images by digest. For an existing server, keep using its
+original installation directory and updater.
+
+For a fresh installation, choose one layout. Run the whole block from the
+parent directory, replacing `/path/to/media` with your films and shows folder.
+
+**One container (default)**
 
 ```bash
-mkdir emerald && cd emerald
-curl -fsSL https://raw.githubusercontent.com/ChrisPachulski/theemeraldexchange/main/selfhost/install.sh | sh -s -- "/path/to/media"
+mkdir emerald && cd emerald &&
+curl -fsSL https://raw.githubusercontent.com/ChrisPachulski/theemeraldexchange/main/selfhost/install.sh -o install.sh &&
+sh ./install.sh "/path/to/media"
 ```
 
-Open [localhost:3001](http://localhost:3001) on this machine (or the host's local
-network address on port 3001).
+**Five containers** for trailers, Whisper, the recommender’s text model and
+Intel hardware conversion.
+
+```bash
+mkdir emerald-services && cd emerald-services &&
+curl -fsSL https://raw.githubusercontent.com/ChrisPachulski/theemeraldexchange/main/selfhost/install.sh -o install.sh &&
+EMERALD_BUNDLE=services sh ./install.sh "/path/to/media"
+```
+
+Open the address printed by the installer, normally [localhost:3001](http://localhost:3001).
+The installer also prints your one-time owner claim code.
 
 **Claim your server.** Enter the one-time code printed by the server, choose a name
 and password, and invite your household from the avatar menu. No sign-in provider
@@ -96,17 +109,17 @@ window, disable with an override, or use the server default (persisted in
 worker count, cache cap, and `TZ` stay manual startup settings.
 
 **Watch away from home.** From the Docker installation folder, run the installer
-again with `EMERALD_REMOTE=1`.
+again with `EMERALD_REMOTE=1` on the shell executing it.
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/ChrisPachulski/theemeraldexchange/main/selfhost/install.sh | EMERALD_REMOTE=1 sh
+curl -fsSL https://raw.githubusercontent.com/ChrisPachulski/theemeraldexchange/main/selfhost/install.sh -o install.sh && EMERALD_REMOTE=1 sh ./install.sh
 ```
 
 It prints a link to sign in to [Tailscale](https://tailscale.com) (a free account is enough) and
 then the private `https` address to open on a phone that has the Tailscale app. There is no port to
 open and no domain to buy, and only your own devices can reach it. If your Tailscale network has
 HTTPS certificates switched off, the installer says so and where to switch them on.
-(On a new server add the media folder as above, using `... | EMERALD_REMOTE=1 sh -s -- "/path/to/media"`.)
+(On a new server add the media folder as above, using `... -o install.sh && EMERALD_REMOTE=1 sh ./install.sh "/path/to/media"`.)
 
 **Automatic Docker updates.** On a new install with a local Docker daemon, a second
 container installs signed releases and restores the previous version if startup fails.
@@ -117,12 +130,11 @@ The avatar menu’s Server version panel shows what’s waiting and when that ru
 Set `EMERALD_UPDATES=off` in `.env` to disable updates. To opt in on an existing server,
 run the installer again with `EMERALD_UPDATES=on` before `sh`.
 
-**Five containers.** Set `EMERALD_BUNDLE=services` before `sh` to run
-[`selfhost/docker-compose.yml`](selfhost/docker-compose.yml). Only that bundle has trailers,
-Whisper subtitles, the recommender's text model and Intel hardware conversion. The installer
+**Changing layouts.** The five-container layout uses
+[`selfhost/docker-compose.yml`](selfhost/docker-compose.yml). The installer
 keeps the original layout unless you explicitly move from five containers to one. To move
 the library, people, sign-ins and live TV, run the installer in the same folder with
-`EMERALD_BUNDLE=one`. It keeps the old volumes as a backup. This is also the upgrade path
+`EMERALD_BUNDLE=one` before `sh`. It keeps the old volumes as a backup. This is also the upgrade path
 from version 0.9.
 
 `scripts/measure-install.sh` times a fresh install from start command to the first bytes of a film.
@@ -131,12 +143,13 @@ from version 0.9.
 ### Native Linux archives
 
 For Linux hosts without Docker, the
-[v0.10.0 release](https://github.com/ChrisPachulski/theemeraldexchange/releases/tag/v0.10.0)
+[latest GitHub release](https://github.com/ChrisPachulski/theemeraldexchange/releases/latest)
 publishes single-program archives with the embedded web app for x86_64
-(`emerald-v0.10.0-x86_64-unknown-linux-gnu.tar.gz`) and ARM64
-(`emerald-v0.10.0-aarch64-unknown-linux-gnu.tar.gz`). Extract the `emerald` binary
-and run it with `--media "/path/to/media"` on a host with FFmpeg 6 or newer and
-`ffprobe`. Verify downloads against `SHA256SUMS` and the signed
+(`emerald-v<version>-x86_64-unknown-linux-gnu.tar.gz`) and ARM64
+(`emerald-v<version>-aarch64-unknown-linux-gnu.tar.gz`), where `v<version>`
+matches the published release tag (for example `v0.10.0`). Extract the `emerald`
+binary and run it with `--media "/path/to/media"` on a host with FFmpeg 6 or
+newer and `ffprobe`. Verify downloads against `SHA256SUMS` and the signed
 `release-manifest.json` (`release-manifest.json.sig` with `release-signing.pub`)
 attached to the release.
 
