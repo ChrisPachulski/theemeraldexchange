@@ -2,6 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, typ
 import IptvPlayer, { type SidecarSubtitle } from '../player/IptvPlayer'
 import { MediaControls, type EpisodeNav, type FamilyFilterControls } from './MediaControls'
 import { useSubtitles, type SubtitleMenu } from './useSubtitles'
+import { usePictureSubtitleWait, type PictureSubtitleWaitView } from './usePictureSubtitleWait'
 import { CastButton } from '../cast/CastButton'
 import { cast } from '../../lib/cast/cast'
 import { episodeCode } from './EpisodePicker'
@@ -21,7 +22,7 @@ import { buildCutPlan, summarizePlan, type ContentMarks, type FilterCategory } f
 import type { NewMark } from '../../lib/contentReview'
 import { useAuth } from '../../lib/auth'
 import { useModalA11y } from '../../lib/hooks/useModalA11y'
-import { getPlaybackPrefs, subtitleCueVars, usePlaybackPrefs } from '../../lib/playbackPrefs'
+import { getPlaybackPrefs, subtitleCueVars, usePictureSubtitleWaitPref, usePlaybackPrefs } from '../../lib/playbackPrefs'
 import { ResumePrompt } from './ResumePrompt'
 import { TrendingRow } from '../search/TrendingRow'
 import type { RelatedItem, TmdbRef } from '../../lib/api/tmdb'
@@ -134,6 +135,8 @@ export type MediaPlayerViewProps = {
   /** Admin: place a mark by hand at the current position. */
   onAddMark?: (mark: NewMark) => Promise<unknown>
   reviewBar?: ReactNode
+  /** Initial-grant hold while waiting for missing picture subtitles. */
+  subtitleWait?: PictureSubtitleWaitView | null
 }
 
 // The end card's More like this. Its own component so the player only needs
@@ -200,8 +203,10 @@ export function MediaPlayerView({
   familyFilter,
   onAddMark,
   reviewBar,
+  subtitleWait,
 }: MediaPlayerViewProps) {
   const promptingResume = !error && !streamGrant && resumePromptSecs != null
+  const holdingSubtitles = !error && !promptingResume && subtitleWait != null
   // Session-relative produced edge of the growing HLS transcode, reported by
   // IptvPlayer — lets the control bar re-grant a forward seek past what ffmpeg
   // has produced (a plain element seek there stalls / snaps back).
@@ -212,7 +217,7 @@ export function MediaPlayerView({
   return (
     <div
       ref={containerRef}
-      className="iptv-player-modal"
+      className={holdingSubtitles ? 'iptv-player-modal iptv-player-modal--subtitle-wait' : 'iptv-player-modal'}
       role="dialog"
       aria-modal="true"
       aria-label={title}
@@ -258,14 +263,34 @@ export function MediaPlayerView({
           onStartOver={onStartOver ?? (() => undefined)}
         />
       )}
-      {!error && !streamGrant && !promptingResume && (
+      {holdingSubtitles && (
+        <div className="media-subtitle-wait">
+          <p
+            className="media-subtitle-wait__status"
+            role="status"
+            aria-live="polite"
+            aria-busy={subtitleWait.waiting || undefined}
+          >
+            {subtitleWait.message}
+          </p>
+          <button
+            className="media-subtitle-wait__play"
+            type="button"
+            autoFocus
+            onClick={subtitleWait.onPlayNow}
+          >
+            Play now
+          </button>
+        </div>
+      )}
+      {!error && !streamGrant && !promptingResume && !holdingSubtitles && (
         <p className="iptv-tab__status" role={recoveringVideo ? 'status' : undefined}>
           {recoveringVideo
             ? 'This section couldn’t be decoded. Trying video conversion…'
             : 'Starting playback…'}
         </p>
       )}
-      {streamGrant && (
+      {streamGrant && !holdingSubtitles && (
         <>
           <IptvPlayer
             grant={streamGrant}
@@ -373,7 +398,7 @@ export function MediaPlayerView({
  * (./playbackSession.ts) where it is unit-tested. With a show's `episodes` it
  * also runs the binge flow (Up Next, prev/next, queue, Still watching?).
  */
-export function MediaPlayer({
+function MediaPlayerInner({
   kind,
   id,
   title,
@@ -385,8 +410,15 @@ export function MediaPlayer({
   onPickRelated,
   onClose,
   reviewBar,
-}: Props) {
-  const { isAdmin } = useAuth()
+  accountScope,
+  isAdmin,
+  hasAccountSwitched,
+}: Props & {
+  accountScope: string
+  isAdmin: boolean
+  hasAccountSwitched: () => boolean
+}) {
+  const waitForPictureSubtitles = usePictureSubtitleWaitPref(accountScope)
   const reviewing = reviewBar != null
   const [grant, setGrant] = useState<PlaybackGrant | null>(null)
   const [error, setError] = useState<string | null>(null)
@@ -461,8 +493,10 @@ export function MediaPlayer({
   // binge swap does; the old session stops and its position flushes through
   // the effect cleanups below.
   const [shownId, setShownId] = useState(id)
+  const [hasSwapped, setHasSwapped] = useState(false)
   if (shownId !== id) {
     setShownId(id)
+    setHasSwapped(true)
     setRepair(null)
     setGrant(null)
     setError(null)
@@ -738,13 +772,14 @@ export function MediaPlayer({
   // cleanup.)
   useEffect(() => {
     return () => {
+      if (hasAccountSwitched()) return
       const { pos, dur } = latest.current
       if (latest.current.sampled && pos > 0) {
         const completed = latest.current.ended || isPlaybackComplete(pos, dur)
         report(pos, dur, completed, true)
       }
     }
-  }, [report, kind, id])
+  }, [report, kind, id, hasAccountSwitched])
 
   // A hard page unload (tab close / navigation) doesn't run React cleanup, so
   // the unmount flush above never fires and the last resume point was lost.
@@ -756,7 +791,7 @@ export function MediaPlayer({
   // backgrounded tab may keep playing audio or come right back.
   useEffect(() => {
     const flushProgress = () => {
-      if (reviewing) return
+      if (reviewing || hasAccountSwitched()) return
       const { pos, dur } = latest.current
       if (!latest.current.sampled || pos <= 0) return
       const completed = latest.current.ended || isPlaybackComplete(pos, dur)
@@ -777,7 +812,7 @@ export function MediaPlayer({
       window.removeEventListener('pagehide', onPageHide)
       document.removeEventListener('visibilitychange', onVisibilityChange)
     }
-  }, [kind, id, reviewing])
+  }, [kind, id, reviewing, hasAccountSwitched])
 
   // Idle clock for the Still watching? gate: any click or key inside the
   // player counts as the viewer being present.
@@ -804,7 +839,7 @@ export function MediaPlayer({
 
   const onPositionUpdate = useCallback(
     (positionSecs: number, durationSecs: number | null) => {
-      if (activeIdRef.current !== id || latest.current.ended) return
+      if (activeIdRef.current !== id || latest.current.ended || hasAccountSwitched()) return
       const { pos, dur, completed } = absoluteProgress({
         delivery: grant?.delivery ?? 'progressive',
         grantDurationSecs: grant?.durationSecs ?? null,
@@ -835,11 +870,11 @@ export function MediaPlayer({
         setUpNextSecs(null)
       }
     },
-    [report, grant?.delivery, grant?.durationSecs, startPositionSecs, id, stillWatching, nextEpisode, videoEl],
+    [report, grant?.delivery, grant?.durationSecs, startPositionSecs, id, stillWatching, nextEpisode, videoEl, hasAccountSwitched],
   )
 
   const onEnded = useCallback(() => {
-    if (activeIdRef.current !== id || latest.current.ended) return
+    if (activeIdRef.current !== id || latest.current.ended || hasAccountSwitched()) return
     latest.current.ended = true
     sessionActiveRef.current = false
     const dur = latest.current.dur ?? grant?.durationSecs ?? null
@@ -847,7 +882,7 @@ export function MediaPlayer({
     // Free the transcoder slot immediately (also stops the heartbeat).
     void sessionRef.current?.stop()
     setEnded(true)
-  }, [id, report, grant?.durationSecs])
+  }, [id, report, grant?.durationSecs, hasAccountSwitched])
 
   // A skip cut runs to the film's end: that is the end of the film. With a
   // next episode queued the countdown takes over (the cut may have jumped
@@ -1083,7 +1118,7 @@ export function MediaPlayer({
     return () => videoEl.removeEventListener('error', onDecodeError)
   }, [grant, videoEl, sessionOffsetSecs, id, repair, repairing, reviewing, stillWatching, ended, sessionKey, onSeekBeforeStart])
 
-  const { menu: subtitles, subtitle, onAudioLanguage } = useSubtitles({
+  const { menu: subtitles, subtitle, onAudioLanguage, pictureWait } = useSubtitles({
     grant,
     kind,
     id,
@@ -1091,7 +1126,26 @@ export function MediaPlayer({
     showId: queue?.episodes.find((e) => e.id === id)?.showId ?? null,
     video: videoEl,
     offsetSecs: sessionOffsetSecs,
+    accountScope,
   })
+  const subtitleWait = usePictureSubtitleWait({
+    enabled: waitForPictureSubtitles,
+    accountScope,
+    kind,
+    grant,
+    eligibleForMount: !reviewing && sessionKey === 0 && !hasSwapped && !repairing,
+    menu: subtitles,
+    pictureWait,
+  })
+  const waitingForSubtitles = subtitleWait != null
+  const wasWaitingRef = useRef(false)
+  useEffect(() => {
+    const endedWait = wasWaitingRef.current && !waitingForSubtitles
+    wasWaitingRef.current = waitingForSubtitles
+    if (!endedWait) return
+    const modal = modalRef.current
+    if (modal && !modal.contains(document.activeElement)) modal.focus()
+  }, [waitingForSubtitles, modalRef])
 
   return (
     <MediaPlayerView
@@ -1147,6 +1201,47 @@ export function MediaPlayer({
       familyFilter={familyFilter}
       onAddMark={onAddMark}
       reviewBar={reviewBar}
+      subtitleWait={subtitleWait}
+    />
+  )
+}
+
+/** Fail closed on authenticated account change so the next user never inherits an active grant. */
+export function MediaPlayer(props: Props) {
+  const { user, isAdmin } = useAuth()
+  const accountScope = typeof user?.sub === 'string' ? user.sub.trim() : ''
+  const [ownerScope, setOwnerScope] = useState(accountScope)
+  const [accountSwitched, setAccountSwitched] = useState(false)
+  const accountSwitchedRef = useRef(false)
+  const closedForSwitchRef = useRef(false)
+  const onCloseRef = useRef(props.onClose)
+  const hasAccountSwitched = useCallback(() => accountSwitchedRef.current, [])
+  useEffect(() => {
+    onCloseRef.current = props.onClose
+  })
+
+  if (!accountSwitched) {
+    if (!ownerScope && accountScope) setOwnerScope(accountScope)
+    else if (ownerScope && accountScope !== ownerScope) setAccountSwitched(true)
+  }
+
+  useLayoutEffect(() => {
+    if (accountSwitched) accountSwitchedRef.current = true
+  }, [accountSwitched])
+
+  useEffect(() => {
+    if (!accountSwitched || closedForSwitchRef.current) return
+    closedForSwitchRef.current = true
+    onCloseRef.current()
+  }, [accountSwitched])
+
+  if (accountSwitched) return null
+  return (
+    <MediaPlayerInner
+      {...props}
+      accountScope={accountScope}
+      isAdmin={isAdmin}
+      hasAccountSwitched={hasAccountSwitched}
     />
   )
 }

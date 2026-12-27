@@ -26,6 +26,12 @@ per-feature release. The current package version is 0.10.0.
   `TRANSCODER_PLAY_OCR_MBPS=off` and load limits, can take several minutes, and
   leaves `TRANSCODER_PLAY_OCR_MBPS` defaulting to `quick` (no full-length scan
   on ordinary playback).
+- Per-account **Wait for picture subtitles** opt-in under account menu →
+  Playback (default off, stored separately per signed-in user on this device).
+  When enabled, opening an eligible movie, episode, or video with missing
+  picture subtitles holds mounting playback on that initial start while reusing
+  subtitle polling and on-demand preparation, with an immediate **Play now**
+  option and no hold on in-place episode swaps.
 
 ### Changed
 

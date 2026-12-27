@@ -143,6 +143,65 @@ describe('PlaybackSettings admin gate', () => {
     expect(screen.getByText('Subtitle preparation')).toBeInTheDocument()
     expect(fetchMock).not.toHaveBeenCalled()
   })
+
+  it('offers Wait for picture subtitles only to signed-in media users, isolates by user sub, and makes zero requests', () => {
+    localStorage.clear()
+    const fetchMock = vi.fn()
+    vi.stubGlobal('fetch', fetchMock)
+
+    render(<PlaybackSettingsFields />)
+    expect(screen.queryByLabelText('Wait for picture subtitles')).not.toBeInTheDocument()
+    cleanup()
+
+    mocks.auth = {
+      user: { sub: 'plex:2001', username: 'Member', role: 'user' },
+      role: 'user',
+      effectiveRole: 'user',
+      isAdmin: false,
+    }
+    const { rerenderWithQuery } = renderWithQuery(<PlaybackSettings />)
+    const box = screen.getByLabelText('Wait for picture subtitles') as HTMLInputElement
+    expect(box).not.toBeChecked()
+    expect(box).toHaveAccessibleDescription(/whole file and take a few minutes/i)
+    expect(screen.queryByText('Subtitle preparation')).not.toBeInTheDocument()
+
+    fireEvent.click(box)
+    expect(box).toBeChecked()
+
+    // Switching signed-in user must not inherit the prior user's consent.
+    mocks.auth = {
+      user: { sub: 'plex:2002', username: 'Other', role: 'user' },
+      role: 'user',
+      effectiveRole: 'user',
+      isAdmin: false,
+    }
+    rerenderWithQuery(<PlaybackSettings />)
+    expect(screen.getByLabelText('Wait for picture subtitles')).not.toBeChecked()
+
+    // Returning to the first user keeps their choice on this device.
+    mocks.auth = {
+      user: { sub: 'plex:2001', username: 'Member', role: 'user' },
+      role: 'user',
+      effectiveRole: 'user',
+      isAdmin: false,
+    }
+    rerenderWithQuery(<PlaybackSettings />)
+    expect(screen.getByLabelText('Wait for picture subtitles')).toBeChecked()
+
+    // Missing sub, signed out, or media disabled hides the option.
+    for (const next of [
+      { auth: { user: null, role: 'user' as const, effectiveRole: 'user' as const, isAdmin: false }, limits: { mediaEnabled: true } },
+      { auth: { user: { username: 'NoSub', role: 'user' as const }, role: 'user' as const, effectiveRole: 'user' as const, isAdmin: false }, limits: { mediaEnabled: true } },
+      { auth: { user: { sub: 'plex:2001', username: 'Member', role: 'user' as const }, role: 'user' as const, effectiveRole: 'user' as const, isAdmin: false }, limits: { mediaEnabled: false } },
+    ]) {
+      mocks.auth = next.auth
+      mocks.limits = next.limits
+      rerenderWithQuery(<PlaybackSettings />)
+      expect(screen.queryByLabelText('Wait for picture subtitles')).not.toBeInTheDocument()
+    }
+    expect(fetchMock).not.toHaveBeenCalled()
+    localStorage.clear()
+  })
 })
 
 describe('SubtitlePreparation coverage, schedule and isolation', () => {

@@ -115,6 +115,13 @@ function showOwnTrack(video: HTMLVideoElement, selectedKey: string | null): void
  * startup choice (per-show memory, then the playback prefs) stands until the
  * viewer picks; a pick holds across re-grants of the same title.
  */
+export type SubtitlePictureWaitState = {
+  checked: boolean
+  hasReadySubtitles: boolean
+  explicitOff: boolean
+  subtitlesUrlValid: boolean
+}
+
 export function useSubtitles({
   grant,
   kind,
@@ -123,6 +130,7 @@ export function useSubtitles({
   showId,
   video,
   offsetSecs,
+  accountScope = '',
 }: {
   grant: PlaybackGrant | null
   kind?: PlayableKind
@@ -132,10 +140,13 @@ export function useSubtitles({
   showId: number | null
   video: HTMLVideoElement | null
   offsetSecs: number
+  /** Authenticated user sub; changing it aborts in-flight picture preparation. */
+  accountScope?: string
 }): {
   menu: SubtitleMenu
   subtitle: SidecarSubtitle | null
   onAudioLanguage: (language: string | null) => void
+  pictureWait: SubtitlePictureWaitState
 } {
   const prefs = usePlaybackPrefs()
   // Both belong to one grant; a stale one is ignored.
@@ -145,7 +156,11 @@ export function useSubtitles({
     status: SubtitleStatus
   } | null>(null)
   const [retryState, setRetryState] = useState<{ grant: PlaybackGrant; count: number } | null>(null)
-  const [prepareState, setPrepareState] = useState<{ grant: PlaybackGrant; status: PicturePrepareStatus } | null>(null)
+  const [prepareState, setPrepareState] = useState<{
+    grant: PlaybackGrant
+    accountScope: string
+    status: PicturePrepareStatus
+  } | null>(null)
   const [audio, setAudio] = useState<{ grant: PlaybackGrant; language: string | null } | null>(null)
   const [picked, setPicked] = useState<{ titleKey: string; pick: SubtitlePick | null } | null>(null)
   const [ownTracks, setOwnTracks] = useState<PlaybackSubtitleTrack[]>([])
@@ -181,11 +196,12 @@ export function useSubtitles({
     void grant
     void pictureKind
     void id
+    void accountScope
     return () => {
       prepareAbortRef.current?.abort()
       prepareAbortRef.current = null
     }
-  }, [grant, pictureKind, id])
+  }, [grant, pictureKind, id, accountScope])
 
   const triggerRecheck = useCallback((targetGrant: PlaybackGrant, nextStatus: 'checking' | 'pending') => {
     pollingRef.current = true
@@ -270,7 +286,10 @@ export function useSubtitles({
   const pictureCount = grant?.pictureSubtitleCount ?? 0
   const picturesUnavailable = pictureCount > ocrCount
   const unpreparedPictures = pictureCount > 0 && ocrCount === 0
-  const activePrepare = unpreparedPictures && prepareState?.grant === grant ? prepareState.status : undefined
+  const activePrepare =
+    unpreparedPictures && prepareState?.grant === grant && prepareState.accountScope === accountScope
+      ? prepareState.status
+      : undefined
   const canPreparePicture =
     grant != null && pictureKind != null && id != null && subtitlesUrl != null && current != null &&
     unpreparedPictures && activePrepare !== 'done' && activePrepare !== 'disabled' && activePrepare !== 'unavailable'
@@ -279,21 +298,25 @@ export function useSubtitles({
     if (!canPreparePicture || !grant || !pictureKind || id == null || status !== 'idle' || pollingRef.current || prepareAbortRef.current) return
     const controller = new AbortController()
     prepareAbortRef.current = controller
-    setPrepareState({ grant, status: 'requesting' })
+    setPrepareState({ grant, accountScope, status: 'requesting' })
     void mediaApi.preparePictureSubtitles(pictureKind, id, { signal: controller.signal }).then(
       (res) => {
         if (controller.signal.aborted || prepareAbortRef.current !== controller) return
         prepareAbortRef.current = null
-        setPrepareState({ grant, status: 'done' })
+        setPrepareState({ grant, accountScope, status: 'done' })
         triggerRecheck(grant, res.pending ? 'pending' : 'checking')
       },
       (err) => {
         if (controller.signal.aborted || prepareAbortRef.current !== controller) return
         prepareAbortRef.current = null
-        setPrepareState({ grant, status: classifyPrepareError(err) })
+        setPrepareState({ grant, accountScope, status: classifyPrepareError(err) })
       },
     )
-  }, [canPreparePicture, grant, pictureKind, id, status, triggerRecheck])
+  }, [canPreparePicture, grant, pictureKind, id, accountScope, status, triggerRecheck])
+
+  const explicitOff =
+    (picked?.titleKey === titleKey && picked.pick === null) ||
+    (showId != null && showTrackMemory(showId)?.subtitleOff === true)
 
   return {
     menu: {
@@ -316,5 +339,11 @@ export function useSubtitles({
         }
       : null,
     onAudioLanguage,
+    pictureWait: {
+      checked: current != null,
+      hasReadySubtitles: offered.some((track) => Boolean(track.url)),
+      explicitOff,
+      subtitlesUrlValid: subtitlesUrl != null,
+    },
   }
 }

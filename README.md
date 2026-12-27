@@ -85,7 +85,11 @@ disk and CPU, so larger titles still need scheduled prep or explicit opt-in.
 In unreleased source builds, authorized members can click **Prepare picture
 subtitles** in the subtitle menu during active playback. That reads only the
 playing movie, episode, or video. It honors `off` and server load and can take
-minutes. In
+minutes. Signed-in media members can also opt in per account on this device to
+**Wait for picture subtitles** under account menu → Playback. When enabled,
+starting an unprepared movie, episode, or video holds playback on that opening
+until picture subtitles are ready or the member clicks **Play now** (in-place
+episode swaps start immediately). In
 unreleased source builds, **Subtitle preparation** is live for admins to save a
 window, disable with an override, or use the server default (persisted in
 `media.db`, picked up within 60 s when idle so an active file can finish), while
