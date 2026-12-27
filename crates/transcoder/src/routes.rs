@@ -1063,9 +1063,10 @@ async fn grant(
     // Bind the session to the VERIFIED principal (not the body's free-text
     // `sub`), so per-session ops can enforce owner-or-admin.
     let owner = claims.as_ref().map(|Extension(c)| c.sub.clone());
-    // The device that principal names (a paired device; a browser's cookie
-    // session names none): its grant never joins or supersedes the session
-    // of another device of the same account.
+    // The device that principal names: a paired device's id, or `login:<id>`
+    // for a browser's cookie session (one per sign-in; a cookie minted before
+    // sign-ins had ids names none). Its grant never joins or supersedes the
+    // session of another device of the same account.
     let device = claims
         .as_ref()
         .and_then(|Extension(c)| c.device_id.clone())
