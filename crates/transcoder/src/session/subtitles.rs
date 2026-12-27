@@ -434,13 +434,7 @@ impl SessionManager {
         } else {
             None
         };
-        let observe = opening_attempt
-            && !cached.as_ref().is_some_and(|m| {
-                m.complete
-                    || m.offered().any(|t| {
-                        t.forced && matches!(t.source, crate::subs::TrackSource::Ocr { .. })
-                    })
-            });
+        let observe = opening_attempt && !cached.as_ref().is_some_and(|m| m.complete);
         let pgs = observe
             .then(|| {
                 unread.iter().find(|track| {
@@ -461,7 +455,7 @@ impl SessionManager {
                     source,
                     unread,
                     track,
-                    async |cues| {
+                    move |cues| async move {
                         self.cache_opening_pictures(source, track, cues, made_from)
                             .await;
                     },
@@ -516,7 +510,12 @@ impl SessionManager {
         let root = self.subtitle_cache_root();
         if crate::subcache::load_manifest(&root, source)
             .await
-            .is_some_and(|m| m.tracks.iter().any(|t| t.key == key))
+            .is_some_and(|m| {
+                m.tracks.iter().any(|t| {
+                    crate::subs::offer::full_key_for_opening_preview(&t.key)
+                        == crate::subs::offer::full_key_for_opening_preview(&key)
+                })
+            })
         {
             return;
         }
@@ -545,6 +544,10 @@ impl SessionManager {
         else {
             return;
         };
+        let key = format!(
+            "{key}-r{}",
+            cues.iter().map(|cue| cue.end_ms).max().unwrap_or(0)
+        );
         let opening = PreparedTrack {
             key,
             source: TrackSource::Ocr { index: track.index },

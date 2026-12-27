@@ -245,6 +245,25 @@ pub(crate) fn merge(existing: Option<Manifest>, incoming: Manifest) -> Manifest 
         return existing;
     }
     for track in incoming.tracks {
+        if let Some((full, version)) = crate::subs::offer::opening_preview_version(&track.key) {
+            let older = |key: &str| {
+                crate::subs::offer::opening_preview_version(key)
+                    .is_some_and(|(base, saved)| base == full && saved <= version)
+            };
+            if existing.tracks.iter().any(|saved| {
+                (saved.key == full && saved.offered())
+                    || crate::subs::offer::opening_preview_version(&saved.key)
+                        .is_some_and(|(base, v)| base == full && v > version)
+            }) {
+                continue;
+            }
+            existing.tracks.retain(|saved| !older(&saved.key));
+        } else if track.offered() {
+            existing.tracks.retain(|saved| {
+                crate::subs::offer::full_key_for_opening_preview(&saved.key)
+                    != Some(track.key.as_str())
+            });
+        }
         match existing.tracks.iter_mut().find(|t| t.key == track.key) {
             Some(slot) => *slot = track,
             None => existing.tracks.push(track),
@@ -446,6 +465,24 @@ mod tests {
         let keys: Vec<&str> = merged.tracks.iter().map(|t| t.key.as_str()).collect();
         assert_eq!(keys, ["emb-2", "emb-3", "emb-4"]);
         assert!(merged.tracks[0].vtt.contains("newer"));
+    }
+
+    #[test]
+    fn newer_picture_preview_survives_late_updates_until_full_track_arrives() {
+        let picture = |key: &str| {
+            let mut prepared = track(2, key);
+            prepared.source = TrackSource::Ocr { index: 2 };
+            prepared.key = key.into();
+            manifest(false, vec![prepared])
+        };
+        let old = picture("opening-ocr-2-r2000");
+        let new = picture("opening-ocr-2-r5000");
+        let full = picture("ocr-2");
+
+        assert_eq!(merge(Some(old.clone()), new.clone()), new);
+        assert_eq!(merge(Some(new.clone()), old), new);
+        assert_eq!(merge(Some(new.clone()), full.clone()), full);
+        assert_eq!(merge(Some(full.clone()), new), full);
     }
 
     #[tokio::test]

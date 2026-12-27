@@ -1081,6 +1081,7 @@ fn render_pages(
     dir: &Path,
     opts: &OcrOptions,
     opening_only: bool,
+    after_ms: Option<u64>,
 ) -> std::io::Result<(Vec<PendingCue>, usize, usize)> {
     let mut cues: Vec<PendingCue> = Vec::new();
     // Identical pictures (a repeated line, a chorus) share one page. Keyed by
@@ -1089,6 +1090,9 @@ fn render_pages(
     let mut pages = 0usize;
     let mut pictures = 0usize;
     let mut add = |cue: ImageCue| -> std::io::Result<()> {
+        if after_ms.is_some_and(|previous| cue.start_ms <= previous) {
+            return Ok(());
+        }
         let mut refs = Vec::new();
         let mut italic = true;
         for region in &cue.regions {
@@ -1169,10 +1173,10 @@ fn pgs_opening_prefix_omits_the_unclosed_last_caption() {
     bytes.extend(show(270_000, &bitmap, 4, 10, 10));
     std::fs::write(&sup, bytes).unwrap();
     let opts = OcrOptions::default();
-    let (preview, _, _) = render_pages(&sup, ImageCodec::Pgs, &work.0, &opts, true).unwrap();
+    let (preview, _, _) = render_pages(&sup, ImageCodec::Pgs, &work.0, &opts, true, None).unwrap();
     assert_eq!(preview.len(), 1);
     assert_eq!((preview[0].start_ms, preview[0].end_ms), (1_000, 2_000));
-    let (full, _, _) = render_pages(&sup, ImageCodec::Pgs, &work.0, &opts, false).unwrap();
+    let (full, _, _) = render_pages(&sup, ImageCodec::Pgs, &work.0, &opts, false, None).unwrap();
     assert_eq!(full.len(), 2);
     assert_eq!(full[1].start_ms, 3_000);
 }
@@ -1230,6 +1234,7 @@ pub async fn read_image_track_with(
 /// Image streams copied out of a file by [`extract`]; removed on drop.
 pub struct ExtractedStreams {
     opening_only: bool,
+    after_ms: Option<u64>,
     dir: WorkDir,
     streams: Vec<(i64, ImageCodec)>,
 }
@@ -1276,6 +1281,7 @@ pub async fn extract(
 ) -> Result<ExtractedStreams, OcrError> {
     let out = ExtractedStreams {
         opening_only: false,
+        after_ms: None,
         dir: WorkDir::new()?,
         streams: streams.to_vec(),
     };
@@ -1320,53 +1326,53 @@ async fn extract_into(
 
 /// Observe the subtitle-only output of the same full extraction. This is
 /// useful when the opening prefix did not reach the first forced picture.
-pub(crate) async fn extract_with_pgs_preview(
+pub(crate) async fn extract_with_pgs_preview<Fut: std::future::Future<Output = ()> + Send>(
     tools: &OcrTools,
     input: &Path,
     streams: &[(i64, ImageCodec)],
     index: i64,
     language: Option<&str>,
-    publish: impl AsyncFnOnce(Vec<Cue>),
+    publish: impl FnMut(Vec<Cue>) -> Fut + Send,
 ) -> Result<ExtractedStreams, OcrError> {
     let out = ExtractedStreams {
         opening_only: false,
+        after_ms: None,
         dir: WorkDir::new()?,
         streams: streams.to_vec(),
     };
     {
         let mut extraction = std::pin::pin!(extract_into(tools, input, &out, true));
-        let preview = async {
-            if let Ok(cues) = preview_growing_pgs(tools, out.path(index), index, language).await
-                && !cues.is_empty()
-            {
-                publish(cues).await;
-            }
-        };
+        let preview = preview_growing_pgs(tools, out.path(index), index, language, publish);
         tokio::select! {
             result = &mut extraction => result?,
-            () = preview => extraction.as_mut().await?,
+            _ = preview => extraction.as_mut().await?,
         }
     }
     Ok(out)
 }
 
-async fn preview_growing_pgs(
+async fn preview_growing_pgs<Fut: std::future::Future<Output = ()> + Send>(
     tools: &OcrTools,
     path: PathBuf,
     index: i64,
     language: Option<&str>,
-) -> Result<Vec<Cue>, OcrError> {
+    mut publish: impl FnMut(Vec<Cue>) -> Fut + Send,
+) -> Result<(), OcrError> {
     use tokio::io::AsyncReadExt;
     const PREVIEW_STREAM_BYTES: u64 = 2 * 1024 * 1024;
+    const MAX_UPDATES: usize = 64;
     let mut seen_len = 0;
-    loop {
+    let mut last_start = None;
+    let mut prepared = Vec::new();
+    let mut updates = 0;
+    while updates < MAX_UPDATES {
         tokio::time::sleep(Duration::from_millis(500)).await;
         let Ok(file) = tokio::fs::File::open(&path).await else {
             continue;
         };
         let len = file.metadata().await?.len();
         if len > PREVIEW_STREAM_BYTES {
-            return Ok(Vec::new());
+            return Ok(());
         }
         if len == seen_len {
             continue;
@@ -1377,25 +1383,34 @@ async fn preview_growing_pgs(
         let ready = tokio::task::spawn_blocking(move || {
             let mut decoder = pgs::Decoder::new();
             let mut input = std::io::Cursor::new(&bytes);
+            let mut latest = last_start;
             while let Ok(Some(segment)) = pgs::read_segment(&mut input) {
-                if decoder.push(&segment).is_some() {
-                    return Some(bytes);
+                if let Some(cue) = decoder.push(&segment) {
+                    latest = latest.max(Some(cue.start_ms));
                 }
             }
-            None
+            (latest > last_start).then(|| (latest, bytes))
         })
         .await
         .map_err(|error| OcrError::Engine(error.to_string()))?;
-        if let Some(bytes) = ready {
+        if let Some((latest, bytes)) = ready {
             let snapshot = ExtractedStreams {
                 opening_only: true,
+                after_ms: last_start,
                 dir: WorkDir::new()?,
                 streams: vec![(index, ImageCodec::Pgs)],
             };
             tokio::fs::write(snapshot.path(index), bytes).await?;
-            return snapshot.read(tools, index, "pgs", language).await;
+            let cues = snapshot.read(tools, index, "pgs", language).await?;
+            last_start = latest;
+            if !cues.is_empty() {
+                prepared.extend(cues);
+                publish(prepared.clone()).await;
+                updates += 1;
+            }
         }
     }
+    Ok(())
 }
 
 /// Read only closed cues from a bounded Matroska or transport stream prefix. Sparse subtitles
@@ -1483,8 +1498,16 @@ async fn read(
     let dir = work.0.clone();
     let page_opts = opts.clone();
     let opening_only = source.is_some_and(|s| s.opening_only);
+    let after_ms = source.and_then(|s| s.after_ms);
     let (cues, pages, pictures) = tokio::task::spawn_blocking(move || {
-        render_pages(&extracted, image_codec, &dir, &page_opts, opening_only)
+        render_pages(
+            &extracted,
+            image_codec,
+            &dir,
+            &page_opts,
+            opening_only,
+            after_ms,
+        )
     })
     .await
     .map_err(|e| OcrError::Engine(format!("page rendering aborted: {e}")))??;

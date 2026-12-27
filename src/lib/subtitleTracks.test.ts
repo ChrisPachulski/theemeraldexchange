@@ -46,6 +46,16 @@ describe('grantSubtitleTracks', () => {
 })
 
 describe('mergeSubtitleTracks', () => {
+  it('updates a selected partial track while ignoring a stale poll', () => {
+    const first = track('opening-ocr-4-r15000', { source: 'ocr' })
+    const next = track('opening-ocr-4-r19000', { source: 'ocr' })
+    const complete = track('ocr-4', { source: 'ocr' })
+    expect(mergeSubtitleTracks([first], [next])).toEqual([next])
+    expect(mergeSubtitleTracks([next], [first])).toEqual([next])
+    expect(findPickedTrack([next], first)).toBe(next)
+    expect(mergeSubtitleTracks([next], [complete])).toEqual([complete])
+  })
+
   it('takes the server order, keeps known tracks as they are, and never drops one', () => {
     const known = [track('emb-3'), track('emb-2')]
     const merged = mergeSubtitleTracks(known, [track('emb-1'), track('emb-2', { url: 'http://api.test/new' })])
@@ -225,8 +235,8 @@ describe('subtitleLabels', () => {
 })
 
 describe('pollSubtitleTracks', () => {
-  it('checks at most thirty times a second apart while waiting for the first forced track', async () => {
-    const fetchList = vi.fn().mockResolvedValue({ tracks: [], pending: true })
+  it('checks once a second for thirty seconds even when an unrelated track is available', async () => {
+    const fetchList = vi.fn().mockResolvedValue({ tracks: [track('emb-1')], pending: true })
     const stop = pollSubtitleTracks({ fetchList, onList: vi.fn(), opening: true })
     await vi.advanceTimersByTimeAsync(30_000)
     expect(fetchList).toHaveBeenCalledTimes(31)

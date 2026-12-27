@@ -39,27 +39,40 @@ pub fn opening_ocr_key(full_key: &str) -> Option<String> {
     is_valid_key(&preview).then_some(preview)
 }
 
-/// Full OCR key (`ocr-<index>`) corresponding to an opening preview key
-/// (`opening-ocr-<index>`), or `None` for any other key.
 pub fn full_key_for_opening_preview(key: &str) -> Option<&str> {
-    let full = key.strip_prefix("opening-")?;
-    let idx = full.strip_prefix("ocr-")?;
-    (!idx.is_empty() && idx.bytes().all(|b| b.is_ascii_digit())).then_some(full)
+    opening_preview_version(key).map(|(full, _)| full)
 }
 
-/// Drop any opening OCR preview (`opening-ocr-<index>`) whose corresponding
-/// full track (`ocr-<index>`) is already present in `offers`.
+/// Full track key and last cue's end time for a partial track. The initial
+/// opening track has version zero. URLs for later versions are immutable.
+pub(crate) fn opening_preview_version(key: &str) -> Option<(&str, u64)> {
+    let base = key.strip_prefix("opening-")?;
+    let (full, version) = match base.split_once("-r") {
+        Some((full, version)) if version.bytes().all(|ch| ch.is_ascii_digit()) => {
+            (full, version.parse().ok()?)
+        }
+        Some(_) => return None,
+        None => (base, 0),
+    };
+    let idx = full.strip_prefix("ocr-")?;
+    (!idx.is_empty() && idx.bytes().all(|b| b.is_ascii_digit())).then_some((full, version))
+}
+
+/// Keep only the newest preview for each picture track without a full result.
 pub fn without_superseded_previews(mut offers: Vec<Offer>) -> Vec<Offer> {
-    let full_keys: std::collections::HashSet<String> = offers
-        .iter()
-        .filter(|o| o.key.starts_with("ocr-"))
-        .map(|o| o.key.clone())
-        .collect();
-    if !full_keys.is_empty() {
-        offers.retain(|o| {
-            !full_key_for_opening_preview(&o.key).is_some_and(|full| full_keys.contains(full))
-        });
+    let mut latest: std::collections::HashMap<String, u64> = std::collections::HashMap::new();
+    for offer in &offers {
+        if let Some((full, version)) = opening_preview_version(&offer.key) {
+            let entry = latest.entry(full.into()).or_default();
+            *entry = (*entry).max(version);
+        } else if offer.key.starts_with("ocr-") {
+            latest.insert(offer.key.clone(), u64::MAX);
+        }
     }
+    offers.retain(|offer| {
+        opening_preview_version(&offer.key)
+            .is_none_or(|(full, version)| latest.get(full) == Some(&version))
+    });
     offers
 }
 
@@ -421,6 +434,11 @@ mod tests {
         let keys: Vec<&str> = only_preview.iter().map(|o| o.key.as_str()).collect();
         assert_eq!(keys, ["emb-2", "opening-ocr-3"]);
 
+        let mut revised = preview3.clone();
+        revised.key = "opening-ocr-3-r5000".into();
+        let only_revision = without_superseded_previews(vec![revised.clone(), preview3.clone()]);
+        assert_eq!(only_revision, [revised.clone()]);
+
         // Once full ocr-3 arrives, opening-ocr-3 is hidden while unrelated
         // opening-ocr-4 stays listed.
         let with_full = without_superseded_previews(vec![
@@ -428,6 +446,7 @@ mod tests {
             preview3,
             preview4,
             full3,
+            revised,
         ]);
         let keys: Vec<&str> = with_full.iter().map(|o| o.key.as_str()).collect();
         assert_eq!(keys, ["emb-2", "opening-ocr-4", "ocr-3"]);

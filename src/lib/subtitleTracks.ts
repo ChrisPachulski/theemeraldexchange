@@ -3,7 +3,7 @@
 import type { PlaybackGrant, PlaybackSubtitleTrack } from './api/media'
 import { languageMatches, languageName } from './playbackPrefs'
 
-const OPENING_OCR_KEY = /^opening-ocr-([0-9]+)$/
+const OPENING_OCR_KEY = /^opening-ocr-([0-9]+)(?:-r([0-9]+))?$/
 const FULL_OCR_KEY = /^ocr-([0-9]+)$/
 
 function openingOcrTrackIndex(track: Pick<PlaybackSubtitleTrack, 'key' | 'source'>): string | null {
@@ -33,9 +33,21 @@ function fullOcrIndices(tracks: ReadonlyArray<PlaybackSubtitleTrack>): Set<strin
   return indices
 }
 
-function isSupersededPreview(track: PlaybackSubtitleTrack, fullIndices: ReadonlySet<string>): boolean {
-  const index = openingOcrTrackIndex(track)
-  return index !== null && fullIndices.has(index)
+function openingVersion(key: string): number {
+  return Number(OPENING_OCR_KEY.exec(key)?.[2] ?? 0)
+}
+
+function currentSubtitleTracks(tracks: PlaybackSubtitleTrack[]): PlaybackSubtitleTrack[] {
+  const full = fullOcrIndices(tracks)
+  const versions = new Map<string, number>()
+  for (const track of tracks) {
+    const index = openingOcrTrackIndex(track)
+    if (index !== null) versions.set(index, Math.max(versions.get(index) ?? 0, openingVersion(track.key)))
+  }
+  return tracks.filter((t) => {
+    const index = openingOcrTrackIndex(t)
+    return index === null || (!full.has(index) && versions.get(index) === openingVersion(t.key))
+  })
 }
 
 /** Every track the grant offers. A server that lists none may still name its
@@ -43,12 +55,7 @@ function isSupersededPreview(track: PlaybackSubtitleTrack, fullIndices: Readonly
 export function grantSubtitleTracks(
   grant: Pick<PlaybackGrant, 'subtitle' | 'subtitles'> | null,
 ): PlaybackSubtitleTrack[] {
-  if (grant?.subtitles?.length) {
-    const full = fullOcrIndices(grant.subtitles)
-    return full.size > 0 && grant.subtitles.some((t) => isSupersededPreview(t, full))
-      ? grant.subtitles.filter((t) => !isSupersededPreview(t, full))
-      : grant.subtitles
-  }
+  if (grant?.subtitles?.length) return currentSubtitleTracks(grant.subtitles)
   if (!grant?.subtitle) return []
   const { url, language, forced } = grant.subtitle
   return [{ key: 'legacy', url, language, title: null, forced, sdh: false, source: 'embedded', shifted: false }]
@@ -63,17 +70,11 @@ export function mergeSubtitleTracks(
   known: PlaybackSubtitleTrack[],
   listed: PlaybackSubtitleTrack[],
 ): PlaybackSubtitleTrack[] {
-  const full = fullOcrIndices(known)
-  for (const t of listed) {
-    const index = fullOcrTrackIndex(t)
-    if (index !== null) full.add(index)
-  }
-  const activeListed = full.size > 0 ? listed.filter((t) => !isSupersededPreview(t, full)) : listed
-  const merged = activeListed.map((t) => known.find((k) => k.key === t.key) ?? t)
-  return [
+  const merged = listed.map((t) => known.find((k) => k.key === t.key) ?? t)
+  return currentSubtitleTracks([
     ...merged,
-    ...known.filter((k) => !isSupersededPreview(k, full) && !activeListed.some((t) => t.key === k.key)),
-  ]
+    ...known.filter((k) => !listed.some((t) => t.key === k.key)),
+  ])
 }
 
 /** What the viewer picked, precise enough to find it again when the list is
@@ -87,6 +88,11 @@ export function findPickedTrack<T extends SubtitlePick>(tracks: ReadonlyArray<T>
     const fullKey = `ocr-${previewIndex}`
     const full = tracks.find((t) => t.key === fullKey && isPossibleOcrSource(t.source))
     if (full) return full
+    const previews = tracks.filter((t) =>
+      isPossibleOcrSource(t.source) && OPENING_OCR_KEY.exec(t.key)?.[1] === previewIndex,
+    )
+    previews.sort((a, b) => openingVersion(b.key) - openingVersion(a.key))
+    if (previews[0]) return previews[0]
   }
   const same = tracks.filter(
     (t) =>
@@ -202,7 +208,6 @@ export function pollSubtitleTracks(opts: {
     if (stopped) return
     const failed = list.failed === true
     failures = failed ? failures + 1 : 0
-    if (list.tracks.length > 0) openingPollsLeft = 0
     const again = failed ? failures < MAX_SUBTITLE_POLL_FAILURES : list.pending
     const more = again && n + 1 < MAX_SUBTITLE_POLLS
     if (more) {
@@ -219,7 +224,7 @@ export function pollSubtitleTracks(opts: {
   const schedule = (n: number) => {
     let delay = 0
     if (n > 0 && openingPollsLeft > 0 && failures === 0) {
-      // Keep looking briefly after playback starts for the first forced cue.
+      // Keep looking briefly for new forced cues while preparation is pending.
       openingPollsLeft--
       delay = 1000
     } else if (n > 0) {
