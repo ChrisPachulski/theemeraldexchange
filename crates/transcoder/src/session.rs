@@ -166,6 +166,26 @@ const QUICK_SUBTITLES_BYTES_PER_SEC: u64 = 50_000_000;
 /// evening of them.
 const MAX_IMAGE_READS: usize = 3;
 
+/// Small-file first-play OCR (`TRANSCODER_PLAY_OCR_MBPS=quick`, the default):
+/// caps the whole source file so a full film is never scanned by default.
+/// 32 MiB fits in ~1.7 s of low-priority disk reads at [`QUICK_OCR_BYTES_PER_SEC`].
+const QUICK_OCR_MAX_BYTES: u64 = 32 * 1024 * 1024;
+/// Average read rate for small-file first-play OCR.
+const QUICK_OCR_BYTES_PER_SEC: u64 = 20_000_000;
+/// Finite wall-clock bound for one quick first-play OCR task, including any
+/// wait for the single slot or for load to fall.
+const QUICK_OCR_TIMEOUT: Duration = Duration::from_secs(60);
+/// Startup quiet period applied to other playback (and to own playback in
+/// numeric MB/s mode).
+const PLAY_OCR_QUIET: Duration = Duration::from_secs(20);
+/// Cooldown before retrying a file whose first-play OCR timed out or failed
+/// transiently, so direct-play polling does not spin.
+const IMAGE_OCR_RETRY: Duration = Duration::from_secs(10 * 60);
+/// Cap on entries kept in `image_retry` so failed paths cannot grow it forever.
+const MAX_IMAGE_RETRY_ENTRIES: usize = 256;
+/// Bound on quick-mode filesystem checks so slow shares cannot stall grants.
+const QUICK_OCR_STAT_TIMEOUT: Duration = Duration::from_secs(1);
+
 /// How picture subtitles are read while somebody watches. Such a read goes over
 /// the whole file, on the disk the stream comes from.
 #[derive(Debug, Clone, Copy)]
@@ -173,24 +193,70 @@ pub struct PlayOcr {
     /// Average read rate. A 4K disc plays at about 10 MB/s and one hard disk
     /// gives 150 or more; 50 takes a third of it.
     pub bytes_per_sec: u64,
-    /// Nothing is read this long after ANY playback starts.
+    /// Nothing is read this long after playback starts.
     pub quiet: Duration,
     /// Nor while the machine's load average is at or above this.
     pub max_load: f64,
 }
 
-impl PlayOcr {
-    /// `TRANSCODER_PLAY_OCR_MBPS`: megabytes per second. Unset, `off`, `0` or
-    /// anything that is not a number leaves picture subtitles to the nightly
-    /// pass: reading a whole film from the hard disk it plays from has not been
-    /// measured, so it is the household's choice.
+/// Effective first-play picture-subtitle policy. Numeric MB/s and explicit
+/// [`SessionManager::with_play_ocr`] overrides keep uncapped whole-file
+/// behavior; `quick` (and unset) bounds file size and wall time and skips the
+/// 20 s startup quiet for its own small read while still yielding to load and
+/// other playback.
+#[derive(Debug, Clone, Copy)]
+struct PlayOcrPolicy {
+    rules: PlayOcr,
+    max_file_bytes: Option<u64>,
+    timeout: Option<Duration>,
+    skip_own_quiet: bool,
+}
+
+impl PlayOcrPolicy {
+    fn quick() -> Self {
+        PlayOcrPolicy {
+            rules: PlayOcr {
+                bytes_per_sec: QUICK_OCR_BYTES_PER_SEC,
+                quiet: PLAY_OCR_QUIET,
+                max_load: crate::subs::background::machine_threads() as f64,
+            },
+            max_file_bytes: Some(QUICK_OCR_MAX_BYTES),
+            timeout: Some(QUICK_OCR_TIMEOUT),
+            skip_own_quiet: true,
+        }
+    }
+
+    fn full(rules: PlayOcr) -> Self {
+        PlayOcrPolicy {
+            rules,
+            max_file_bytes: None,
+            timeout: None,
+            skip_own_quiet: false,
+        }
+    }
+
+    /// `TRANSCODER_PLAY_OCR_MBPS`: unset or `quick` enables bounded small-file
+    /// first-play OCR; explicit `off`, `0`, empty, or any invalid/overflowing
+    /// value leaves picture subtitles to the nightly pass; a positive integer
+    /// MB/s enables full-file first-play OCR with the 20 s startup quiet period.
     fn from_setting(setting: Option<&str>) -> Option<Self> {
-        let mbps: u64 = setting.and_then(|s| s.trim().parse().ok()).unwrap_or(0);
-        (mbps > 0).then(|| PlayOcr {
-            bytes_per_sec: mbps * 1_000_000,
-            quiet: Duration::from_secs(20),
-            max_load: crate::subs::background::machine_threads() as f64,
-        })
+        match setting.map(str::trim) {
+            None => Some(Self::quick()),
+            Some(s) if s.eq_ignore_ascii_case("quick") => Some(Self::quick()),
+            Some(s) if s.is_empty() || s.eq_ignore_ascii_case("off") => None,
+            Some(s) => {
+                let mbps: u64 = s.parse().ok()?;
+                if mbps == 0 {
+                    return None;
+                }
+                let bytes_per_sec = mbps.checked_mul(1_000_000)?;
+                Some(Self::full(PlayOcr {
+                    bytes_per_sec,
+                    quiet: PLAY_OCR_QUIET,
+                    max_load: crate::subs::background::machine_threads() as f64,
+                }))
+            }
+        }
     }
 }
 
@@ -1457,8 +1523,11 @@ pub struct SessionManager {
     image_reads: Arc<std::sync::Mutex<std::collections::HashSet<String>>>,
     /// When a viewer without a session last asked for a file's tracks.
     image_asked: Arc<std::sync::Mutex<HashMap<String, std::time::Instant>>>,
+    /// When a first-play image read last timed out or failed transiently, so
+    /// direct-play polling does not spin on a stuck or unreadable file.
+    image_retry: Arc<std::sync::Mutex<HashMap<String, std::time::Instant>>>,
     /// `None`: picture subtitles are read by the nightly pass only.
-    play_ocr: Option<PlayOcr>,
+    play_ocr: Option<PlayOcrPolicy>,
     /// The pre-encode store, when `TRANSCODER_PREENCODE_DIR` is set. `None`
     /// leaves every code path exactly as it was.
     preencode: Option<Arc<crate::preencode::Handle>>,
@@ -1503,7 +1572,8 @@ impl SessionManager {
             image_slot: Arc::new(tokio::sync::Semaphore::new(1)),
             image_reads: Arc::new(std::sync::Mutex::new(std::collections::HashSet::new())),
             image_asked: Arc::new(std::sync::Mutex::new(HashMap::new())),
-            play_ocr: PlayOcr::from_setting(
+            image_retry: Arc::new(std::sync::Mutex::new(HashMap::new())),
+            play_ocr: PlayOcrPolicy::from_setting(
                 std::env::var("TRANSCODER_PLAY_OCR_MBPS").ok().as_deref(),
             ),
             preencode: None,
@@ -3195,8 +3265,61 @@ impl SessionManager {
 
     /// Replace how picture subtitles are read during playback.
     pub fn with_play_ocr(mut self, play_ocr: Option<PlayOcr>) -> Self {
-        self.play_ocr = play_ocr;
+        self.play_ocr = play_ocr.map(PlayOcrPolicy::full);
         self
+    }
+
+    #[cfg(test)]
+    fn with_play_ocr_policy(mut self, policy: Option<PlayOcrPolicy>) -> Self {
+        self.play_ocr = policy;
+        self
+    }
+
+    fn note_image_retry(&self, path: &str) {
+        let mut retry = self.image_retry.lock().unwrap_or_else(|e| e.into_inner());
+        retry.retain(|_, at| at.elapsed() < IMAGE_OCR_RETRY);
+        if !retry.contains_key(path) && retry.len() >= MAX_IMAGE_RETRY_ENTRIES {
+            if let Some(oldest) = retry
+                .iter()
+                .min_by_key(|(_, at)| **at)
+                .map(|(k, _)| k.clone())
+            {
+                retry.remove(&oldest);
+            }
+        }
+        retry.insert(path.to_string(), std::time::Instant::now());
+    }
+
+    /// Quick-mode file gate: regular non-symlink file within `max_bytes`, and
+    /// canonical path within a canonical configured media root, bounded in time
+    /// so slow shares fail closed without stalling first-play grants.
+    async fn is_safe_quick_file(&self, path: &std::path::Path, max_bytes: u64) -> bool {
+        let roots = &self.media_roots;
+        let check = async {
+            let Ok(meta) = tokio::fs::symlink_metadata(path).await else {
+                return false;
+            };
+            if !meta.file_type().is_file() || meta.len() > max_bytes {
+                return false;
+            }
+            if roots.is_empty() {
+                return true;
+            }
+            let Ok(canon_path) = tokio::fs::canonicalize(path).await else {
+                return false;
+            };
+            for root in roots {
+                if let Ok(canon_root) = tokio::fs::canonicalize(root).await
+                    && canon_path.starts_with(&canon_root)
+                {
+                    return true;
+                }
+            }
+            false
+        };
+        tokio::time::timeout(QUICK_OCR_STAT_TIMEOUT, check)
+            .await
+            .unwrap_or(false)
     }
 
     /// Note that a viewer without a session (direct play) asked for `path`'s
@@ -3208,7 +3331,7 @@ impl SessionManager {
     }
 
     /// Whether the picture subtitles of `path` may be read right now.
-    async fn read_turn(&self, path: &str, rules: &PlayOcr) -> ReadTurn {
+    async fn read_turn(&self, path: &str, policy: &PlayOcrPolicy) -> ReadTurn {
         let direct = self
             .image_asked
             .lock()
@@ -3220,15 +3343,16 @@ impl SessionManager {
             let sessions = self.sessions.lock().await;
             (
                 sessions.values().any(|s| s.input_path == path),
-                sessions
-                    .values()
-                    .any(|s| now.saturating_sub(s.started_at) < rules.quiet.as_secs()),
+                sessions.values().any(|s| {
+                    (!policy.skip_own_quiet || s.input_path != path)
+                        && now.saturating_sub(s.started_at) < policy.rules.quiet.as_secs()
+                }),
             )
         };
         if !watched && !direct {
             return ReadTurn::Stop;
         }
-        let loaded = crate::subs::background::load().is_some_and(|l| l >= rules.max_load);
+        let loaded = crate::subs::background::load().is_some_and(|l| l >= policy.rules.max_load);
         match starting || loaded {
             true => ReadTurn::Wait,
             false => ReadTurn::Go,
@@ -3242,10 +3366,10 @@ impl SessionManager {
     ///
     /// Nothing waits for it, and it gives way to everything: one file at a
     /// time, idle CPU and disk priority, a bounded read rate, no work while the
-    /// machine is loaded or any playback is starting, and none once nobody
-    /// watches the file ([`Self::read_turn`]). Each track is cached, and
-    /// offered, as soon as it is read. Returns whether the file is being read
-    /// or waits its turn.
+    /// machine is loaded or playback is starting (small-file `quick` mode skips
+    /// the startup quiet for its own read), and none once nobody watches the
+    /// file ([`Self::read_turn`]). Each track is cached, and offered, as soon
+    /// as it is read. Returns whether the file is being read or waits its turn.
     ///
     /// [`image_streams_at_play`]: crate::subs::prepare::image_streams_at_play
     pub async fn spawn_image_subtitles(
@@ -3254,11 +3378,21 @@ impl SessionManager {
         tracks: &[media_core::models::SubtitleTrack],
         tools: Option<&crate::subs::ocr::OcrTools>,
     ) -> bool {
-        let (Some(tools), Some(rules)) = (tools, self.play_ocr) else {
+        let (Some(tools), Some(policy)) = (tools, self.play_ocr) else {
             return false;
         };
+        if !self.is_source_path_allowed(path) {
+            return false;
+        }
         let streams = crate::subs::prepare::image_streams_at_play(tracks);
-        if streams.is_empty() || !self.is_source_path_allowed(path) {
+        if streams.is_empty() {
+            return false;
+        }
+        if let Some(max_bytes) = policy.max_file_bytes
+            && !self
+                .is_safe_quick_file(std::path::Path::new(path), max_bytes)
+                .await
+        {
             return false;
         }
         let manifest = self.cached_subtitles(path).await.unwrap_or_default();
@@ -3280,6 +3414,13 @@ impl SessionManager {
             if reads.contains(path) {
                 return true;
             }
+            {
+                let mut retry = self.image_retry.lock().unwrap_or_else(|e| e.into_inner());
+                retry.retain(|_, at| at.elapsed() < IMAGE_OCR_RETRY);
+                if retry.contains_key(path) {
+                    return false;
+                }
+            }
             if reads.len() >= MAX_IMAGE_READS {
                 return false;
             }
@@ -3290,7 +3431,7 @@ impl SessionManager {
             path: path.to_string(),
         };
         let background = Arc::new(crate::subs::background::Background::new(
-            rules.bytes_per_sec,
+            policy.rules.bytes_per_sec,
         ));
         let tools = crate::subs::ocr::OcrTools {
             threads: 1,
@@ -3302,7 +3443,7 @@ impl SessionManager {
             let path = guard.path.as_str();
             let supervise = async {
                 loop {
-                    match mgr.read_turn(path, &rules).await {
+                    match mgr.read_turn(path, &policy).await {
                         ReadTurn::Go => background.pause(false),
                         ReadTurn::Wait => background.pause(true),
                         ReadTurn::Stop => break,
@@ -3310,11 +3451,25 @@ impl SessionManager {
                     tokio::time::sleep(READ_TURN_POLL).await;
                 }
             };
+            let deadline = async {
+                match policy.timeout {
+                    Some(limit) => tokio::time::sleep(limit).await,
+                    None => std::future::pending::<()>().await,
+                }
+            };
             // Dropping the read kills its process, wherever it was.
             tokio::select! {
-                () = mgr.read_images(path, &unread, &tools) => {}
+                failed = mgr.read_images(path, &unread, &tools, policy.max_file_bytes) => {
+                    if failed {
+                        mgr.note_image_retry(path);
+                    }
+                }
                 () = supervise => {
                     tracing::debug!(path, "nobody watches; picture subtitles left for later");
+                }
+                () = deadline => {
+                    mgr.note_image_retry(path);
+                    tracing::debug!(path, "quick picture subtitles timed out; left for later");
                 }
             }
         });
@@ -3326,16 +3481,23 @@ impl SessionManager {
         path: &str,
         unread: &[media_core::models::SubtitleTrack],
         tools: &crate::subs::ocr::OcrTools,
-    ) {
+        max_file_bytes: Option<u64>,
+    ) -> bool {
         let source = std::path::Path::new(path);
         let Ok(_slot) = self.image_slot.clone().acquire_owned().await else {
-            return;
+            return false;
         };
+        if let Some(max_bytes) = max_file_bytes
+            && !self.is_safe_quick_file(source, max_bytes).await
+        {
+            return false;
+        }
         let Some(made_from) = crate::subcache::source_identity(source).await else {
-            return;
+            return false;
         };
         let cache_root = self.subtitle_cache_root();
         let reader = crate::subs::prepare::ImageReader::open(tools, source, unread).await;
+        let mut any_failed = false;
         for stream in unread {
             let (track, failed) = reader.read(stream).await;
             // Cached even when nothing could be read from it, so the next play
@@ -3347,8 +3509,11 @@ impl SessionManager {
                     rule: 0,
                 };
                 crate::subcache::merge_manifest(&cache_root, source, read, made_from).await;
+            } else {
+                any_failed = true;
             }
         }
+        any_failed
     }
 
     /// The file of the ready subtitle track `key` of session `id`. `None` for
@@ -9281,12 +9446,245 @@ mod tests {
     }
 
     #[test]
-    fn picture_subtitles_are_read_during_playback_only_when_asked_for() {
-        for off in [None, Some(""), Some("off"), Some("0"), Some("fast")] {
-            assert!(PlayOcr::from_setting(off).is_none(), "{off:?}");
+    fn play_ocr_setting_defaults_to_quick_and_bounds_numeric_overflow() {
+        for quick in [None, Some("quick"), Some(" QUICK ")] {
+            let p = PlayOcrPolicy::from_setting(quick).expect("quick default");
+            assert_eq!(
+                (
+                    p.rules.bytes_per_sec,
+                    p.rules.quiet,
+                    p.max_file_bytes,
+                    p.timeout,
+                    p.skip_own_quiet
+                ),
+                (
+                    QUICK_OCR_BYTES_PER_SEC,
+                    PLAY_OCR_QUIET,
+                    Some(QUICK_OCR_MAX_BYTES),
+                    Some(QUICK_OCR_TIMEOUT),
+                    true
+                )
+            );
         }
-        let rules = PlayOcr::from_setting(Some(" 50 ")).unwrap();
-        assert_eq!(rules.bytes_per_sec, 50_000_000);
+        let overflow = (u64::MAX / 1_000_000 + 1).to_string();
+        let max = u64::MAX.to_string();
+        for off in [
+            "", "   ", "off", "OFF", "0", "fast", "-5", "1.5", &overflow, &max,
+        ] {
+            assert!(PlayOcrPolicy::from_setting(Some(off)).is_none(), "{off}");
+        }
+        let n = PlayOcrPolicy::from_setting(Some(" 50 ")).unwrap();
+        assert_eq!(
+            (
+                n.rules.bytes_per_sec,
+                n.rules.quiet,
+                n.max_file_bytes,
+                n.timeout,
+                n.skip_own_quiet
+            ),
+            (50_000_000, PLAY_OCR_QUIET, None, None, false)
+        );
+    }
+
+    fn ocr_stub(
+        tmp: &tempfile::TempDir,
+        ffmpeg_body: &str,
+    ) -> (crate::subs::ocr::OcrTools, PathBuf) {
+        let log = tmp.path().join("ocr_log");
+        let ffmpeg = tmp.path().join("ocr_ffmpeg_stub.sh");
+        let tesseract = tmp.path().join("ocr_tesseract_stub.sh");
+        std::fs::write(
+            &ffmpeg,
+            format!("#!/bin/sh\necho x >> '{}'\n{ffmpeg_body}\n", log.display()),
+        )
+        .unwrap();
+        std::fs::write(
+            &tesseract,
+            "#!/bin/sh\ncase \" $* \" in *\" --list-langs \"*) printf 'List of available languages (1):\\neng\\n'; exit 0;; esac\nexit 1\n",
+        )
+        .unwrap();
+        for bin in [&ffmpeg, &tesseract] {
+            std::fs::set_permissions(bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        (
+            crate::subs::ocr::OcrTools {
+                ffmpeg_bin: ffmpeg.to_string_lossy().into_owned(),
+                tesseract_bin: Some(tesseract.to_string_lossy().into_owned()),
+                threads: 1,
+                background: None,
+            },
+            log,
+        )
+    }
+
+    #[tokio::test]
+    async fn quick_ocr_enforces_size_cap_roots_symlinks_regular_files_and_overrides() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("media");
+        let outside_dir = tmp.path().join("outside_dir");
+        std::fs::create_dir_all(root.join("subdir")).unwrap();
+        std::fs::create_dir_all(&outside_dir).unwrap();
+        let sized = |name: &str, len: u64| {
+            let p = root.join(name);
+            std::fs::File::create(&p).unwrap().set_len(len).unwrap();
+            p.to_string_lossy().into_owned()
+        };
+        let at_cap = sized("edge.mkv", QUICK_OCR_MAX_BYTES);
+        let over_cap = sized("film.mkv", QUICK_OCR_MAX_BYTES + 1);
+        let outside_path = tmp.path().join("outside.mkv");
+        std::fs::write(&outside_path, b"small").unwrap();
+        let outside = outside_path.to_string_lossy().into_owned();
+        let dir = root.join("subdir").to_string_lossy().into_owned();
+        let file_link_path = root.join("link.mkv");
+        std::os::unix::fs::symlink(&at_cap, &file_link_path).unwrap();
+        let file_link = file_link_path.to_string_lossy().into_owned();
+        std::fs::write(outside_dir.join("escape.mkv"), b"small").unwrap();
+        std::os::unix::fs::symlink(&outside_dir, root.join("escape_dir")).unwrap();
+        let dir_escape = root
+            .join("escape_dir/escape.mkv")
+            .to_string_lossy()
+            .into_owned();
+
+        let (tools, log) = ocr_stub(&tmp, "exit 1");
+        let tracks = [media_core::models::SubtitleTrack {
+            index: 2,
+            codec: Some("hdmv_pgs_subtitle".into()),
+            language: Some("eng".into()),
+            title: None,
+            forced: false,
+        }];
+        let mut quick = PlayOcrPolicy::quick();
+        quick.rules.max_load = f64::INFINITY;
+        let mgr = manager_with_stub(&tmp, write_stub(tmp.path(), "run"))
+            .with_media_roots(vec![root])
+            .with_play_ocr_policy(Some(quick));
+        for p in [&over_cap, &dir, &outside, &file_link, &dir_escape] {
+            mgr.direct_viewer_asked(p);
+            assert!(
+                !mgr.spawn_image_subtitles(p, &tracks, Some(&tools)).await,
+                "{p}"
+            );
+        }
+        assert!(!log.exists(), "rejected files must never launch OCR");
+        let disabled = mgr.clone().with_play_ocr(None);
+        disabled.direct_viewer_asked(&at_cap);
+        assert!(
+            !disabled
+                .spawn_image_subtitles(&at_cap, &tracks, Some(&tools))
+                .await
+        );
+
+        mgr.direct_viewer_asked(&at_cap);
+        assert!(
+            mgr.spawn_image_subtitles(&at_cap, &tracks, Some(&tools))
+                .await
+        );
+        wait_for(|| !mgr.image_subtitles_running(&at_cap)).await;
+        assert!(log.exists(), "at-cap regular file should invoke ffmpeg OCR");
+        assert!(
+            mgr.cached_subtitles(&at_cap).await.is_none(),
+            "transient extraction failure must not be cached"
+        );
+        assert!(
+            !mgr.spawn_image_subtitles(&at_cap, &tracks, Some(&tools))
+                .await,
+            "transient failure must enter retry cooldown"
+        );
+
+        let full = mgr.with_play_ocr(Some(PlayOcr {
+            bytes_per_sec: 50_000_000,
+            quiet: Duration::ZERO,
+            max_load: f64::INFINITY,
+        }));
+        full.direct_viewer_asked(&over_cap);
+        assert!(
+            full.spawn_image_subtitles(&over_cap, &tracks, Some(&tools))
+                .await
+        );
+        wait_for(|| !full.image_subtitles_running(&over_cap)).await;
+        assert!(
+            full.cached_subtitles(&over_cap).await.is_none(),
+            "transient failure in full mode must not be cached"
+        );
+    }
+
+    #[tokio::test]
+    async fn quick_ocr_skips_own_quiet_yields_to_other_or_load_and_times_out_cleanly() {
+        let tmp = tempfile::tempdir().unwrap();
+        let clip = tmp.path().join("clip.mkv");
+        let other = tmp.path().join("other.mkv");
+        std::fs::write(&clip, b"small").unwrap();
+        std::fs::write(&other, b"small").unwrap();
+        let (clip_s, other_s) = (
+            clip.to_string_lossy().into_owned(),
+            other.to_string_lossy().into_owned(),
+        );
+        let mut quick = PlayOcrPolicy::quick();
+        quick.rules.max_load = f64::INFINITY;
+        let mgr = manager_with_stub(&tmp, write_stub(tmp.path(), "run"));
+        let sid1 = mgr.start(opts(&clip_s)).await.unwrap();
+        assert_eq!(mgr.read_turn(&clip_s, &quick).await, ReadTurn::Go);
+        assert_eq!(
+            mgr.read_turn(&clip_s, &PlayOcrPolicy::full(quick.rules))
+                .await,
+            ReadTurn::Wait
+        );
+        let sid2 = mgr
+            .start(StartOpts {
+                media_id: 8,
+                ..opts(&other_s)
+            })
+            .await
+            .unwrap();
+        assert_eq!(mgr.read_turn(&clip_s, &quick).await, ReadTurn::Wait);
+        mgr.stop(&sid2).await;
+
+        let (tools, log) = ocr_stub(&tmp, "exec sleep 30");
+        let tracks = [media_core::models::SubtitleTrack {
+            index: 2,
+            codec: Some("hdmv_pgs_subtitle".into()),
+            language: Some("eng".into()),
+            title: None,
+            forced: false,
+        }];
+        let mut loaded = PlayOcrPolicy::quick();
+        loaded.rules.max_load = -1.0;
+        loaded.timeout = Some(Duration::from_millis(150));
+        let mgr_loaded = mgr.clone().with_play_ocr_policy(Some(loaded));
+        assert!(
+            mgr_loaded
+                .spawn_image_subtitles(&clip_s, &tracks, Some(&tools))
+                .await
+        );
+        mgr_loaded.direct_viewer_asked(&clip_s);
+        assert!(
+            mgr_loaded
+                .spawn_image_subtitles(&clip_s, &tracks, Some(&tools))
+                .await
+        );
+        wait_for(|| !mgr_loaded.image_subtitles_running(&clip_s)).await;
+        assert!(
+            !log.exists(),
+            "high load must pause before spawning subprocesses"
+        );
+        assert!(
+            mgr_loaded.cached_subtitles(&clip_s).await.is_none(),
+            "timed-out quick OCR must not publish cache"
+        );
+        assert!(
+            !mgr_loaded
+                .spawn_image_subtitles(&clip_s, &tracks, Some(&tools))
+                .await,
+            "timed-out file must stay in retry cooldown"
+        );
+        for i in 0..=MAX_IMAGE_RETRY_ENTRIES + 4 {
+            mgr_loaded.note_image_retry(&format!("/f/{i}.mkv"));
+        }
+        assert_eq!(
+            mgr_loaded.image_retry.lock().unwrap().len(),
+            MAX_IMAGE_RETRY_ENTRIES
+        );
+        mgr.stop(&sid1).await;
     }
 
     fn text_stream(index: i64) -> TextStream {

@@ -105,14 +105,14 @@ services:
       TRANSCODER_HDR_MASTER: "${TRANSCODER_HDR_MASTER:-1}"
       TRANSCODER_DV_PASSTHROUGH: "${TRANSCODER_DV_PASSTHROUGH:-1}"
       TRANSCODER_REENCODE_CODECS: "${TRANSCODER_REENCODE_CODECS:-h264}"
-      # Scheduled preparation and first-play OCR are separate opt-ins.
+      # Scheduled preparation is opt-in. First-play OCR defaults to small files (quick), use off to disable or a MB/s limit for full files.
       MEDIA_SUBTITLE_WINDOW: "${MEDIA_SUBTITLE_WINDOW:-}"
       TZ: "${TZ:-UTC}"
       MEDIA_SUBTITLE_LANGUAGES: "${SUBTITLE_LANGUAGES:-eng}"
       TRANSCODER_SUBTITLE_LANGUAGES: "${SUBTITLE_LANGUAGES:-eng}"
       TRANSCODER_OCR_THREADS: "${TRANSCODER_OCR_THREADS:-2}"
       TRANSCODER_SUBCACHE_MAX_MB: "${TRANSCODER_SUBCACHE_MAX_MB:-4096}"
-      TRANSCODER_PLAY_OCR_MBPS: "${TRANSCODER_PLAY_OCR_MBPS:-off}"
+      TRANSCODER_PLAY_OCR_MBPS: "${TRANSCODER_PLAY_OCR_MBPS:-quick}"
       # Live TV (your Xtream/IPTV provider) + DVR — hidden when unset
       XTREAM_HOST: "${XTREAM_HOST:-}"
       XTREAM_USERNAME: "${XTREAM_USERNAME:-}"
