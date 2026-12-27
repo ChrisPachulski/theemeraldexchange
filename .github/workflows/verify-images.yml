@@ -9,7 +9,8 @@
 # self-host quickstart promises.
 #
 # Runs automatically after every successful publish-images run, and on
-# demand (workflow_dispatch) with a tag to verify.
+# demand (workflow_dispatch) with a tag to verify. A manual run for latest
+# also installs both public layouts on separate clean runners.
 
 name: verify-images
 
@@ -59,6 +60,7 @@ jobs:
 
       - name: Backend boots bare and serves the SPA
         run: |
+          set -euo pipefail
           B="${{ steps.img.outputs.base }}"
           secret() { head -c 48 /dev/urandom | base64 | tr -d '\n'; }
           docker run -d --name backend --network host \
@@ -69,18 +71,59 @@ jobs:
             -e INTERNAL_PRINCIPAL_SECRET="$(secret)" \
             "$B-backend:$TAG"
           for i in $(seq 1 60); do
-            curl -fsS http://127.0.0.1:3001/api/health && break || sleep 2
-            [ "$i" = 60 ] && { docker logs backend; exit 1; }
+            if curl -fsS --max-time 5 -o /dev/null http://127.0.0.1:3001/api/health; then break; fi
+            if [ "$i" = 60 ]; then docker inspect -f 'backend status={{.State.Status}} exit={{.State.ExitCode}}' backend >&2 || true; exit 1; fi
+            sleep 2
           done
-          # In-container arch is the matrix arch (manifest resolved correctly)
           docker exec backend uname -m
-          # The Rust gateway, no Node runtime in the image.
-          ! docker exec backend sh -c 'command -v node'
-          # Self-host contract on this arch: SPA HTML same-origin, the sign-in
-          # method list, and a typed 503 for an unconfigured integration.
-          curl -fsS http://127.0.0.1:3001/ | grep -qi '<!doctype html'
-          curl -fsS http://127.0.0.1:3001/api/auth/methods | grep -q '"workos":false'
-          test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:3001/api/telemetry/config)" = "503"
+          if docker exec backend sh -c 'command -v node' >/dev/null 2>&1; then echo "unexpected node runtime in backend" >&2; exit 1; fi
+          python3 - <<'PY'
+          import http.client, json, secrets, subprocess
+
+          ORIGIN = "http://127.0.0.1:3001"
+          def check(path, expected, field=None, value=None, body=None, substr=None, timeout=10):
+              method = "POST" if body is not None else "GET"
+              headers = {"Origin": ORIGIN, "Content-Type": "application/json"} if body is not None else {}
+              payload = json.dumps(body).encode("utf-8") if body is not None else None
+              conn = http.client.HTTPConnection("127.0.0.1", 3001, timeout=timeout)
+              try:
+                  conn.request(method, path, body=payload, headers=headers)
+                  resp = conn.getresponse()
+                  raw, status = resp.read(), resp.status
+              except (OSError, http.client.HTTPException) as exc:
+                  raise SystemExit(f"{method} {path}: {type(exc).__name__}")
+              finally:
+                  conn.close()
+              allowed = (expected,) if isinstance(expected, int) else expected
+              if status not in allowed:
+                  raise SystemExit(f"{method} {path}: expected HTTP {expected}, got {status}")
+              if substr is not None and substr not in raw.decode("utf-8", errors="replace").lower():
+                  raise SystemExit(f"{method} {path}: missing {substr!r} (HTTP {status})")
+              if field is not None:
+                  try:
+                      data = json.loads(raw.decode("utf-8"))
+                  except (UnicodeDecodeError, ValueError):
+                      raise SystemExit(f"{method} {path}: invalid JSON (HTTP {status})")
+                  if not isinstance(data, dict) or field not in data:
+                      raise SystemExit(f"{method} {path}: missing JSON field {field!r} (HTTP {status})")
+                  actual = data[field]
+                  ok = (actual is value) if isinstance(value, bool) else (actual == value)
+                  if not ok:
+                      raise SystemExit(f"{method} {path}: expected {field}={value!r} (HTTP {status})")
+
+          check("/api/setup/status", 200, "claimed", False)
+          check("/api/auth/methods", 503, "error", "server_unclaimed")
+          check("/api/telemetry/config", 503, "error", "server_unclaimed")
+          proc = subprocess.run(["docker", "exec", "backend", "cat", "/app/data/claim-code"], capture_output=True, text=True, timeout=10)
+          code = proc.stdout.strip() if proc.returncode == 0 else ""
+          if not code:
+              raise SystemExit(f"read /app/data/claim-code failed (exit {proc.returncode})")
+          check("/api/setup/claim", (200, 201, 204), body={"code": code, "username": "release-smoke", "password": "Aa1!" + secrets.token_urlsafe(24)}, timeout=30)
+          check("/api/setup/status", 200, "claimed", True)
+          check("/", 200, substr="<!doctype html")
+          check("/api/auth/methods", 200, "workos", False)
+          check("/api/telemetry/config", 503, "error", "telemetry_not_configured")
+          PY
           echo "backend ✓"
 
       - name: media-core boots and answers /health
@@ -143,3 +186,70 @@ jobs:
           docker exec recommender ls /srv/minilm/model.safetensors
           ! docker exec recommender sh -c 'command -v python3 || command -v python'
           echo "recommender ✓"
+
+  # Manual, independent public install checks on clean machines.
+  public-install:
+    if: github.event_name == 'workflow_dispatch' && inputs.tag == 'latest'
+    permissions: {}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        bundle: [one, services]
+    steps:
+      - name: Verify public latest install (${{ matrix.bundle }})
+        shell: bash
+        env:
+          BUNDLE: ${{ matrix.bundle }}
+        run: |
+          set -euo pipefail
+          fail() { echo "$1" >&2; exit 1; }
+          fetch() { curl -fsSL --retry 4 --retry-all-errors --max-time 90 "$1" -o "$2"; }
+          repo=ChrisPachulski/theemeraldexchange; rel="https://github.com/$repo/releases/latest/download"
+          case "$BUNDLE" in
+            one) file=docker-compose.one.yml; expect_svcs=emerald ;;
+            services) file=docker-compose.yml; expect_svcs=backend,iptv,media-core,recommender,transcoder; export EMERALD_BUNDLE=services ;;
+            *) fail "Unknown bundle: $BUNDLE" ;;
+          esac
+          work=$(mktemp -d); media="$work/my media"
+          export HOME="$work/home" DOCKER_CONFIG="$work/docker"
+          export COMPOSE_PROJECT_NAME="emerald-public-${BUNDLE}-$$" EMERALD_UPDATER_PROJECT="emerald-public-updater-${BUNDLE}-$$"
+          cleanup() {
+            [[ -f "$work/emerald/docker-compose.updater.yml" ]] && docker compose -f "$work/emerald/docker-compose.updater.yml" -p "$EMERALD_UPDATER_PROJECT" down -v >/dev/null 2>&1 || true
+            [[ -f "$work/emerald/$file" ]] && docker compose -f "$work/emerald/$file" -p "$COMPOSE_PROJECT_NAME" down -v >/dev/null 2>&1 || true
+            if [[ -n "${work:-}" && -d "$work" ]]; then rm -rf -- "$work"; fi
+          }
+          trap cleanup EXIT
+          mkdir -p "$HOME" "$DOCKER_CONFIG" "$media" "$work/emerald"
+          cd "$work/emerald"
+          fetch "https://raw.githubusercontent.com/$repo/main/selfhost/install.sh" ./install.sh
+          [[ -s ./install.sh ]] || fail "Downloaded install.sh is empty"
+          sh ./install.sh "$media" >"$work/install.log" 2>&1 || fail "Public install failed ($BUNDLE)"
+          [[ -f .env && "$(stat -c '%a' .env)" == "600" ]] || fail ".env missing or mode != 600"
+          grep -q '^Make yourself the owner:' "$work/install.log" || fail "Missing owner claim instructions"
+          port=$(sed -n 's/^EMERALD_PORT=//p' .env | tail -n1 | tr -d "\"'\r ")
+          [[ "${port:-3001}" =~ ^[0-9]+$ ]] || fail "Invalid EMERALD_PORT"
+          base="http://127.0.0.1:${port:-3001}"
+          curl -fs --retry 10 --retry-delay 2 --retry-connrefused --max-time 15 "$base/api/health" -o "$work/health" 2>/dev/null && [[ -s "$work/health" ]] || fail "/api/health failed"
+          updater_svcs=$(docker compose -f docker-compose.updater.yml -p "$EMERALD_UPDATER_PROJECT" ps --status running --services)
+          grep -qx 'updater' <<<"$updater_svcs" || fail "Updater service not running"
+          app_svcs=$(docker compose -f "$file" -p "$COMPOSE_PROJECT_NAME" ps --status running --services | LC_ALL=C sort | paste -sd, -)
+          [[ "$app_svcs" == "$expect_svcs" ]] || fail "Services mismatch: got '${app_svcs:-none}', want '$expect_svcs'"
+          curl -fs --max-time 15 "$base/api/setup/status" -o "$work/setup.json" 2>/dev/null && jq -e '.claimed == false' "$work/setup.json" >/dev/null 2>&1 || fail "/api/setup/status claimed != false"
+          curl -fsL --max-time 15 "$base/" -o "$work/index.html" 2>/dev/null && grep -qi '<!doctype html' "$work/index.html" && grep -qi '<script' "$work/index.html" || fail "/ did not return SPA HTML"
+          fetch "$rel/release-manifest.json" "$work/release-manifest.json"
+          curl -fs --max-time 15 "$base/api/version" -o "$work/version.json" 2>/dev/null && jq -e --slurpfile m "$work/release-manifest.json" \
+            '(.release | type == "string") and ($m[0].version | type == "string" and length > 0) and .release == ("v" + $m[0].version)' "$work/version.json" >/dev/null 2>&1 || fail "/api/version mismatch"
+          jq -er --arg compose "$file" --arg bundle "$BUNDLE" '
+            if (.artifacts | type == "array" and length > 0 and all(.[]; type == "object" and (.name | type) == "string")) then . else error("bad artifacts") end
+            | (.artifacts | sort_by(.name)) as $arts
+            | if ($arts | map(.name) | length) != ($arts | map(.name) | unique | length) then error("duplicate artifact") else . end
+            | ($arts | map({key: .name, value: .sha256}) | from_entries) as $by
+            | ([$compose, "env.example", "docker-compose.updater.yml"] + (if $bundle == "services" then ["tailscale-serve.json"] else [] end) + ["release-signing.pub"])[]
+            | . as $a | if ($by[$a] | type == "string" and test("^[0-9a-fA-F]{64}$")) then "\($by[$a])  \(if $a == "env.example" then ".env.example" else $a end)" else error("bad digest") end
+          ' "$work/release-manifest.json" >"$work/expected.sha256"
+          sha256sum -c --status "$work/expected.sha256" || fail "Installed asset digest mismatch"
+          version=$(jq -er '.version' "$work/release-manifest.json"); git_sha=$(jq -er '.git_sha | select(test("^[a-f0-9]{40}$"))' "$work/release-manifest.json")
+          manifest_sha=$(sha256sum "$work/release-manifest.json" | awk '{print $1}')
+          printf 'Public install OK: version=v%s git_sha=%s manifest_sha256=%s layout=%s\n' "$version" "$git_sha" "$manifest_sha" "$BUNDLE"
