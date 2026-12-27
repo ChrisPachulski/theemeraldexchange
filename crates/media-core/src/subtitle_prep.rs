@@ -262,7 +262,7 @@ pub enum PrepareFailure {
     /// About this file; recorded and not retried until the file changes.
     File(String),
     /// The transcoder took the file and did not finish: an error of its own, or
-    /// it died. Counted against the file; [`MAX_BROKEN`] in a row end the pass.
+    /// it died. Counted against the file; `MAX_BROKEN` in a row end the pass.
     Broken(String),
     /// The file was replaced meanwhile: the scanner's to index first.
     Changed,

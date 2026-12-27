@@ -4,7 +4,7 @@
 //! Handles the common real-world shapes: `Movie Title (2021).mkv`,
 //! `Movie.Title.2021.1080p.BluRay.x264.mkv`, `Show Name - S02E05 - Title.mkv`,
 //! `Show.Name.S02E05.720p.mkv`, `Show 2x05.mkv`. Strips scene/quality/codec
-//! noise via [`strip_tags`], extracts a movie year as the *last* plausible
+//! noise via `strip_tags`, extracts a movie year as the *last* plausible
 //! 1900–2099 token (so a leading-numeric title like `1917` is not eaten),
 //! exposes a canonical [`normalize_show_name`] dedup key, and is library-root
 //! aware via [`classify`]: a file under a `Shows` root never becomes a movie
@@ -97,8 +97,8 @@ fn leading_episode_re() -> &'static Regex {
 }
 
 /// An absolute (series-wide) number after a dash, the anime release form:
-/// "One Piece - 517 [1080p]", "Dragonball.Z.-.038.-.1080p",
-/// "[Group] My Hero Academia - 01v2 - Title".
+/// `"One Piece - 517 [1080p]"`, "Dragonball.Z.-.038.-.1080p",
+/// `"[Group] My Hero Academia - 01v2 - Title"`.
 fn absolute_re() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| {
@@ -201,10 +201,10 @@ fn clean(text: &str) -> String {
     out
 }
 
-/// Drop a leading release-group tag ("[Sokudo] Land of the Lustrous" ->
+/// Drop a leading release-group tag (`"[Sokudo] Land of the Lustrous"` ->
 /// "Land of the Lustrous"); trimming only its "[" left "Sokudo] Land of the
 /// Lustrous", a name no TMDB search matches. Kept when nothing with a letter
-/// would remain ("[REC] 2").
+/// would remain (`"[REC] 2"`).
 fn strip_leading_group(text: &str) -> &str {
     let Some(rest) = text.strip_prefix('[') else {
         return text;
@@ -646,7 +646,7 @@ fn split_pack_name(cleaned: &str) -> Option<(String, i64)> {
 }
 
 /// The series-wide episode number a file is named by ("One Piece - 517
-/// [1080p]", "[ZetaRebel] My Hero Academia - 01v2 - Title"): `Some` only
+/// `[1080p]`", `"[ZetaRebel] My Hero Academia - 01v2 - Title"`): `Some` only
 /// for a name with no season marker that reads as an absolute number.
 pub fn absolute_number(name: &str) -> Option<i64> {
     match other_numbering(strip_extension(name))? {
@@ -704,11 +704,11 @@ pub fn is_season_pack_folder(name: &str) -> bool {
 
 /// Root-aware classification. The library root is authoritative for kind:
 /// - `Shows`: parse `SxxExx`/`NxNN`; on a miss read the other numberings
-///   ([`other_numbering`]: a bare "S01E02 - Title", "S1 EP10", "Show.E02",
+///   (`other_numbering`: a bare "S01E02 - Title", "S1 EP10", "Show.E02",
 ///   "Show - 517"), with the show from the folder, and emit an `Episode`
 ///   (season/episode 0 when no number resolves), or `Unknown` — but NEVER a
 ///   `Movie`. A name in which none of those reads a number at all is read
-///   once more by the path parser ([`reparsed_episode`]).
+///   once more by the path parser (`reparsed_episode`).
 /// - `Movies`: emit `Movie{title,year}` and NEVER an `Episode`, even when a
 ///   spurious `SxxExx` is present in the name.
 /// - `Auto`: identical to [`parse_filename`].
@@ -730,7 +730,7 @@ pub fn classify_with(
 }
 
 /// [`classify`] without the path parser's second reading
-/// ([`reparsed_episode`]): what a name parsed to before that reading
+/// (`reparsed_episode`): what a name parsed to before that reading
 /// existed. The scanner files a name by it wherever the second reading may
 /// not act (a file that already holds a numbered slot, a show an admin
 /// bound), and its passes that place unnumbered files through TMDB take

@@ -90,7 +90,7 @@ impl AppState {
 }
 
 /// The routes are data ([`IPTV_ROUTES`], which the gateway also allow-lists
-/// from): a new route needs an entry there, an arm in [`handler`] and a
+/// from): a new route needs an entry there, an arm in `handler` and a
 /// gateway policy, or the build fails.
 pub fn router(state: AppState) -> Router {
     let public = |r: &&'static Route<IptvRoute>| matches!(r.id, IptvRoute::Healthz);

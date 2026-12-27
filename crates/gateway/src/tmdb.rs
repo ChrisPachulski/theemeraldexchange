@@ -409,7 +409,7 @@ const STILLS_TTL: std::time::Duration = std::time::Duration::from_secs(3 * 60 * 
 /// few hundred shows).
 const STILLS_MAX: usize = 4096;
 
-/// A string-keyed map whose entries expire after [`STILLS_TTL`].
+/// A string-keyed map whose entries expire after `STILLS_TTL`.
 pub struct TtlMap<V> {
     entries: std::sync::Mutex<HashMap<String, (V, std::time::Instant)>>,
 }
@@ -439,10 +439,10 @@ impl<V: Clone> TtlMap<V> {
     }
 }
 
-/// /api/tmdb/stills' caches: each answer by "<tvdb id>:<season>", and each
+/// /api/tmdb/stills' caches: each answer by `"<tvdb id>:<season>"`, and each
 /// series' TVDB order by TMDB series id (one listing and one group request
 /// per series, whichever season is asked); /art's and /reviews' answers by
-/// "<movie|tv>:<tmdb id>". Failures are never kept.
+/// `"<movie|tv>:<tmdb id>"`. Failures are never kept.
 #[derive(Default)]
 pub struct StillsCache {
     seasons: TtlMap<Value>,
@@ -1391,7 +1391,7 @@ fn first_value(headers: &HeaderMap, name: impl header::AsHeaderName) -> String {
 }
 
 /// Exactly an allowed origin's host, or a subdomain of one (the API lives at
-/// api.<spa-domain>). A malformed allowlist entry never matches.
+/// `api.<spa-domain>`). A malformed allowlist entry never matches.
 fn allowed_host(host: &str, allowed: &[String]) -> bool {
     let lower = host.to_ascii_lowercase();
     let hostname = match lower.rsplit_once(':') {

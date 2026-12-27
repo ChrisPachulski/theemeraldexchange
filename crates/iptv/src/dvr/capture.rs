@@ -262,7 +262,7 @@ const LATE_START_MS: i64 = 4_000;
 #[derive(Clone)]
 pub struct FfmpegRecorder(Arc<Shared>);
 
-/// Where a capture's bytes come from. None only in tests ([`Tuning::no_tuner`]).
+/// Where a capture's bytes come from. None only in tests (`Tuning::no_tuner`).
 type Feed = Option<HubFeed>;
 
 /// One reader for the whole window, whatever happens to ffmpeg or to the

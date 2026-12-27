@@ -5,9 +5,9 @@
 //!
 //! An ffmpeg that dies inside the window (killed, crashed, upstream dropped)
 //! does not end the recording: the row stays `recording`, the slot is given
-//! back, and a later tick dials again after a growing delay ([`retry_delay`],
-//! at most [`MAX_DEATHS`] short-lived runs in a row). The new ffmpeg appends
-//! to the same file on the same timeline ([`resume_point`]).
+//! back, and a later tick dials again after a growing delay (`retry_delay`,
+//! at most `MAX_DEATHS` short-lived runs in a row). The new ffmpeg appends
+//! to the same file on the same timeline (`resume_point`).
 
 use std::collections::{HashMap, HashSet};
 use std::io::SeekFrom;

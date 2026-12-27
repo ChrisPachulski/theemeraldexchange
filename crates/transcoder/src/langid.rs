@@ -11,7 +11,7 @@
 //! audio stream when none is marked default), cut [`WINDOWS`] windows of up to
 //! [`WINDOW_MS`] at 25 %, 50 % and 75 % of the runtime to 16 kHz mono WAV in
 //! the temp dir, and run language detection (`-l auto -dl`) on each. Both
-//! children run at `nice 19`, whisper with [`LangId::threads`] threads, and one
+//! children run at `nice 19`, whisper with `LangId::threads` threads, and one
 //! request at a time: a second concurrent request gets 503 `langid_busy`.
 //! Peak memory measured for the base model: about 350 MB.
 

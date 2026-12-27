@@ -145,7 +145,7 @@ impl SessionManager {
     /// Gated identically to [`vod_manifest`](Self::vod_manifest)'s re-encode
     /// branch: only a RE-ENCODE session gets uniform, keyframe-aligned segments
     /// and a thumbnail rendition (the sampling pass in
-    /// [`spawn_trickplay_thumbs`](Self::spawn_trickplay_thumbs) runs on the same
+    /// `spawn_trickplay_thumbs` runs on the same
     /// gate). The env flag itself is checked in the route so this stays a pure
     /// data transform. `RESOLUTION` is omitted rather than fabricated (the source
     /// aspect isn't carried here); the variant plays fine without it.

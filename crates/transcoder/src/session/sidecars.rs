@@ -7,7 +7,7 @@ impl SessionManager {
     /// only), or `None` on the same gate as [`trickplay_master`](Self::trickplay_master).
     /// Pure function of the known duration — the thumbnail segments it lists are
     /// produced asynchronously by the sampling pass and 404 gracefully until
-    /// written (see [`crate::trickplay::iframe_playlist`]).
+    /// written (see `crate::trickplay::iframe_playlist`).
     pub async fn trickplay_iframe(&self, id: &str) -> Option<String> {
         let duration = {
             let guard = self.sessions.lock().await;
@@ -164,7 +164,7 @@ impl SessionManager {
     }
 
     /// The alternate-audio MASTER for an `alt_audio` (hls.js) session (see
-    /// [`crate::trickplay::audio_master`]), or `None` when the session is
+    /// `crate::trickplay::audio_master`), or `None` when the session is
     /// unknown or has no web renditions — the grant then hands out the plain
     /// `index.m3u8`, exactly as without the flag.
     pub async fn web_master(&self, id: &str) -> Option<String> {
@@ -187,7 +187,7 @@ impl SessionManager {
     /// Make sure the browser JPEG for trick-play thumbnail `name`
     /// (`thumb_%05d.jpg`) exists in the session dir, converting its
     /// single-I-frame `.ts` sibling on first request (see
-    /// [`crate::trickplay::thumb_jpeg_args`]). Each thumbnail converts at most
+    /// `crate::trickplay::thumb_jpeg_args`). Each thumbnail converts at most
     /// once, so a session's total work is bounded by its thumbnail count. False
     /// for an unknown session, a non-thumbnail name, or a thumbnail the sampler
     /// hasn't written (copy-remux sessions have none).
@@ -337,7 +337,7 @@ impl SessionManager {
         }
     }
 
-    /// Spawn [`run_keyframe_warmer`] as a detached background task. Returns the
+    /// Spawn `run_keyframe_warmer` as a detached background task. Returns the
     /// handle (tests may abort it).
     pub fn spawn_keyframe_warmer(&self) -> tokio::task::JoinHandle<()> {
         let this = self.clone();
@@ -425,7 +425,7 @@ impl SessionManager {
     }
 
     /// Run one idle sweep: reap any session whose last heartbeat is older than
-    /// [`IDLE_TIMEOUT`]. Returns the ids reaped (for tests/telemetry).
+    /// `IDLE_TIMEOUT`. Returns the ids reaped (for tests/telemetry).
     pub async fn sweep_idle(&self) -> Vec<SessionId> {
         let now = now_secs();
         let stale: Vec<SessionId> = {

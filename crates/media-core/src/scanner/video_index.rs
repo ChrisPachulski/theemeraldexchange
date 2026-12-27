@@ -1268,7 +1268,7 @@ pub(super) async fn replaces_vanished_file(
 
 /// Video extensions the scanner considers. Shared so tests and the walker
 /// agree. A `.m2ts` is a whole film copied off a Blu-ray as one file; the
-/// numbered clips of a full disc copy sit under `BDMV` ([`EXTRAS_DIRS`]).
+/// numbered clips of a full disc copy sit under `BDMV` (`EXTRAS_DIRS`).
 pub const VIDEO_EXTENSIONS: &[&str] = &["mkv", "mp4", "m4v", "mov", "avi", "ts", "m2ts", "webm"];
 
 pub fn is_video_file(name: &str) -> bool {

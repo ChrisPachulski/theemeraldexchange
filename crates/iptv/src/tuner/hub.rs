@@ -7,7 +7,7 @@
 //! A hub lives exactly as long as somebody holds a shared lease on its channel
 //! (`pool::TunerPool::join`): a viewer's session, a recording, or the warmer.
 //! [`Hubs::open`] returns the running hub or starts it. When the last lease
-//! goes the hub lingers for [`GRACE`] (a new viewer or the warmer usually takes
+//! goes the hub lingers for `GRACE` (a new viewer or the warmer usually takes
 //! over within it), or closes at once when its tuner is needed.
 //!
 //! # Losing the device

@@ -20,7 +20,7 @@
 //!
 //! How the resolve-then-connect gap is closed. reqwest never resolves an
 //! IP-literal host, so the literal the URL check saw is the address dialed.
-//! For a name, the client's resolver IS the check ([`resolve::Pinned`]): it
+//! For a name, the client's resolver IS the check (`resolve::Pinned`): it
 //! looks the name up once, refuses the whole answer if any record is private,
 //! and hands hyper only the records it checked, so every connection attempt,
 //! happy-eyeballs fallbacks included, goes to a checked address. There is no

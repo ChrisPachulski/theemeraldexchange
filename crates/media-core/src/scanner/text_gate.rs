@@ -8,7 +8,7 @@
 //!   episode its text names, when that slot is free, agrees with the file's
 //!   season folder if it has one, and no admin bound the show or the file
 //!   (`shows.match_locked`, `match_overrides`). The same move
-//!   [`super::place_absolute_episodes`] makes by number, and like it the
+//!   `super::place_absolute_episodes` makes by number, and like it the
 //!   row is titled at once (one episode request);
 //! * a numbered file whose text names another episode than its slot is
 //!   FLAGGED in `episode_text_flags`, beside the duplicate gate's flags

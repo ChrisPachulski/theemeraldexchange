@@ -103,13 +103,13 @@ pub struct ShowSearch {
     pub proposed: Option<(String, TmdbMatch)>,
 }
 
-/// A film search picked both ways ([`TmdbClient::match_movie_both`]).
+/// A film search picked both ways (`TmdbClient::match_movie_both`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FilmPick {
     /// The match without the file's length: the first title-tied candidate,
     /// enriched.
     pub plain: TmdbFetch<TmdbMatch>,
-    /// The candidate the file's length picks instead ([`TmdbClient::pick_film`]),
+    /// The candidate the file's length picks instead (`TmdbClient::pick_film`),
     /// when it is another one. Unenriched.
     pub by_runtime: Option<TmdbMatch>,
 }
@@ -394,7 +394,7 @@ fn strip_trailing_country(name: &str) -> Option<(String, String)> {
 /// parsed show name. Two independent suffixes are peeled off:
 ///
 /// * a trailing **country marker** ("The Office (UK)") → an ISO 3166-1 alpha-2
-///   hint (`GB`/`US`) that [`parse_search_response_scored`] uses to break the
+///   hint (`GB`/`US`) that `parse_search_response_scored` uses to break the
 ///   same-name popularity tie toward the matching `origin_country`; and
 /// * a trailing **release year**, bare ("The American Experiment 2026") or in
 ///   Sonarr's folder style ("Lost in Space (2018)"), which TMDB's year-less TV
@@ -492,7 +492,7 @@ fn parse_search_response_scored(
 /// Every candidate of a search response tied at the best title score, in
 /// TMDB's order, after the wrong-era guard; narrowed to the ones whose
 /// `origin_country` carries `country_hint` when any of them do. Its first
-/// entry is [`parse_search_response_scored`]'s pick; a TV show pick weighs
+/// entry is `parse_search_response_scored`'s pick; a TV show pick weighs
 /// the rest against the show folder ([`crate::show_match`]). Empty when no
 /// candidate shares a non-stopword token with the query.
 fn search_pool(
@@ -1140,7 +1140,7 @@ impl TmdbClient {
         .await
     }
 
-    /// Forget everything the previous scan cached ([`ScanCache`]). The scanner
+    /// Forget everything the previous scan cached (`ScanCache`). The scanner
     /// calls it at the start of every library pass.
     pub fn begin_scan(&self) {
         if let Ok(mut cache) = self.scan_cache.lock() {
@@ -1851,7 +1851,7 @@ impl TmdbClient {
         }
     }
 
-    /// Match the show of the episode file at `file`: [`Self::pick_show`] with
+    /// Match the show of the episode file at `file`: `Self::pick_show` with
     /// its folder's evidence, enriched like [`Self::match_show`]. `stored` is
     /// the show row's current match, kept unless the folder rules it out;
     /// `siblings` the series other rows hold for files in the same folder.
@@ -2010,7 +2010,7 @@ impl TmdbClient {
     /// error (logged). On a hit, also fetches `imdb_id`.
     ///
     /// `duration_secs` is the file's probed duration, when known: it chooses
-    /// between same-name films whose runtimes differ ([`Self::pick_film`]).
+    /// between same-name films whose runtimes differ (`Self::pick_film`).
     pub async fn match_movie(
         &self,
         title: &str,
@@ -2027,7 +2027,7 @@ impl TmdbClient {
     /// scanner read as `title` and `year`. When that search completes and
     /// finds nothing (a definitive miss, never a transient failure), the
     /// film is searched once more under the title and year the path parser
-    /// reads ([`reparsed_film`]), if it reads another title. A film the
+    /// reads (`reparsed_film`), if it reads another title. A film the
     /// first search matches costs nothing more, and under
     /// [`SecondReading::Off`] nothing is searched twice.
     ///

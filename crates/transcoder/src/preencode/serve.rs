@@ -6,12 +6,12 @@
 //! differently today:
 //!
 //! * **Native (AVPlayer)** already gets the full `[0, total]` timeline with
-//!   `#EXT-X-START` at the resume point ([`crate::vod_manifest`]).
-//!   [`native_view`] is that: the entry's playlist, typed `VOD`, with
+//!   `#EXT-X-START` at the resume point (`crate::vod_manifest`).
+//!   `native_view` is that: the entry's playlist, typed `VOD`, with
 //!   `#EXT-X-START` added when the play resumes.
 //! * **Web (hls.js)** gets the raw `-ss` session: a timeline that starts at 0
 //!   = the resume point (the SPA adds the offset back for display).
-//!   [`web_view`] reproduces it without ffmpeg by listing the entry's
+//!   `web_view` reproduces it without ffmpeg by listing the entry's
 //!   segments from the one containing the resume point onward — a file-read
 //!   `-ss`. Like the live `-ss` it starts on a segment boundary at or before
 //!   the requested offset.

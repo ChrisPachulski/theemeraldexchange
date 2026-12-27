@@ -10,7 +10,7 @@
 //!
 //! The capture is a *background* use of a tuner: a viewer, a recording or a
 //! channel held warm takes it at once. A capture that lost its tuner, or got
-//! none, is tried again after [`AGAIN`].
+//! none, is tried again after `AGAIN`.
 //!
 //! Unverified on hardware: whether a real tuner's `/auto/v` stream carries
 //! the PSIP PIDs at all is not known (see `psip`). If it does not, every

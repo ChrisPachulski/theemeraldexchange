@@ -5,7 +5,7 @@
 //! <= 1999) and toward leaving a word in the soft text when unsure.
 //!
 //! Phases run in a fixed order, each consuming the tokens it understood:
-//! "like <title>" anchors, watched / owned phrases, certifications, decades,
+//! `"like <title>"` anchors, watched / owned phrases, certifications, decades,
 //! runtimes, years, people, then genres / tones / kinds / languages with
 //! negation. Whatever is left, minus filler, is the soft text.
 
@@ -100,7 +100,7 @@ pub struct Parsed {
     pub langs: Vec<&'static str>,
     pub langs_not: Vec<&'static str>,
     pub people: Vec<PersonRef>,
-    /// "like <title>" anchors; never returned themselves.
+    /// `"like <title>"` anchors; never returned themselves.
     pub like: Vec<TitleRef>,
     // ---- soft ----
     /// The request names this title: it leads when it passes the filters.

@@ -1,5 +1,5 @@
 //! Skip-marker detection: the background pass. Decodes each episode file
-//! once into a [`marker_detect`] fingerprint, judges every season that gained
+//! once into a `marker_detect` fingerprint, judges every season that gained
 //! one, and writes what it is sure of to `media_markers` with
 //! `source = 'detected'`.
 //!
@@ -8,7 +8,7 @@
 //! audio only to mono 5512 Hz PCM on one thread, streamed into the hasher
 //! and never held whole; a pause between files; it waits out a running scan;
 //! and it only ever decodes a file that has no fingerprint for the current
-//! [`marker_detect::FINGERPRINT_RULE`] or whose size or mtime changed. Past
+//! `marker_detect::FINGERPRINT_RULE` or whose size or mtime changed. Past
 //! the duplicate gate, the child also runs at nice 10.
 //!
 //! What it writes, and what it never touches: a marker a person set

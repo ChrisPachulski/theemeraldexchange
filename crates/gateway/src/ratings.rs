@@ -345,7 +345,7 @@ async fn write_cached(
 
 type Job = Shared<BoxFuture<'static, ()>>;
 
-/// One in-process queue: ids fill in arrival order, [`FILL_CONCURRENCY`] at a
+/// One in-process queue: ids fill in arrival order, `FILL_CONCURRENCY` at a
 /// time (a FIFO semaphore), each id at most once at a time.
 pub struct Ratings {
     sync_wait: Duration,

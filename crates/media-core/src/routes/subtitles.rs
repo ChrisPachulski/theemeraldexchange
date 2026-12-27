@@ -2,7 +2,7 @@
 
 use super::*;
 
-/// Longer-lived client than [`transcoder_http`]: an OpenSubtitles search +
+/// Longer-lived client than `transcoder_http`: an OpenSubtitles search +
 /// download is three sequential internet round-trips, not a LAN hop.
 /// Scoped to the configured API base, which matters twice: OpenSubtitles
 /// answers a search whose parameters are not in alphabetical order (an

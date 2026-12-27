@@ -2,7 +2,7 @@
 //! `/api/media/*` sits behind the internal-principal layer.
 //!
 //! The routes themselves are data ([`MEDIA_ROUTES`], which the gateway also
-//! allow-lists from): a new route needs an entry there, an arm in [`handler`]
+//! allow-lists from): a new route needs an entry there, an arm in `handler`
 //! and a gateway policy, or the build fails.
 //!
 //! This module owns the router assembly, the principal layer wiring, and the
@@ -403,7 +403,7 @@ fn acting_sub(
     }
 }
 
-/// Admin gate for marker writes. Mirrors [`authorize_scan`]: `Off` mode (local
+/// Admin gate for marker writes. Mirrors `authorize_scan`: `Off` mode (local
 /// dev, no auth boundary) allows; otherwise only a verified `admin` principal.
 fn require_admin(claims: &Option<InternalClaims>, mode: &PrincipalMode) -> AppResult<()> {
     if *mode == PrincipalMode::Off {

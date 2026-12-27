@@ -14,7 +14,7 @@
 //!    a loudness envelope of the chunk are written to `resume_dir` before the
 //!    next chunk starts, so a job cancelled when the night window closes loses
 //!    at most one chunk; the next call picks up where it stopped.
-//! 3. When every chunk is in, [`shape`] turns the raw segments into cues:
+//! 3. When every chunk is in, `shape` turns the raw segments into cues:
 //!    hallucinated text is dropped (bracketed sound descriptions, stock
 //!    phrases, repeated lines, text over silence, low-confidence text), long
 //!    segments are split at sentence and clause boundaries, short fragments are

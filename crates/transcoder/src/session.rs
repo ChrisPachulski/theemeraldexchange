@@ -1,6 +1,6 @@
 //! Transcode session lifecycle — a tokio port of `server/services/iptvRemux.ts`.
 //!
-//! A [`Session`] owns one ffmpeg child (`tokio::process::Command` with
+//! A `Session` owns one ffmpeg child (`tokio::process::Command` with
 //! `kill_on_drop(true)`), a per-session tmpdir holding `index.m3u8` + segments,
 //! and a supervisor task that restarts ffmpeg on unexpected exit with
 //! exponential backoff (bounded attempts). The [`SessionManager`] tracks all
@@ -91,9 +91,9 @@ static START_SEQ: AtomicU64 = AtomicU64::new(0);
 pub type SessionId = String;
 
 /// Filename of the pre-extracted sidecar WebVTT inside a session dir. Written by
-/// the one-shot extraction at start (see [`SessionManager::spawn_session_subtitles`]),
+/// the one-shot extraction at start (see `SessionManager::spawn_session_subtitles`),
 /// served by the same `{segment}` asset route as the segments, and loaded by the
-/// player as a `<track>`. Passes [`is_safe_segment_name`] (alnum + `.`).
+/// player as a `<track>`. Passes `is_safe_segment_name` (alnum + `.`).
 pub const SIDECAR_SUBTITLE_NAME: &str = "subtitles.vtt";
 
 /// The file a prepared subtitle track is published as inside a session dir
@@ -364,7 +364,7 @@ pub struct StartOpts {
     /// Source video codec (e.g. `hevc`, `h264`, `av1`) from the file's probe,
     /// used to gate the full-hardware VAAPI decode path: `-hwaccel_output_format
     /// vaapi` has NO software fallback, so we only enable it for codecs the iGPU
-    /// can decode (see [`is_vaapi_hw_decodable`]). `None` → software decode.
+    /// can decode (see `is_vaapi_hw_decodable`). `None` → software decode.
     pub source_codec: Option<String>,
     /// Source video profile (e.g. `High`, `High 10`) from the file's probe,
     /// used to keep 10-bit H.264 on the software-decode path.
@@ -388,7 +388,7 @@ pub struct StartOpts {
     /// Full source duration in seconds (from the file probe), or `None` when the
     /// probe found none. Lets native (AVPlayer) clients be served a complete VOD
     /// playlist with a finite timeline instead of the growing EVENT playlist
-    /// (which AVKit renders as a live stream). See [`crate::vod_manifest`].
+    /// (which AVKit renders as a live stream). See `crate::vod_manifest`.
     pub duration_secs: Option<i64>,
     /// The VERIFIED principal's sub from the grant request, binding the session
     /// to its creator so stop/seek/heartbeat can enforce owner-or-admin.
@@ -407,21 +407,21 @@ pub struct StartOpts {
     /// [`crate::plan::plan_sidecar_subtitle`]), or `None` when the title has no
     /// text subtitle. Drives a one-shot, detached ffmpeg pass at session start,
     /// fully decoupled from the live HLS stream (see
-    /// [`SessionManager::spawn_session_subtitles`]); the language/forced flags
+    /// `SessionManager::spawn_session_subtitles`); the language/forced flags
     /// are kept on the session so native manifests can advertise the rendition
     /// (see [`SessionManager::native_master`]).
     pub subtitle: Option<SidecarSubtitle>,
     /// EVERY text subtitle stream of the source (probe order). All of them are
     /// offered: from the subtitle cache before `start` returns when the file
     /// was prepared before, else by one detached extraction pass (see
-    /// [`SessionManager::spawn_session_subtitles`]). `subtitle` above stays
+    /// `SessionManager::spawn_session_subtitles`). `subtitle` above stays
     /// the single track older clients are told about.
     pub subtitle_tracks: Vec<TextStream>,
     /// Source audio tracks (from the file probe, in probe order) — the metadata
     /// the native master needs to NAME/tag each alternate-audio rendition. The
     /// plan's `extra_audio` carries only indices/ops; the language + title come
-    /// from here (see [`SessionManager::spawn_audio_renditions`] and
-    /// [`audio_renditions`]). Empty for a single-audio title or the web path.
+    /// from here (see `SessionManager::spawn_audio_renditions` and
+    /// `audio_renditions`). Empty for a single-audio title or the web path.
     pub audio_tracks: Vec<AudioTrack>,
 }
 
@@ -1628,7 +1628,7 @@ impl SessionManager {
     }
 
     /// Record `dir` as a recently-played source directory (newest-first, deduped,
-    /// bounded). Consumed by [`run_keyframe_warmer`] to prioritize the show the
+    /// bounded). Consumed by `run_keyframe_warmer` to prioritize the show the
     /// user is actually watching.
     async fn note_hot_dir(&self, dir: PathBuf) {
         const MAX_HOT_DIRS: usize = 12;
@@ -1640,7 +1640,7 @@ impl SessionManager {
 
     /// Restrict source media to the given root directories. Returns `self` for
     /// chaining off [`SessionManager::new`]. An empty list leaves confinement
-    /// off. Paths are compared lexically (see [`path_within_roots`]).
+    /// off. Paths are compared lexically (see `path_within_roots`).
     /// Configured source-path allow-list (empty = unconfined; see
     /// [`crate::routes::require_media_root`] for the boot-time gate).
     pub fn media_roots(&self) -> &[PathBuf] {

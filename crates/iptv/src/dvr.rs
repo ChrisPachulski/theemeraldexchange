@@ -557,7 +557,7 @@ pub async fn schedule(
 /// first minutes of a programme.
 const SOON: chrono::TimeDelta = chrono::TimeDelta::minutes(20);
 
-/// Whether a recording is running or starts within [`SOON`], read from the
+/// Whether a recording is running or starts within `SOON`, read from the
 /// database file by a process that is not the service. No file: no DVR.
 pub async fn recording_soon(db_path: &str) -> sqlx::Result<bool> {
     use sqlx::ConnectOptions;

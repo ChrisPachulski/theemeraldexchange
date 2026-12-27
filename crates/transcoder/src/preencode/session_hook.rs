@@ -106,7 +106,7 @@ impl SessionManager {
 
     /// The ffmpeg argv a live session would run for `spec` from the start of
     /// the title, writing into `out_dir`. This is the same computation as
-    /// [`SessionManager::spawn_child`] for a fresh session (`-ss` and
+    /// `SessionManager::spawn_child` for a fresh session (`-ss` and
     /// `-start_number` both 0): the worker runs it, and its hash is the store
     /// key, so a stored entry is by construction what a live session would
     /// have produced.

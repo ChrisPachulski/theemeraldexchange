@@ -2,7 +2,7 @@
 
 use super::*;
 
-/// What [`fold_stray_folder_episodes`] changed.
+/// What `fold_stray_folder_episodes` changed.
 #[derive(Debug, Default)]
 pub(super) struct StrayReport {
     pub(super) moved: usize,
@@ -32,7 +32,7 @@ pub(super) async fn fold_stray_folder_episodes(db: &Db) -> Result<StrayReport, A
     fold_stray_folder_episodes_under(db, SecondReading::Off).await
 }
 
-/// [`fold_stray_folder_episodes`] under the scan's second reading, which
+/// `fold_stray_folder_episodes` under the scan's second reading, which
 /// only [`reslot_unnumbered_episodes`] reads.
 pub(super) async fn fold_stray_folder_episodes_under(
     db: &Db,
@@ -724,7 +724,7 @@ pub(super) async fn reslot_unnumbered_episodes(
 /// The slot of a file named by a year season ("Season 2006/MythBusters -
 /// S2006E25 - Firearms Folklore", [`filename::year_season_marker`]): that
 /// episode, in the one season every numbered row of `show` in the same
-/// "Season <year>" folder has (2006's other files are S04Exx, so S04E25).
+/// `"Season <year>"` folder has (2006's other files are S04Exx, so S04E25).
 /// None when the folder is not that year's, or its rows disagree or are
 /// absent: a year with no sibling to say its season is not guessed.
 async fn year_folder_slot(

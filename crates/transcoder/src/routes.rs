@@ -149,7 +149,7 @@ const GRANT_BODY_LIMIT: usize = 12 * 1024 * 1024;
 
 /// Build the router. Public health/version; authed `/api/transcode/*`. The
 /// routes are data ([`TRANSCODE_ROUTES`], which the gateway also allow-lists
-/// from): a new route needs an entry there, an arm in [`handler`] and a
+/// from): a new route needs an entry there, an arm in `handler` and a
 /// gateway policy, or the build fails.
 pub fn router(state: AppState) -> Router {
     let public = |r: &&'static Route<TranscodeRoute>| {

@@ -116,7 +116,7 @@ pub struct TrackSummary {
     pub cues: usize,
     /// Whether a viewer can choose it.
     pub offered: bool,
-    /// Whether it carries the whole dialogue ([`is_full`]).
+    /// Whether it carries the whole dialogue (`is_full`).
     pub full: bool,
     pub sync: SyncVerdict,
 }

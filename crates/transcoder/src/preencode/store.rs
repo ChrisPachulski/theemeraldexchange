@@ -698,7 +698,7 @@ impl Store {
         probe(&self.root)
     }
 
-    /// Bytes that may be written before the disk is down to [`disk_reserve`].
+    /// Bytes that may be written before the disk is down to `disk_reserve`.
     /// Unknown reads as none.
     pub fn spare(&self) -> u64 {
         self.space()

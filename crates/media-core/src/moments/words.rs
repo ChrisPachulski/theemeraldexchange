@@ -5,7 +5,7 @@
 //! written out ("I'm" and "i am" are the same words) and small numbers
 //! spelled. The stem drops endings, so "travels" finds "traveling".
 //!
-//! A key is one stem, or two adjacent ones where either is a [`COMMON`] word.
+//! A key is one stem, or two adjacent ones where either is a `COMMON` word.
 //! "you", "the" and "is" occur in most minutes of every film: looking them up
 //! alone would read half the index to learn nothing, while a pair is rare
 //! enough to be fast and says which words stood together.

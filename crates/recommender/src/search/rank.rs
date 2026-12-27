@@ -264,7 +264,7 @@ pub struct Evidence<'a> {
     /// The vectors are search's own, not the recommender's.
     pub own_vectors: bool,
     /// Set when the vectors are search's own and the request is a long
-    /// description: it is then scored by [`described`].
+    /// description: it is then scored by `described`.
     pub hints: Option<Hints>,
 }
 

@@ -487,7 +487,7 @@ impl PlayableRoom {
     }
 
     /// Filter graph from `source` (a stream of `source_channels` channels) and
-    /// `impulses` (the [`impulse_wav`](Self::impulse_wav) stream) to `out`,
+    /// `impulses` (the `impulse_wav` stream) to `out`,
     /// both labels without brackets. The filters' delay is cut off the front,
     /// so sound and picture keep their offset. `first_pts=0` fills the time
     /// before a track that starts late with silence, as every plain AAC

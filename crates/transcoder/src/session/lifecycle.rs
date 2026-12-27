@@ -770,7 +770,7 @@ impl SessionManager {
     /// Returns `false` for an unknown session or a failed respawn.
     /// Where playback from `start_secs` begins on the native VOD manifest's
     /// ABSOLUTE segment grid: `(spawn secs, first segment number)`, so the
-    /// synthesized [0,total] manifest references on-disk files one-for-one and
+    /// synthesized `[0,total]` manifest references on-disk files one-for-one and
     /// AVPlayer's scrubber shows true position / full duration (`#EXT-X-START`
     /// carries the resume point).
     ///
@@ -873,7 +873,7 @@ impl SessionManager {
 
     /// Title time, in seconds, of the first frame a session plays. A resume
     /// starts up to a segment before the offset the grant asked for (see
-    /// [`grid_start`](Self::grid_start)), and a client that puts whole-title
+    /// `grid_start`), and a client that puts whole-title
     /// subtitles on the session's timeline needs the real one. `None` when it
     /// is not known: a copy-remux that does not seek to an exact keyframe begins
     /// at whichever one precedes the offset, and a crash moved the recorded start past

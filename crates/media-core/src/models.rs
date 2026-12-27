@@ -40,7 +40,7 @@ pub struct FileProbe {
     pub video_height: Option<i64>,
     pub video_profile: Option<String>,
     /// The main video stream's ffprobe `codec_tag_string` ("hev1", "hvc1",
-    /// "avc1", or "[0][0][0][0]" for a container with no FourCC). HEVC in MP4
+    /// "avc1", or `"[0][0][0][0]"` for a container with no FourCC). HEVC in MP4
     /// tagged hev1 has no picture on Apple players; see `capability::decide`.
     #[serde(default)]
     pub video_codec_tag: Option<String>,

@@ -383,7 +383,7 @@ pub fn parse_ffprobe_version(output: &str) -> Option<&str> {
     Some(token.captures(line)?.get(1)?.as_str())
 }
 
-/// The release major, `Some(u32::MAX)` for a git build (N-..., tag-n-g<hash>,
+/// The release major, `Some(u32::MAX)` for a git build (N-..., `tag-n-g<hash>`,
 /// YYYY-MM-DD-git-...: current enough), None when unrecognized.
 pub fn classify_version_token(token: &str) -> Option<u32> {
     static GIT: OnceLock<regex::Regex> = OnceLock::new();

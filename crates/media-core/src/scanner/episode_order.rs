@@ -529,9 +529,9 @@ pub(super) fn shown_title(title: Option<&str>, file: &Path) -> Option<String> {
     }
 }
 
-/// Every row whose title names no episode ([`placeholder_title`]: none,
+/// Every row whose title names no episode (`placeholder_title`: none,
 /// "Episode 3", "Week 2") takes the title its file's name carries
-/// ([`name_title`]), on any show, order or season. No TMDB request;
+/// (`name_title`), on any show, order or season. No TMDB request;
 /// returns the rows re-titled.
 pub async fn title_placeholders_by_name(db: &Db) -> Result<usize, AppError> {
     let rows: Vec<(i64, Option<String>, String)> = sqlx::query_as(
@@ -833,7 +833,7 @@ async fn retitle_by_name(
 
 /// Post-scan pass for TVDB-ordered shows ([`crate::episode_group`]). A
 /// matched show whose `tmdb_episode_group_key`
-/// ("<tmdb_id>:<max season>:<regular rows>:r<rule>") is stale or unset gets its
+/// (`"<tmdb_id>:<max season>:<regular rows>:r<rule>"`) is stale or unset gets its
 /// order decided: TMDB's own seasons when they fit the local rows (each
 /// local season's highest episode is within that TMDB season), else the
 /// series' TVDB order when that fits them, else its one other air-date
@@ -841,9 +841,9 @@ async fn retitle_by_name(
 /// TMDB has is that season, and every titled row maps to its own TMDB
 /// slot: Dragon Ball's "Toei's Official Divisions"), else its one TV order
 /// when the local seasons run past TMDB's own last one and the TV order has
-/// them all (MythBusters' scene seasons 17-20; [`TV_ORDER`]), else none.
+/// them all (MythBusters' scene seasons 17-20; `TV_ORDER`), else none.
 /// On TMDB's own seasons, the rows whose file names title another episode
-/// of their season are re-titled by name ([`retitle_by_name`]). A split
+/// of their season are re-titled by name (`retitle_by_name`). A split
 /// show gets no order decided and is re-titled on its chained seasons.
 /// When the decision differs from the stored one, every regular-season
 /// episode's title and air date is re-fetched through it (the old ones came
@@ -1097,7 +1097,7 @@ pub struct SplitReconcileReport {
 type SplitRow = (i64, i64, Option<i64>, Option<String>, Option<String>, i64);
 
 /// Post-scan pass for split TMDB shows ([`crate::tmdb_split`]). A matched
-/// show whose `tmdb_split_key` ("<tmdb_id>:<max local season>") is stale or
+/// show whose `tmdb_split_key` (`"<tmdb_id>:<max local season>"`) is stale or
 /// unset gets its chain decided; when the chain differs from the stored one,
 /// every regular-season episode's title and air date is re-fetched through
 /// it (the old ones came from the wrong entry), then key and chain are

@@ -22,7 +22,7 @@ static NON_ALNUM: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[^a-z0-9]+").u
 
 /// Fold a channel name to a feed key: lowercase, drop bracketed tags and the
 /// quality/format/backup qualifiers, collapse to single-spaced alphanumerics.
-/// "Fox Soccer Plus HD" and "Fox Soccer Plus [Backup]" both give
+/// "Fox Soccer Plus HD" and `"Fox Soccer Plus [Backup]"` both give
 /// "fox soccer plus".
 pub fn sibling_feed_key(name: &str) -> String {
     let s = name.to_lowercase();

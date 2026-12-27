@@ -4,7 +4,7 @@
 //!    whole lists while they stay short; longer ones are read only where a
 //!    short one already matched. Every passage gets the rarity of the keys it
 //!    holds, so one or two wrong words cost a passage only their own keys.
-//! 2. The [`READ`] best passages are read and the query is laid against their
+//! 2. The `READ` best passages are read and the query is laid against their
 //!    words: in order, forgiving a wrong, missing or extra word, and as a bag
 //!    of words standing close together. Lines are compared as one run of
 //!    words, so one that spans two or three cues is no different.

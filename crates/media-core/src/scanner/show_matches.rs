@@ -32,10 +32,10 @@ pub struct MatchReconcileReport {
     /// Shows left for the next pass by a transient TMDB failure.
     pub transient: usize,
     /// Stale unmatched rows folded into the row their files moved to
-    /// ([`fold_stale_show_rows`]).
+    /// (`fold_stale_show_rows`).
     pub folded: usize,
     /// Episodes moved from a row filed outside its folder to the folder's row
-    /// ([`fold_stray_folder_episodes`]).
+    /// (`fold_stray_folder_episodes`).
     pub strays_moved: usize,
     /// Stray episodes pointed back at their own folder's file for the slot.
     pub strays_repointed: usize,
@@ -49,10 +49,10 @@ pub struct MatchReconcileReport {
     /// files' names give now.
     pub rekeyed: usize,
     /// Unnumbered files placed in their season by a series-wide number, a
-    /// season-digits number or a titled number ([`place_absolute_episodes`]).
+    /// season-digits number or a titled number (`place_absolute_episodes`).
     pub absolute_placed: usize,
     /// Held slots handed to the unbound file named by their title
-    /// ([`repoint_mistitled_slots`]).
+    /// (`repoint_mistitled_slots`).
     pub title_repointed: usize,
     /// Show rows left without episodes, deleted.
     pub emptied: usize,
@@ -127,8 +127,8 @@ pub(super) async fn folder_median_runtime(db: &Db, file: &Path) -> Result<Option
 
 /// Post-scan pass for wrong-series matches. Every matched show not yet
 /// checked under [`SHOW_MATCH_RULE`] is re-picked with its folder's evidence
-/// ([`TmdbClient::pick_show`], stored match weighed): when the folder rules
-/// the stored series out, the row moves to the picked one ([`rebind_show`]),
+/// (`TmdbClient::pick_show`, stored match weighed): when the folder rules
+/// the stored series out, the row moves to the picked one (`rebind_show`),
 /// its episodes are re-fetched, and the split chain is left for the split
 /// pass to re-decide. A show the evidence cannot decide keeps its match. A
 /// transient failure stamps nothing, so the next pass retries; after that a

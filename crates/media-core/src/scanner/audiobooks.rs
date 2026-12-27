@@ -67,7 +67,7 @@ pub fn classify_audiobook(
 }
 
 /// One audiobook scan pass over `roots` (mirrors [`scan_music_once`]),
-/// including the cover ([`resolve_art`]) and its removal on prune.
+/// including the cover (`resolve_art`) and its removal on prune.
 pub async fn scan_audiobooks_once(
     db: &Db,
     roots: &[std::path::PathBuf],

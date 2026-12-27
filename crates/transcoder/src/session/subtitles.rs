@@ -211,7 +211,7 @@ impl SessionManager {
     /// time, idle CPU and disk priority, a bounded read rate, no work while the
     /// machine is loaded or playback is starting (small-file `quick` mode skips
     /// the startup quiet for its own read), and none once nobody watches the
-    /// file ([`Self::read_turn`]). Each track is cached, and offered, as soon
+    /// file (`Self::read_turn`). Each track is cached, and offered, as soon
     /// as it is read. Returns whether the file is being read or waits its turn.
     ///
     /// [`image_streams_at_play`]: crate::subs::prepare::image_streams_at_play
@@ -511,7 +511,7 @@ impl SessionManager {
     /// (direct play): one detached, niced ffmpeg pass over all its text
     /// streams, storing an incomplete manifest. Returns whether an extraction
     /// for the file is now running. One file at a time for the whole process,
-    /// and once per [`QUICK_SUBTITLES_RETRY`] for the same file, whatever came
+    /// and once per `QUICK_SUBTITLES_RETRY` for the same file, whatever came
     /// of it; a busy extractor just means this file is tried again the next
     /// time it is asked for.
     pub fn spawn_quick_subtitles(&self, path: &str, streams: Vec<TextStream>) -> bool {

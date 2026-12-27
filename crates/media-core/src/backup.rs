@@ -1,6 +1,6 @@
 //! Online SQLite snapshots for the services that own a DB (the gateway's
-//! server.db and media.db, iptv's iptv.db): `VACUUM INTO
-//! <dir>/<prefix>-<stamp>.db` (transactionally consistent on a live WAL DB),
+//! server.db and media.db, iptv's iptv.db): `VACUUM INTO`
+//! `<dir>/<prefix>-<stamp>.db` (transactionally consistent on a live WAL DB),
 //! `PRAGMA integrity_check` on the copy before anything is pruned, then keep
 //! the newest `keep` snapshots of that prefix.
 //!

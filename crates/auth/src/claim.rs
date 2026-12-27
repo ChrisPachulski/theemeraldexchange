@@ -25,7 +25,7 @@
 //! There is deliberately no loopback or private-address shortcut. The gateway
 //! sits behind docker's bridge or a loopback tunnel (cloudflared, tailscale
 //! serve), so the socket peer is never the visitor, and the only client
-//! address this crate reads ([`crate::client_address`]) is a proxy header.
+//! address this crate reads (`crate::client_address`) is a proxy header.
 //! The removed setup-token flow needed `SETUP_ALLOW_REMOTE` to paper over
 //! exactly that; the code alone is the gate here, from any address.
 //!

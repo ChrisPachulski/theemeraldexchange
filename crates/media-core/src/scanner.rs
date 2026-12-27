@@ -89,7 +89,7 @@ pub struct ScanReport {
     /// library-health view (`GET /scan/status` → `last_report`) can flag them.
     pub files_refused_corrupt: usize,
     /// The actual paths behind `files_refused_corrupt`, capped at
-    /// [`REFUSED_CORRUPT_PATHS_CAP`], so an operator can see exactly which files
+    /// `REFUSED_CORRUPT_PATHS_CAP`, so an operator can see exactly which files
     /// to rename on disk and rescan rather than diffing the whole tree.
     pub refused_corrupt_paths: Vec<String>,
     /// Files whose ffprobe failed this pass (fresh failure OR a still-cooling
@@ -99,7 +99,7 @@ pub struct ScanReport {
     /// of an anonymous count.
     pub probe_failures: usize,
     /// The actual paths behind `probe_failures`, capped at
-    /// [`PROBE_FAILED_PATHS_CAP`], each with its `ProbeError` variant so the root
+    /// `PROBE_FAILED_PATHS_CAP`, each with its `ProbeError` variant so the root
     /// cause (timeout vs non-zero exit) is diagnosable from `GET /scan/status`.
     pub probe_failed_paths: Vec<String>,
     /// Folders and files the server's user is not allowed to read (a closed NAS
