@@ -7,21 +7,23 @@
 //! and cannot be scrubbed. hls.js (the web player) handles `EVENT` fine, but a
 //! native player needs a finite VOD timeline up front.
 //!
-//! This applies ONLY to RE-ENCODE sessions. There the encoder forces a keyframe
-//! on every `HLS_SEGMENT_SECS` boundary (`-force_key_frames`), so the segment
-//! count is deterministic — `ceil(remaining / HLS_SEGMENT_SECS)` — and every
-//! segment is exactly `HLS_SEGMENT_SECS` long except a short final one. That
-//! lets us emit a COMPLETE VOD playlist — full segment list + `#EXT-X-ENDLIST` —
-//! before a single segment exists. The native player gets a real scrubber
-//! immediately; segments are served on demand as the (faster-than-realtime)
-//! encoder produces them, with a short wait-for-segment in
-//! `routes::session_segment` covering the frontier.
+//! A RE-ENCODE session's list comes from the duration alone (`synthesize`):
+//! the encoder forces a keyframe on every `HLS_SEGMENT_SECS` boundary
+//! (`-force_key_frames`), so the segment count is
+//! `ceil(remaining / HLS_SEGMENT_SECS)` and every segment is exactly that long
+//! except a short final one. The COMPLETE VOD playlist, full segment list and
+//! `#EXT-X-ENDLIST`, exists before a single segment does. The native player
+//! gets a real scrubber immediately; segments are served on demand as the
+//! (faster-than-realtime) encoder produces them, with a short wait-for-segment
+//! in `routes::session_segment` covering the frontier.
 //!
-//! A COPY-remux (HEVC→fMP4 / H264→TS) does NOT force keyframes — ffmpeg cuts at
-//! the source's own keyframes into ragged, variable-length segments whose count
-//! and durations cannot be predicted up front. So `SessionManager::vod_manifest`
-//! does NOT call this for copy sessions; they serve ffmpeg's real on-disk
-//! playlist (correct segments; gains `#EXT-X-ENDLIST` when the remux finishes).
+//! A COPY-remux (HEVC→fMP4 / H264→TS) forces no keyframes: ffmpeg cuts at the
+//! source's own, into ragged, variable-length segments. Its list comes from
+//! the title's keyframe map (`synthesize_copy`, `copy_grid`): the cuts ffmpeg
+//! makes, worked out ahead of it. Until that map is cached,
+//! `SessionManager::vod_manifest` gives none and the session serves ffmpeg's
+//! real on-disk playlist (correct segments; gains `#EXT-X-ENDLIST` when the
+//! remux finishes).
 //!
 //! This is served ONLY to native clients; web keeps the proven `EVENT` playlist.
 

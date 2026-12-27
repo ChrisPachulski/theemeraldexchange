@@ -2887,23 +2887,20 @@ impl SessionManager {
     /// Build a complete VOD playlist for `id`, for serving to native (AVPlayer)
     /// clients instead of the growing on-disk EVENT playlist (which AVKit renders
     /// as a live stream). `None` when the session is unknown, has no known
-    /// duration, OR is a COPY-remux — callers then fall back to the on-disk
-    /// playlist.
+    /// duration, is not `on_grid`, or is a COPY-remux whose keyframe map is not
+    /// cached yet — callers then fall back to the on-disk playlist.
     ///
-    /// Synthesis assumes uniform `HLS_SEGMENT_SECS` segments. That holds ONLY
-    /// when the video is RE-ENCODED: `-force_key_frames` then pins a keyframe
-    /// (and thus a segment cut) to every boundary, so the on-disk segments line
-    /// up one-for-one with the synthesized list. A COPY-remux — HEVC→fMP4 or
-    /// H264→TS — has nothing to force: ffmpeg cuts at the SOURCE's own
-    /// keyframes, yielding ragged, variable-length segments whose count and
-    /// durations can't be predicted up front (a 43-min HEVC copy produces ~587
-    /// uneven segments, not the `ceil(dur/2)`=1304 uniform ones synthesis would
-    /// claim). A synthesized manifest then disagrees with the real files on BOTH
-    /// count and per-segment `EXTINF`, and AVPlayer aborts with
-    /// `CoreMediaErrorDomain -4`. For copy sessions we therefore return `None`:
-    /// the caller serves ffmpeg's REAL on-disk playlist, which always matches
-    /// the segments and gains `#EXT-X-ENDLIST` (LIVE badge → finite scrubber)
-    /// once the faster-than-realtime remux completes.
+    /// A RE-ENCODE has uniform `HLS_SEGMENT_SECS` segments: `-force_key_frames`
+    /// pins a keyframe (and thus a segment cut) to every boundary, so its list
+    /// follows from the duration alone. A COPY-remux — HEVC→fMP4 or H264→TS —
+    /// has nothing to force: ffmpeg cuts at the SOURCE's own keyframes, yielding
+    /// ragged, variable-length segments (a 43-min HEVC copy produces ~587
+    /// uneven segments, not the `ceil(dur/2)`=1304 uniform ones). A list that
+    /// disagrees with the real files on count or per-segment `EXTINF` makes
+    /// AVPlayer abort with `CoreMediaErrorDomain -4`, so a copy's list is made
+    /// from the title's keyframe map, which gives the cuts ffmpeg makes
+    /// (`vod_manifest::synthesize_copy`). When that map is not cached this
+    /// returns `None` and reads it in the background for the next play.
     pub async fn vod_manifest(&self, id: &str) -> Option<String> {
         // A pre-encoded session serves its entry's real, finished playlist.
         if let Some(playlist) = self.preencoded_manifest(id, true).await {
