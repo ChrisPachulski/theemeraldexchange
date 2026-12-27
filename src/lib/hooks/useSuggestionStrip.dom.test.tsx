@@ -51,7 +51,15 @@ function suggestedResult(over: Record<string, unknown> = {}) {
 beforeEach(() => {
   suggestedMock.mockReturnValue(suggestedResult())
   limitsMock.mockReturnValue({ data: { useLocalRecommender: true } })
-  userApiKeyMock.mockReturnValue({ hasKey: false, fingerprint: null, loading: false, setKey: vi.fn(), clearKey: vi.fn() })
+  userApiKeyMock.mockReturnValue({
+    hasKey: false,
+    fingerprint: null,
+    loading: false,
+    hasLegacyDeviceKey: false,
+    setKey: vi.fn(),
+    clearKey: vi.fn(),
+    clearLegacyDeviceKey: vi.fn(),
+  })
   feedbackMock.mockReturnValue({ data: undefined, error: null })
   suggestionModeMock.mockReturnValue({ mode: 'recommended', setMode: vi.fn(), toggle: vi.fn() })
 })
@@ -95,12 +103,95 @@ describe('useSuggestionStrip — label', () => {
 })
 
 describe('useSuggestionStrip — personalization gating', () => {
-  it('omits the mode toggle when personalization is not achievable', () => {
-    limitsMock.mockReturnValue({ data: { useLocalRecommender: false } })
-    userApiKeyMock.mockReturnValue({ hasKey: false, fingerprint: null, loading: false, setKey: vi.fn(), clearKey: vi.fn() })
+  it('omits the mode toggle and disables migration when personalization is not achievable', () => {
+    limitsMock.mockReturnValue({ data: { useLocalRecommender: false, externalRankingEnabled: false } })
     const { result } = renderHook(() => useSuggestionStrip('movie', new Set()))
     expect(result.current.mode).toBeUndefined()
     expect(result.current.personalizedAchievable).toBe(false)
+    expect(userApiKeyMock).toHaveBeenCalledWith({ migrate: false })
+    expect(suggestedMock).toHaveBeenCalledWith('movie', true, null)
+  })
+
+  it('forces trending and disables migration for a stale saved key + Recommended preference when external ranking is disabled, unknown or malformed', () => {
+    userApiKeyMock.mockReturnValue({
+      hasKey: true,
+      fingerprint: 'wxyz',
+      loading: false,
+      hasLegacyDeviceKey: false,
+      setKey: vi.fn(),
+      clearKey: vi.fn(),
+      clearLegacyDeviceKey: vi.fn(),
+    })
+    suggestionModeMock.mockReturnValue({ mode: 'recommended', setMode: vi.fn(), toggle: vi.fn() })
+
+    const blockedLimits = [
+      undefined,
+      {},
+      { useLocalRecommender: false },
+      { useLocalRecommender: false, externalRankingEnabled: false },
+      { externalRankingEnabled: true },
+      { useLocalRecommender: false, externalRankingEnabled: 'true' },
+      { useLocalRecommender: 'false', externalRankingEnabled: true },
+    ]
+    for (const data of blockedLimits) {
+      vi.clearAllMocks()
+      limitsMock.mockReturnValue({ data })
+      const { result, unmount } = renderHook(() => useSuggestionStrip('movie', new Set()))
+      expect(result.current.personalizedAchievable).toBe(false)
+      expect(result.current.mode).toBeUndefined()
+      expect(userApiKeyMock).toHaveBeenCalledWith({ migrate: false })
+      expect(suggestedMock).toHaveBeenCalledWith('movie', true, null)
+      unmount()
+    }
+  })
+
+  it('enables migration, preserves the Trending default and unlocks BYO mode only on explicit opt-in', () => {
+    limitsMock.mockReturnValue({ data: { useLocalRecommender: false, externalRankingEnabled: true } })
+    const setMode = vi.fn()
+    userApiKeyMock.mockReturnValue({
+      hasKey: true,
+      fingerprint: 'wxyz',
+      loading: false,
+      hasLegacyDeviceKey: false,
+      setKey: vi.fn(),
+      clearKey: vi.fn(),
+      clearLegacyDeviceKey: vi.fn(),
+    })
+    suggestionModeMock.mockReturnValue({ mode: 'trending', setMode, toggle: vi.fn() })
+
+    const trendingView = renderHook(() => useSuggestionStrip('movie', new Set()))
+    expect(userApiKeyMock).toHaveBeenCalledWith({ migrate: true })
+    expect(suggestionModeMock).toHaveBeenCalledWith('trending')
+    expect(trendingView.result.current.personalizedAchievable).toBe(true)
+    expect(trendingView.result.current.mode).toEqual({ value: 'trending', onChange: setMode })
+    expect(suggestedMock).toHaveBeenCalledWith('movie', true, 'wxyz')
+
+    suggestionModeMock.mockReturnValue({ mode: 'recommended', setMode, toggle: vi.fn() })
+    const recommendedView = renderHook(() => useSuggestionStrip('movie', new Set()))
+    expect(recommendedView.result.current.personalizedAchievable).toBe(true)
+    expect(suggestedMock).toHaveBeenCalledWith('movie', false, 'wxyz')
+  })
+
+  it('lets local recommendations win over contradictory flags without enabling migration or paid key keying', () => {
+    limitsMock.mockReturnValue({ data: { useLocalRecommender: true, externalRankingEnabled: true } })
+    userApiKeyMock.mockReturnValue({
+      hasKey: true,
+      fingerprint: 'wxyz',
+      loading: false,
+      hasLegacyDeviceKey: false,
+      setKey: vi.fn(),
+      clearKey: vi.fn(),
+      clearLegacyDeviceKey: vi.fn(),
+    })
+    const setMode = vi.fn()
+    suggestionModeMock.mockReturnValue({ mode: 'recommended', setMode, toggle: vi.fn() })
+
+    const { result } = renderHook(() => useSuggestionStrip('movie', new Set()))
+    expect(userApiKeyMock).toHaveBeenCalledWith({ migrate: false })
+    expect(suggestionModeMock).toHaveBeenCalledWith('recommended')
+    expect(result.current.personalizedAchievable).toBe(true)
+    expect(result.current.mode).toEqual({ value: 'recommended', onChange: setMode })
+    expect(suggestedMock).toHaveBeenCalledWith('movie', false, null)
   })
 
   it('exposes the mode toggle when the local recommender runs', () => {
@@ -108,6 +199,7 @@ describe('useSuggestionStrip — personalization gating', () => {
     suggestionModeMock.mockReturnValue({ mode: 'recommended', setMode, toggle: vi.fn() })
     const { result } = renderHook(() => useSuggestionStrip('movie', new Set()))
     expect(result.current.mode).toEqual({ value: 'recommended', onChange: setMode })
+    expect(userApiKeyMock).toHaveBeenCalledWith({ migrate: false })
   })
 
   it('forces trending when the user explicitly picked Trending', () => {

@@ -66,13 +66,98 @@ test('an unavailable recommendation setting never displays a paid key form', asy
 })
 
 test('the external ranking form explains the shared and personal data sent', async ({ page }) => {
-  await signedIn(page, REGULAR_USER, { useLocalRecommender: false })
+  await signedIn(page, REGULAR_USER, { useLocalRecommender: false, externalRankingEnabled: true })
+  await page.route('**/api/settings/anthropic-key', (route) => route.fulfill(json({ set: false })))
   await openMenu(page, REGULAR_USER)
   await page.getByText('Your AI key', { exact: true }).click()
   const notice = page.locator('.api-key-settings__hint')
+  await expect(notice).toContainText('Anthropic')
   await expect(notice).toContainText('household')
   await expect(notice).toContainText('rejected')
   await expect(notice).toContainText('liked')
+  await expect(notice).toContainText('recent suggestions')
+  await expect(notice).toContainText('paid')
+})
+
+test('disabled external ranking never shows a paid key form and confirms clearing a saved key', async ({ page }) => {
+  await signedIn(page, REGULAR_USER, { useLocalRecommender: false, externalRankingEnabled: false })
+  let saved = true
+  const methods: string[] = []
+  await page.route('**/api/settings/anthropic-key', (route) => {
+    const method = route.request().method()
+    methods.push(method)
+    if (method === 'DELETE') {
+      saved = false
+      return route.fulfill(json({ set: false }))
+    }
+    return route.fulfill(json(saved ? { set: true, last4: 'wxyz' } : { set: false }))
+  })
+  const limits = page.waitForResponse('**/api/limits')
+  await openMenu(page, REGULAR_USER)
+  await limits
+
+  await expect(page.getByText('Your AI key', { exact: true })).toHaveCount(0)
+  await page.getByText('Saved AI key', { exact: true }).click()
+  await expect(page.locator('.api-key-settings__hint')).toContainText('not enabled on this server')
+  await expect(page.getByRole('button', { name: 'Replace' })).toHaveCount(0)
+  await expect(page.getByPlaceholder('sk-ant-…')).toHaveCount(0)
+
+  const menu = page.getByRole('menu')
+  await menu.getByRole('button', { name: 'Clear' }).click()
+  const dialog = page.getByRole('dialog')
+  await expect(dialog.getByRole('button', { name: 'Cancel' })).toBeFocused()
+  await dialog.getByRole('button', { name: 'Cancel' }).click()
+  expect(methods).not.toContain('DELETE')
+
+  await menu.getByRole('button', { name: 'Clear' }).click()
+  await dialog.getByRole('button', { name: 'Clear key' }).click()
+  await expect.poll(() => methods.filter((m) => m === 'DELETE').length).toBe(1)
+  expect(methods).not.toContain('PUT')
+})
+
+test('contradictory flags keep local ranking and confirm unscoped browser key removal', async ({ page }) => {
+  await signedIn(page, REGULAR_USER, { useLocalRecommender: true, externalRankingEnabled: true })
+  const puts: string[] = []
+  await page.route('**/api/settings/anthropic-key', (route) => {
+    if (route.request().method() === 'PUT') puts.push(route.request().postData() ?? '')
+    return route.fulfill(json({ set: false }))
+  })
+  await page.addInitScript((sub) => {
+    localStorage.setItem('eex.apiKey', 'sk-ant-unscoped-secret-7777')
+    localStorage.setItem(`eex.apiKey.${sub}`, 'sk-ant-scoped-secret-8888')
+    localStorage.setItem('eex.apiKey.plex:9999', 'sk-ant-other-secret-9999')
+  }, REGULAR_USER.sub)
+
+  const limits = page.waitForResponse('**/api/limits')
+  await openMenu(page, REGULAR_USER)
+  await limits
+
+  await expect(page.getByText('Your AI key', { exact: true })).toHaveCount(0)
+  await page.getByText('Saved AI key', { exact: true }).click()
+  await expect(page.locator('body')).not.toContainText('7777')
+  await expect(page.locator('body')).not.toContainText('sk-ant-unscoped')
+  expect(puts).toEqual([])
+  expect(await page.evaluate(() => localStorage.getItem('eex.apiKey'))).toBe('sk-ant-unscoped-secret-7777')
+
+  const menu = page.getByRole('menu')
+  await menu.getByRole('button', { name: 'Remove browser key' }).click()
+  const dialog = page.getByRole('dialog')
+  await expect(dialog.getByRole('button', { name: 'Cancel' })).toBeFocused()
+  await expect(dialog).not.toContainText('7777')
+  await dialog.getByRole('button', { name: 'Cancel' }).click()
+  expect(await page.evaluate(() => localStorage.getItem('eex.apiKey'))).toBe('sk-ant-unscoped-secret-7777')
+
+  await menu.getByRole('button', { name: 'Remove browser key' }).click()
+  await dialog.getByRole('button', { name: 'Remove browser key' }).click()
+  await expect(dialog).toBeHidden()
+  expect(
+    await page.evaluate((sub) => [
+      localStorage.getItem('eex.apiKey'),
+      localStorage.getItem(`eex.apiKey.${sub}`),
+      localStorage.getItem('eex.apiKey.plex:9999'),
+    ], REGULAR_USER.sub),
+  ).toEqual([null, 'sk-ant-scoped-secret-8888', 'sk-ant-other-secret-9999'])
+  expect(puts).toEqual([])
 })
 
 test('the menu names the sign-in provider', async ({ page }) => {

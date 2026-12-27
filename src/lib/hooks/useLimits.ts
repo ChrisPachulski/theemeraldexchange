@@ -8,10 +8,15 @@ export type Limits = {
   maxMovieGb: number
   maxTvGbPerEpisode: number
   /** When true, the server routes every personalized request through
-   *  the local recommender sidecar — the SPA's "AI" toggle becomes
-   *  inert (toggling it can't switch the path off) and should be
-   *  hidden. Optional for forward-compat with older backends. */
+   *  the local recommender sidecar — local ranking always wins over
+   *  external ranking. Optional for forward-compat with older backends. */
   useLocalRecommender?: boolean
+  /** True ONLY when USE_LOCAL_RECOMMENDER is off and the operator
+   *  explicitly set ALLOW_EXTERNAL_RANKING=1. False or omitted
+   *  otherwise (including older backends and startup). External key
+   *  setup, migration and paid ranking require BOTH
+   *  useLocalRecommender === false AND externalRankingEnabled === true. */
+  externalRankingEnabled?: boolean
   /** Curated quality-profile name (lowercase) the server prefers for
    *  non-admin adds. The admin Add modals read this so their
    *  client-side picker default agrees with the server's
@@ -61,7 +66,8 @@ const DEFAULT_LIMITS: Limits = {
   minFreeGb: 100,
   maxMovieGb: 10,
   maxTvGbPerEpisode: 5,
-  // Unknown during startup or a failed read. A paid key needs an explicit false.
+  // Unknown during startup or a failed read. External ranking needs both
+  // useLocalRecommender === false and externalRankingEnabled === true.
   defaultProfileName: 'choose me',
   defaultSonarrRootFolderPath: null,
   defaultRadarrRootFolderPath: null,

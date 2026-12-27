@@ -1,10 +1,12 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { useAuth } from '../../lib/auth'
 import { useUserApiKey } from '../../lib/hooks/useUserApiKey'
+import type { RecommendationRankingMode } from '../../lib/recommendationMode'
 import { apiUrl } from '../../lib/api/base'
-import { throwApiError } from '../../lib/api/errors'
+import { errorCode, throwApiError } from '../../lib/api/errors'
 import { fmtCost } from '../../lib/fmtCost'
+import { useConfirm } from '../confirm/useConfirm'
 import './ApiKeySettings.css'
 
 // Per-user "Your AI key" card in the user menu. The key is stored
@@ -34,18 +36,46 @@ async function fetchUsageMe(): Promise<UsageMe | null> {
   return (await r.json()) as UsageMe
 }
 
-export function ApiKeySettings({ allowSetup = true }: { allowSetup?: boolean }) {
-  const { hasKey, fingerprint, setKey, clearKey } = useUserApiKey({ migrate: allowSetup })
+function formatKeyError(error: unknown): string {
+  const code = errorCode(error)
+  const message = error instanceof Error ? error.message : String(error)
+  if (code === 'external_ranking_disabled' || message.includes('external_ranking_disabled')) {
+    return 'External recommendations are not enabled on this server.'
+  }
+  if (/sk-ant-/i.test(message)) {
+    return 'Could not complete the key request.'
+  }
+  return message
+}
+
+export function ApiKeySettings({
+  rankingMode = 'disabled',
+}: {
+  rankingMode?: RecommendationRankingMode
+}) {
+  const allowSetup = rankingMode === 'external'
+  const {
+    hasKey,
+    fingerprint,
+    hasLegacyDeviceKey = false,
+    setKey,
+    clearKey,
+    clearLegacyDeviceKey,
+  } = useUserApiKey({ migrate: allowSetup })
+  const confirm = useConfirm()
   const sub = useAuth().user?.sub
+  const subRef = useRef(sub)
+  useLayoutEffect(() => {
+    subRef.current = sub
+  }, [sub])
+
   const [draft, setDraft] = useState('')
   // "Replace" flow: show the entry form even while a key is set. The
   // existing key is never displayed; the user pastes a fresh one.
   const [replacing, setReplacing] = useState(false)
   // Show-on-type only — once a key is saved we never expose it again.
-  // If the user forgot the key, they retrieve it from
-  // console.anthropic.com, not from this UI. Eliminates a class of
-  // shoulder-surf / screenshare leak vectors that "Show saved key"
-  // buttons reliably produce.
+  // Eliminates a class of shoulder-surf / screenshare leak vectors
+  // that "Show saved key" buttons reliably produce.
   const [typeReveal, setTypeReveal] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
@@ -82,25 +112,79 @@ export function ApiKeySettings({ allowSetup = true }: { allowSetup?: boolean }) 
     // strip refetches with the new key (useUserApiKey invalidates).
     setKey(trimmed)
       .then(() => setDraft(''))
-      .catch((e) => setError(e instanceof Error ? e.message : String(e)))
+      .catch((e) => setError(formatKeyError(e)))
       .finally(() => setBusy(false))
   }
 
   const onClear = () => {
-    setBusy(true)
-    clearKey()
-      .catch((e) => setError(e instanceof Error ? e.message : String(e)))
-      .finally(() => setBusy(false))
+    if (busy) return
+    const capturedClearKey = clearKey
+    confirm({
+      title: 'Clear saved AI key?',
+      body:
+        'This removes the AI key saved to your account on this server. ' +
+        'You will need to paste a key again to use external recommendations. ' +
+        'Nothing stored in this browser is changed.',
+      confirmLabel: 'Clear key',
+      cancelLabel: 'Cancel',
+      onConfirm: async () => {
+        setError(null)
+        setBusy(true)
+        try {
+          await capturedClearKey()
+        } catch (e) {
+          throw new Error(formatKeyError(e), { cause: e })
+        } finally {
+          setBusy(false)
+        }
+      },
+    })
+  }
+
+  const onRemoveLegacyDeviceKey = () => {
+    if (busy) return
+    const capturedSub = sub
+    const capturedRemove = clearLegacyDeviceKey
+    confirm({
+      title: 'Remove old browser key?',
+      body:
+        'This permanently removes the older unattributed AI key stored in this browser. ' +
+        'If another person on this device saved it, it cannot be recovered here. ' +
+        'No server key or account-scoped key is changed.',
+      confirmLabel: 'Remove browser key',
+      cancelLabel: 'Cancel',
+      onConfirm: () => {
+        if (subRef.current !== capturedSub) {
+          throw new Error('The signed-in account changed before the key was removed.')
+        }
+        if (!capturedRemove) {
+          throw new Error('Could not remove the browser key because browser storage is blocked.')
+        }
+        try {
+          capturedRemove()
+        } catch (e) {
+          throw new Error(formatKeyError(e), { cause: e })
+        }
+      },
+    })
   }
 
   const summaryStatus = hasKey
     ? `Set · ${usage.data?.calls ?? 0} calls · ${fmtCost(usage.data?.costCents ?? 0)}`
-    : 'Not set'
+    : allowSetup
+      ? 'Not set'
+      : 'In this browser'
 
-  // A household can switch to local ranking after someone saved a key.
-  // Keep removal available without asking them to supply or replace one.
-  if (!allowSetup && !hasKey) return null
+  // Stay unobtrusive when external ranking setup is off unless the member
+  // has a saved account key to clear or an older browser-only key to remove.
+  if (!allowSetup && !hasKey && !hasLegacyDeviceKey) return null
   const showForm = allowSetup && (!hasKey || replacing)
+  const accountHint =
+    rankingMode === 'external'
+      ? 'When you choose personalized picks, this server sends Anthropic the household library and rejected titles, titles you liked and recent suggestions. Each refresh uses your paid API key. This server stores the key encrypted and never shows it again.'
+      : rankingMode === 'local'
+        ? 'This server ranks recommendations locally and no longer uses this key. You can clear it from your account.'
+        : 'External recommendations are not enabled on this server, so this key is not used. You can clear it from your account.'
 
   return (
     <details className="api-key-settings user-menu__disclosure">
@@ -109,18 +193,15 @@ export function ApiKeySettings({ allowSetup = true }: { allowSetup?: boolean }) 
         <span className="user-menu__disclosure-status">{summaryStatus}</span>
       </summary>
       <div className="user-menu__disclosure-body">
-        <p className="api-key-settings__hint">
-          {allowSetup
-            ? 'When you choose personalized picks, this server sends Anthropic the household library and rejected titles, titles you liked and recent suggestions. Each refresh uses your paid API key. This server stores the key encrypted and never shows it again.'
-            : 'This server ranks recommendations locally and no longer uses this key. You can clear it from your account.'}
-        </p>
+        {(allowSetup || hasKey) && (
+          <p className="api-key-settings__hint">{accountHint}</p>
+        )}
 
         {hasKey && (
           <div className="api-key-settings__live">
             <div className="api-key-settings__current">
               {/* Masked fingerprint only (last 4 chars). The key is fully
-                  opaque from this UI once saved; the "lost key" path is
-                  the Anthropic console, not a reveal button. */}
+                  opaque from this UI once saved. */}
               <span className="api-key-settings__masked" aria-label="Key saved to your account">
                 <span aria-hidden="true">••••••••••••</span>
                 <span className="api-key-settings__masked-tail">{fingerprint ?? ''}</span>
@@ -220,6 +301,27 @@ export function ApiKeySettings({ allowSetup = true }: { allowSetup?: boolean }) 
                 </a>
               </p>
             )}
+          </div>
+        )}
+
+        {hasLegacyDeviceKey && (
+          <div className="api-key-settings__live">
+            <p className="api-key-settings__hint">
+              An older AI key is stored only in this browser and is not linked to any account. It is never uploaded automatically. Remove it from this browser if it is no longer needed.
+            </p>
+            <div className="api-key-settings__current">
+              <span className="api-key-settings__masked">
+                <span className="api-key-settings__masked-tag">saved in this browser only</span>
+              </span>
+              <button
+                type="button"
+                className="api-key-settings__small-btn api-key-settings__small-btn--danger"
+                onClick={onRemoveLegacyDeviceKey}
+                disabled={busy}
+              >
+                Remove browser key
+              </button>
+            </div>
           </div>
         )}
         {error && <p className="api-key-settings__error" role="alert">{error}</p>}

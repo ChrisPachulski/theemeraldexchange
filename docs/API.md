@@ -33,7 +33,7 @@ update recommendation history.
 | Method | Path | Auth | Purpose |
 |---|---|---|---|
 | GET | `/api/health` | public | Gateway liveness. Checks `server.db` and returns 503 on database failure. Downstream services have separate checks. |
-| GET | `/api/limits` | public (session optional) | Configured limits/feature flags the SPA needs pre-login (min free space, size caps, which integrations are configured). Two fields (`defaultSonarrRootFolderPath`, `defaultRadarrRootFolderPath`) are withheld unless a session is present. `accountDeletionEnabled: true` advertises `DELETE /api/account/self` to the Apple app. `themeMusicEnabled` is false without media-core or with `THEME_MUSIC_DISABLED=1`; the Apple app hides its Theme music setting then. `originalDecoders` lists the formats (`dts`, `dtsUnpublished`, `truehd`, `dolbyVision7`) the Apple app may decode itself when it plays an original file; it is absent unless `ORIGINAL_DECODERS` names some. `roomCorrection: true` is there only with media-core and `ROOM_CORRECTION_ENABLED=1`: `/api/media/room/*` works then (crates/room-correction/README.md). `dts` alone covers what the published DTS standard gives; `dtsUnpublished` adds the parts it leaves out, which most films need. |
+| GET | `/api/limits` | public (session optional) | Configured limits/feature flags the SPA needs pre-login (min free space, size caps, which integrations are configured). Two fields (`defaultSonarrRootFolderPath`, `defaultRadarrRootFolderPath`) are withheld unless a session is present. `accountDeletionEnabled: true` advertises `DELETE /api/account/self` to the Apple app. `themeMusicEnabled` is false without media-core or with `THEME_MUSIC_DISABLED=1`; the Apple app hides its Theme music setting then. `originalDecoders` lists the formats (`dts`, `dtsUnpublished`, `truehd`, `dolbyVision7`) the Apple app may decode itself when it plays an original file; it is absent unless `ORIGINAL_DECODERS` names some. `roomCorrection: true` is there only with media-core and `ROOM_CORRECTION_ENABLED=1`: `/api/media/room/*` works then (crates/room-correction/README.md). `dts` alone covers what the published DTS standard gives; `dtsUnpublished` adds the parts it leaves out, which most films need. `useLocalRecommender` is true when `USE_LOCAL_RECOMMENDER=1` is active, and local ranking takes precedence over external ranking. `externalRankingEnabled` is true only when `USE_LOCAL_RECOMMENDER` is off and the operator explicitly set `ALLOW_EXTERNAL_RANKING=1`, and is false or omitted otherwise. Clients require both `useLocalRecommender === false` and `externalRankingEnabled === true` before enabling paid key setup, replacement, automatic migration of a subject-scoped key or paid personalized ranking. |
 
 ## /api/auth
 
@@ -529,7 +529,7 @@ Both operations require a session.
 
 | Method | Path | Auth | Purpose |
 |---|---|---|---|
-| GET | `/api/suggestions/:type` | session + requireTrustedOrigin | Personalized (or trending, or cold-start) movie/TV suggestions, routed to the local recommender sidecar or the legacy Claude BYO-key pipeline depending on `USE_LOCAL_RECOMMENDER`. |
+| GET | `/api/suggestions/:type` | session + requireTrustedOrigin | Personalized (or trending, or cold-start) movie/TV suggestions. Routes to the local recommender sidecar when `USE_LOCAL_RECOMMENDER=1` (local takes precedence over `ALLOW_EXTERNAL_RANKING`). When local ranking is off and `ALLOW_EXTERNAL_RANKING=1` is explicitly set, a member who opts in with a paid key uses external ranking, sending the household library, rejected titles, the member's likes and recent suggestions to Anthropic. When neither mode is enabled (including upgrades with local ranking off and `ALLOW_EXTERNAL_RANKING=1` unset), the route serves filtered Trending without loading or using any saved paid key. |
 
 ## /api/settings
 
@@ -539,9 +539,9 @@ Per-user, admin-free; every route scopes to `session.sub`.
 
 | Method | Path | Auth | Purpose |
 |---|---|---|---|
-| GET | `/api/settings/anthropic-key` | session | Whether a BYO Anthropic key is set, plus its masked last-4. |
-| PUT | `/api/settings/anthropic-key` | session + `X-EEX-Expected-Sub` header match | Set/replace the caller's encrypted-at-rest Anthropic key. |
-| DELETE | `/api/settings/anthropic-key` | session + `X-EEX-Expected-Sub` header match | Clear the caller's key. |
+| GET | `/api/settings/anthropic-key` | session | Whether a BYO Anthropic key is set, plus its masked last-4. Remains available so members can see and clear a saved key even when external ranking setup is disabled. |
+| PUT | `/api/settings/anthropic-key` | session + `X-EEX-Expected-Sub` header match | Set or replace the caller's encrypted-at-rest Anthropic key. Requires `USE_LOCAL_RECOMMENDER` off and `ALLOW_EXTERNAL_RANKING=1`, returning `403 external_ranking_disabled` when setup is disabled. |
+| DELETE | `/api/settings/anthropic-key` | session + `X-EEX-Expected-Sub` header match | Clear the caller's key. Works even when external ranking is disabled or local ranking is active. |
 
 ## /api/feedback
 

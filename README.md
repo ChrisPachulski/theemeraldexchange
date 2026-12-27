@@ -333,9 +333,14 @@ The web and Apple clients share the services described in [ARCHITECTURE.md](ARCH
 - **Recommender** (`crates/recommender`, binary `eex-recommender`) — sqlite-vec retrieval, a
   per-household learned ranker and MiniLM embeddings (candle), with its TMDB ingest, featurize
   and nightly tuner jobs scheduled in process. Use `USE_LOCAL_RECOMMENDER=1` to rank on the NAS.
-  With local ranking off, a member can supply a paid key. Personalized picks
-  then send the household library, rejected titles, the member’s likes and
-  recent suggestions to Anthropic.
+  Local ranking takes precedence even when `ALLOW_EXTERNAL_RANKING=1` is also set. With local
+  ranking off, suggestion requests default to filtered Trending and do not load or use a saved
+  paid key unless the operator explicitly sets `ALLOW_EXTERNAL_RANKING=1` (members can still view
+  masked status or clear a saved key). Upgrading an existing install with local
+  ranking off falls back to Trending until the operator enables local ranking or sets
+  `ALLOW_EXTERNAL_RANKING=1`. When external ranking is explicitly enabled and a member chooses
+  personalized picks with their own paid key, the server sends the household library, rejected
+  titles, the member’s likes and recent suggestions to Anthropic.
 
 ## Authentication
 

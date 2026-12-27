@@ -3,6 +3,7 @@ import { useLimits } from './useLimits'
 import { useSuggested } from './useSuggested'
 import { useSuggestionMode, type SuggestionMode } from './useSuggestionMode'
 import { useUserApiKey } from './useUserApiKey'
+import { isExternalRankingEnabled } from '../recommendationMode'
 import { useFeedback, useSetFeedback } from './useUserFeedback'
 import type { TrendingItem } from './useTrending'
 import type { DotState } from '../../components/search/FeedbackDots'
@@ -63,22 +64,25 @@ export function useSuggestionStrip(
 ): SuggestionStrip {
   const limits = useLimits()
   const localRecommender = limits.data?.useLocalRecommender === true
-  const external = limits.data?.useLocalRecommender === false
+  const external = isExternalRankingEnabled(limits.data)
   const userKey = useUserApiKey({ migrate: external })
   // Personalization is achievable when the free on-NAS recommender runs,
-  // or the user supplied a BYO Anthropic key. The Recommended <-> Trending
-  // toggle is only meaningful when it is. Default to Recommended only when
-  // it's free (local recommender); BYO-key-only deployments default to
-  // Trending so they don't spend tokens until the user opts in.
+  // or external ranking is explicitly enabled and the user supplied a BYO
+  // key. Local ranking always wins over contradictory flags, and missing
+  // or disabled flags never enable paid ranking or migration. Default to
+  // Recommended only when it's free (local recommender); BYO-key-only
+  // deployments default to Trending so they don't spend tokens until the
+  // user opts in.
   const personalizedAchievable = localRecommender || (external && userKey.hasKey)
   const { mode: suggestionMode, setMode: setSuggestionMode } = useSuggestionMode(
     localRecommender ? 'recommended' : 'trending',
   )
   const forceTrending = !personalizedAchievable || suggestionMode === 'trending'
   // The fingerprint (masked last-4, non-secret) only discriminates the
-  // query cache — the actual key lives server-side and never rides a
-  // request from the browser.
-  const suggested = useSuggested(kind, forceTrending, userKey.fingerprint)
+  // query cache when external ranking is explicitly enabled — a stale
+  // saved key must not participate in local or disabled mode.
+  const keyFingerprint = external ? userKey.fingerprint : null
+  const suggested = useSuggested(kind, forceTrending, keyFingerprint)
 
   const feedbackQuery = useFeedback()
   const setFeedback = useSetFeedback(kind)

@@ -6,6 +6,7 @@ import { apiUrl } from '../../lib/api/base'
 import { throwApiError } from '../../lib/api/errors'
 import { useLimits } from '../../lib/hooks/useLimits'
 import { useTunersEnabled } from '../../lib/hooks/useTuners'
+import { recommendationRankingMode } from '../../lib/recommendationMode'
 import { useConfirm } from '../confirm/useConfirm'
 import { DiscordNotifications } from './DiscordNotifications'
 import { ApiKeySettings } from './ApiKeySettings'
@@ -66,10 +67,15 @@ async function deleteOwnAccount(): Promise<void> {
 }
 
 // Everything the SPA keeps in this browser lives under these prefixes.
-function clearLocalData(): void {
+// Unattributed 'eex.apiKey' and other accounts' 'eex.apiKey.<other>'
+// entries are kept intact on shared devices.
+function clearLocalData(sub?: string): void {
   try {
     const keys = Array.from({ length: localStorage.length }, (_, i) => localStorage.key(i) ?? '')
+    const ownScopedKey = sub ? `eex.apiKey.${sub}` : null
     for (const key of keys) {
+      if (key === 'eex.apiKey') continue
+      if (key.startsWith('eex.apiKey.') && key !== ownScopedKey) continue
       if (key.startsWith('eex.') || key.startsWith('guide.')) localStorage.removeItem(key)
     }
   } catch {
@@ -233,7 +239,7 @@ export function UserMenu() {
               </>
             )}
             {typeof limits?.useLocalRecommender === 'boolean' && (
-              <ApiKeySettings allowSetup={!limits.useLocalRecommender} />
+              <ApiKeySettings rankingMode={recommendationRankingMode(limits)} />
             )}
             <DevicesPanel />
             <PreferencesPanel />
@@ -281,7 +287,7 @@ export function UserMenu() {
                     cancelLabel: 'Keep account',
                     onConfirm: async () => {
                       await deleteOwnAccount()
-                      clearLocalData()
+                      clearLocalData(user.sub)
                       // The account is gone either way; signOut clears the local
                       // session even when its logout call fails.
                       await signOut().catch(() => {})

@@ -5,7 +5,7 @@
 // is jsdom's real implementation, seeded per test to exercise the
 // one-time silent migration from the legacy plaintext-localStorage model.
 
-import { renderHook, waitFor } from '@testing-library/react'
+import { act, renderHook, waitFor } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ReactNode } from 'react'
@@ -81,6 +81,14 @@ describe('useUserApiKey — server state', () => {
 })
 
 describe('useUserApiKey — one-time silent localStorage migration', () => {
+  it('does not auto-migrate by default unless migrate: true is explicitly passed', async () => {
+    localStorage.setItem(SCOPED, 'sk-ant-local-key-abcd')
+    const { result } = renderHook(() => useUserApiKey(), { wrapper })
+    await waitFor(() => expect(result.current.loading).toBe(false))
+    expect(putKeyMock).not.toHaveBeenCalled()
+    expect(localStorage.getItem(SCOPED)).toBe('sk-ant-local-key-abcd')
+  })
+
   it('keeps a legacy key on the device while external ranking is off or unknown', async () => {
     localStorage.setItem(SCOPED, 'legacy-fixture')
     const { result, rerender } = renderHook((allowed: boolean) => useUserApiKey({ migrate: allowed }), {
@@ -93,9 +101,11 @@ describe('useUserApiKey — one-time silent localStorage migration', () => {
     await waitFor(() => expect(putKeyMock).toHaveBeenCalledTimes(1))
   })
 
-  it('PUTs a scoped localStorage key to the server and removes it locally', async () => {
+  it('PUTs a matching scoped localStorage key and preserves unscoped and other accounts', async () => {
     localStorage.setItem(SCOPED, 'sk-ant-local-key-abcd')
-    const { result } = renderHook(() => useUserApiKey(), { wrapper })
+    localStorage.setItem(LEGACY, 'sk-ant-unscoped-other')
+    localStorage.setItem('eex.apiKey.plex:2', 'sk-ant-other-member')
+    const { result } = renderHook(() => useUserApiKey({ migrate: true }), { wrapper })
     await waitFor(() => expect(putKeyMock).toHaveBeenCalledWith(
       'sk-ant-local-key-abcd',
       expect.objectContaining({ expectedSub: SUB, signal: expect.any(AbortSignal) }),
@@ -103,33 +113,93 @@ describe('useUserApiKey — one-time silent localStorage migration', () => {
     await waitFor(() => expect(localStorage.getItem(SCOPED)).toBeNull())
     await waitFor(() => expect(result.current.hasKey).toBe(true))
     expect(result.current.fingerprint).toBe('abcd')
+    expect(localStorage.getItem(LEGACY)).toBe('sk-ant-unscoped-other')
+    expect(localStorage.getItem('eex.apiKey.plex:2')).toBe('sk-ant-other-member')
   })
 
-  it('migrates the legacy unscoped slot too and clears both', async () => {
+  it('never silently uploads or deletes an unscoped legacy eex.apiKey slot', async () => {
     localStorage.setItem(LEGACY, 'sk-ant-legacy-key-abcd')
-    renderHook(() => useUserApiKey(), { wrapper })
-    await waitFor(() => expect(putKeyMock).toHaveBeenCalledWith(
-      'sk-ant-legacy-key-abcd',
-      expect.objectContaining({ expectedSub: SUB, signal: expect.any(AbortSignal) }),
-    ))
-    await waitFor(() => expect(localStorage.getItem(LEGACY)).toBeNull())
+    const { result } = renderHook(() => useUserApiKey({ migrate: true }), { wrapper })
+    await waitFor(() => expect(result.current.loading).toBe(false))
+    expect(putKeyMock).not.toHaveBeenCalled()
+    expect(localStorage.getItem(LEGACY)).toBe('sk-ant-legacy-key-abcd')
+    expect(result.current.hasLegacyDeviceKey).toBe(true)
+    expect(JSON.stringify(result.current)).not.toContain('sk-ant-')
+    expect(JSON.stringify(result.current)).not.toContain('abcd')
   })
 
-  it('does not overwrite a key already stored server-side; just drops the local copy', async () => {
+  it('explicitly removes only eex.apiKey via clearLegacyDeviceKey without server calls', async () => {
+    localStorage.setItem(LEGACY, 'sk-ant-legacy-key-abcd')
+    localStorage.setItem(SCOPED, 'sk-ant-scoped-keep')
+    localStorage.setItem('eex.apiKey.plex:2', 'sk-ant-other-keep')
+    const { result } = renderHook(() => useUserApiKey({ migrate: false }), { wrapper })
+    await waitFor(() => expect(result.current.loading).toBe(false))
+    expect(result.current.hasLegacyDeviceKey).toBe(true)
+
+    act(() => result.current.clearLegacyDeviceKey())
+
+    expect(result.current.hasLegacyDeviceKey).toBe(false)
+    expect(localStorage.getItem(LEGACY)).toBeNull()
+    expect(localStorage.getItem(SCOPED)).toBe('sk-ant-scoped-keep')
+    expect(localStorage.getItem('eex.apiKey.plex:2')).toBe('sk-ant-other-keep')
+    expect(putKeyMock).not.toHaveBeenCalled()
+    expect(deleteKeyMock).not.toHaveBeenCalled()
+  })
+
+  it('throws a short error without claiming success when browser storage blocks legacy removal', async () => {
+    localStorage.setItem(LEGACY, 'sk-ant-legacy-key-abcd')
+    const removeSpy = vi.spyOn(Storage.prototype, 'removeItem').mockImplementationOnce(() => {
+      throw new DOMException('SecurityError')
+    })
+    const { result } = renderHook(() => useUserApiKey({ migrate: false }), { wrapper })
+    await waitFor(() => expect(result.current.loading).toBe(false))
+
+    expect(() => act(() => result.current.clearLegacyDeviceKey())).toThrow(
+      'Could not remove the browser key because browser storage is blocked.',
+    )
+    expect(result.current.hasLegacyDeviceKey).toBe(true)
+    expect(localStorage.getItem(LEGACY)).toBe('sk-ant-legacy-key-abcd')
+    removeSpy.mockRestore()
+  })
+
+  it('does not overwrite a key already stored server-side; drops only the matching scoped slot', async () => {
     getInfoMock.mockResolvedValue({ set: true, last4: 'srvr' })
     localStorage.setItem(SCOPED, 'sk-ant-stale-local-copy')
-    const { result } = renderHook(() => useUserApiKey(), { wrapper })
+    localStorage.setItem(LEGACY, 'sk-ant-unscoped-keep')
+    localStorage.setItem('eex.apiKey.plex:2', 'sk-ant-other-keep')
+    const { result } = renderHook(() => useUserApiKey({ migrate: true }), { wrapper })
     await waitFor(() => expect(localStorage.getItem(SCOPED)).toBeNull())
     expect(putKeyMock).not.toHaveBeenCalled()
+    expect(localStorage.getItem(LEGACY)).toBe('sk-ant-unscoped-keep')
+    expect(localStorage.getItem('eex.apiKey.plex:2')).toBe('sk-ant-other-keep')
     await waitFor(() => expect(result.current.fingerprint).toBe('srvr'))
   })
 
   it('keeps the local copy when the migration PUT fails (retries next mount)', async () => {
     localStorage.setItem(SCOPED, 'sk-ant-local-key-abcd')
     putKeyMock.mockRejectedValue(new Error('server down'))
-    renderHook(() => useUserApiKey(), { wrapper })
+    renderHook(() => useUserApiKey({ migrate: true }), { wrapper })
     await waitFor(() => expect(putKeyMock).toHaveBeenCalled())
     expect(localStorage.getItem(SCOPED)).toBe('sk-ant-local-key-abcd')
+  })
+
+  it('keeps the local copy and does not expire session on 403 external_ranking_disabled', async () => {
+    const listener = vi.fn()
+    window.addEventListener(SESSION_EXPIRED_EVENT, listener)
+    localStorage.setItem(SCOPED, 'sk-ant-local-key-abcd')
+    putKeyMock.mockRejectedValue(
+      Object.assign(new Error('external_ranking_disabled'), {
+        status: 403,
+        code: 'external_ranking_disabled',
+      }),
+    )
+
+    renderHook(() => useUserApiKey({ migrate: true }), { wrapper })
+
+    await waitFor(() => expect(putKeyMock).toHaveBeenCalled())
+    expect(listener).not.toHaveBeenCalled()
+    expect(localStorage.getItem(SCOPED)).toBe('sk-ant-local-key-abcd')
+    window.removeEventListener(SESSION_EXPIRED_EVENT, listener)
   })
 
   it('dispatches session expiry when the migration PUT fails with an unauthenticated 401', async () => {
@@ -140,7 +210,7 @@ describe('useUserApiKey — one-time silent localStorage migration', () => {
       Object.assign(new Error('expired'), { status: 401, code: 'unauthenticated' }),
     )
 
-    renderHook(() => useUserApiKey(), { wrapper })
+    renderHook(() => useUserApiKey({ migrate: true }), { wrapper })
 
     await waitFor(() => expect(listener).toHaveBeenCalledTimes(1))
     expect(localStorage.getItem(SCOPED)).toBe('sk-ant-local-key-abcd')
@@ -158,7 +228,7 @@ describe('useUserApiKey — one-time silent localStorage migration', () => {
       }),
     )
 
-    renderHook(() => useUserApiKey(), { wrapper })
+    renderHook(() => useUserApiKey({ migrate: true }), { wrapper })
 
     await waitFor(() => expect(putKeyMock).toHaveBeenCalled())
     expect(listener).not.toHaveBeenCalled()
@@ -177,7 +247,7 @@ describe('useUserApiKey — one-time silent localStorage migration', () => {
       }),
     )
 
-    renderHook(() => useUserApiKey(), { wrapper })
+    renderHook(() => useUserApiKey({ migrate: true }), { wrapper })
 
     await waitFor(() => expect(putKeyMock).toHaveBeenCalled())
     expect(listener).not.toHaveBeenCalled()
@@ -186,7 +256,7 @@ describe('useUserApiKey — one-time silent localStorage migration', () => {
   })
 
   it('does nothing when no local key exists', async () => {
-    const { result } = renderHook(() => useUserApiKey(), { wrapper })
+    const { result } = renderHook(() => useUserApiKey({ migrate: true }), { wrapper })
     await waitFor(() => expect(result.current.loading).toBe(false))
     expect(putKeyMock).not.toHaveBeenCalled()
   })
@@ -214,7 +284,7 @@ describe('useUserApiKey — one-time silent localStorage migration', () => {
     localStorage.setItem(newSlot, 'sk-ant-migration-new2')
 
     const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
-    const { result, rerender } = renderHook(() => useUserApiKey(), {
+    const { result, rerender } = renderHook(() => useUserApiKey({ migrate: true }), {
       wrapper: wrapperWithClient(qc),
     })
     await waitFor(() => expect(putKeyMock).toHaveBeenCalledWith(

@@ -146,10 +146,15 @@ Voice: short, confident, no jargon. No "successfully added!" exclamations; just
    Focus Cancel by default. Enter alone must never approve the action.
    Pausing takes effect immediately and can be reversed with Resume.
 5. **Local-first personalization.** With `USE_LOCAL_RECOMMENDER=1`, ranking
-   runs on the household's server. When local ranking is off, members can
-   choose external ranking with their own paid key. Explain before setup
-   that Anthropic receives household library and rejected titles, the
-   member's likes and recent suggestions.
+   runs on the household's server and takes precedence over external ranking.
+   When local ranking is off, external ranking stays disabled and the app
+   serves filtered Trending unless the operator explicitly sets
+   `ALLOW_EXTERNAL_RANKING=1`. Upgrading an install with local ranking off
+   also defaults to Trending until the operator opts in. When external ranking
+   is enabled, members can supply their own paid key and still clear saved
+   keys at any time. Explain before setup that Anthropic receives
+   the household library and rejected titles, the member's likes and recent
+   suggestions.
 6. **Live where it matters, static where it doesn't.** Active surfaces (downloads,
    live playback) poll; everything else is request-driven. Polling pauses when
    the tab is hidden.
