@@ -2,7 +2,11 @@
 // node rig/tools/repair.mjs   (Node 26, npm ci, the same binaries and FFmpeg
 // settings as rig/run.sh). The raw rig fails on a decoder error by design.
 // Here the production SPA must offer a repair, then play past the damage
-// after one click. Only sign-in and unrelated library UI requests are mocked.
+// after one click. Once the copied HLS stream is decoding picture and audio
+// before the damaged stretch, the test invokes MediaSource.endOfStream('decode')
+// if a natural MEDIA_ERR_DECODE has not already fired, so decoder error
+// concealment does not skip recovery while the forced conversion still has to
+// process the damaged bytes. Only sign-in and unrelated library UI requests are mocked.
 import assert from 'node:assert/strict'
 import { copyFileSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs'
 import { join, resolve } from 'node:path'
@@ -20,7 +24,10 @@ const cache = resolve(process.env.RIG_CACHE_DIR || join(repo, 'rig/.cache'))
 mkdirSync(cache, { recursive: true })
 const workDir = mkdtempSync(join(cache, 'repair-'))
 const libraryRoot = join(workDir, 'movies')
-const cases = ['t-corrupt-packets-mkv', 't-corrupt-irregular-gop-mkv']
+const cases = [
+  { id: 't-corrupt-packets-mkv', triggerAt: 2 },
+  { id: 't-corrupt-irregular-gop-mkv', triggerAt: 8 },
+]
 const json = (body) => ({ contentType: 'application/json', body: JSON.stringify(body) })
 let site, stack, browser
 
@@ -43,7 +50,31 @@ function reached({ clock, goal }) {
   return white(4) && !white(5) && [0, 1, 2, 3].every((i) => white(i) === Boolean(goal & (1 << i)))
 }
 
-async function check({ fixture, title, file }, row, wrapper) {
+// Wait until the first copied HLS stream is actively decoding picture and audio
+// at a safe pre-damage timestamp, then trigger a real MSE decode error if the
+// browser has not already aborted naturally on the corrupt bytes.
+function triggerDecodeError({ clock, afterSecs }) {
+  if (window.decodeFailures.length > 0) return 'natural'
+  const video = document.querySelector('[data-testid="iptv-player-video"]')
+  if (!video || video.paused || video.ended || video.error) return false
+  if (video.readyState < 2 || !video.videoWidth || !(video.webkitAudioDecodedByteCount > 0)) return false
+  if (video.currentTime < afterSecs) return false
+  const canvas = document.createElement('canvas')
+  canvas.width = video.videoWidth
+  canvas.height = video.videoHeight
+  const ctx = canvas.getContext('2d')
+  ctx.drawImage(video, 0, 0)
+  const white = (i) => ctx.getImageData(
+    (clock.x0 + i * clock.pitch + clock.w / 2) * canvas.width,
+    (clock.y + clock.h / 2) * canvas.height, 1, 1,
+  ).data[0] > 128
+  if (!white(4) || white(5)) return false
+  const sec = [0, 1, 2, 3].reduce((acc, i) => acc | (white(i) ? 1 << i : 0), 0)
+  if (sec < 1) return false
+  return window.__repairMse.forceDecodeError(video) ? 'mse-decode' : false
+}
+
+async function check({ fixture, title, file, triggerAt }, row, wrapper) {
   const page = await browser.newPage()
   page.setDefaultTimeout(25_000)
   await page.route(/^https?:\/\/(?!localhost)/, (r) => r.abort())
@@ -79,8 +110,41 @@ async function check({ fixture, title, file }, row, wrapper) {
   await page.route('**/api/transcode/**', forward)
   await page.addInitScript(() => {
     window.decodeFailures = []
+    const MSE = window.MediaSource
+    const byUrl = new Map()
+    const origCreateObjectURL = URL.createObjectURL.bind(URL)
+    const origEndOfStream = MSE?.prototype.endOfStream
+    window.__repairMse = {
+      armed: true,
+      forceDecodeError(video) {
+        if (!this.armed || !MSE || !origEndOfStream) return false
+        const ms = video.srcObject instanceof MSE
+          ? video.srcObject
+          : (byUrl.get(video.currentSrc) || byUrl.get(video.src))
+        if (!ms || ms.readyState !== 'open') return false
+        if (Array.from(ms.sourceBuffers).some((sb) => sb.updating)) return false
+        this.armed = false
+        origEndOfStream.call(ms, 'decode')
+        return true
+      },
+    }
+    if (MSE && origEndOfStream) {
+      URL.createObjectURL = function (obj) {
+        const url = origCreateObjectURL(obj)
+        if (obj instanceof MSE) byUrl.set(url, obj)
+        return url
+      }
+      MSE.prototype.endOfStream = function (...args) {
+        // Hold only normal EOF on the initial copied VOD stream so short clips
+        // that finish buffering quickly keep an open MediaSource until we reach
+        // the pre-damage trigger point; real error signals always pass through.
+        if (window.__repairMse.armed && args[0] === undefined) return
+        return origEndOfStream.apply(this, args)
+      }
+    }
     document.addEventListener('error', ({ target }) => {
       if (target instanceof HTMLVideoElement && target.dataset.testid === 'iptv-player-video' && target.error?.code === 3) {
+        window.__repairMse.armed = false
         window.decodeFailures.push(target.currentTime)
       }
     }, true)
@@ -93,9 +157,15 @@ async function check({ fixture, title, file }, row, wrapper) {
   assert.equal(grants[0].delivery, 'hls')
   assert.equal(grants[0].videoCopied, true, 'expected a confirmed video copy in the first grant')
   assert.equal(grants[0].force_reencode, undefined)
+  const trigger = await (await page.waitForFunction(
+    triggerDecodeError,
+    { clock: CLOCK, afterSecs: triggerAt },
+    { polling: 50 },
+  )).jsonValue()
   const repair = page.getByRole('button', { name: 'Try video conversion' })
   await repair.waitFor()
   assert.equal(grants.length, 1)
+  assert.equal(await page.evaluate(() => window.__repairMse.armed), false)
   await repair.click()
   // Both intact seconds after the damaged interval must be shown, in order.
   for (const goal of [fixture.reach - 1, fixture.reach]) {
@@ -140,7 +210,7 @@ async function check({ fixture, title, file }, row, wrapper) {
     .filter((argv) => classifyCommand(argv) === 'hls')
     .map((argv) => parsePlan([argv]).video)
   assert.ok(plans.includes('copy') && plans.some((plan) => plan.startsWith('encode ')), plans.join(', '))
-  console.log(`${fixture.id}: decoded through second ${fixture.reach} with audio after error at ${failures[0].toFixed(3)} s, restarted at ${grants[1].startSecs} s (${plans.join(', ')})`)
+  console.log(`${fixture.id}: decoded through second ${fixture.reach} with audio after ${trigger} error at ${failures[0].toFixed(3)} s, restarted at ${grants[1].startSecs} s (${plans.join(', ')})`)
   await page.close()
 }
 
@@ -149,7 +219,7 @@ for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) {
 }
 try {
   const clips = []
-  for (const [i, id] of cases.entries()) {
+  for (const [i, { id, triggerAt }] of cases.entries()) {
     const fixture = MATRIX.find((c) => c.id === id)
     const { path, blocked } = await ensureFixture(fixture, cache, MATRIX)
     assert.ok(path, blocked)
@@ -158,7 +228,7 @@ try {
     mkdirSync(dir, { recursive: true })
     const file = join(dir, `${title} (2020).mkv`)
     copyFileSync(path, file)
-    clips.push({ fixture, title, file })
+    clips.push({ fixture, title, file, triggerAt })
   }
   const { spaDir, reason } = await ensureSpa({ repo, outDir: workDir })
   assert.ok(spaDir, reason)

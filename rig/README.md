@@ -24,10 +24,15 @@ there come from `node rig/tools/evidence.mjs rig/out/results.json [id-glob …]`
 Run `node rig/tools/repair.mjs` after compiling the gateway, media-core and
 transcoder. Use the same browser and FFmpeg settings as the matrix. Set
 `RIG_SERVER_FFMPEG` to the absolute FFmpeg path if it is outside `/usr/bin`.
-The tool checks two damaged copies through the production player. It clicks
-**Try video conversion** once and checks decoded audio, the source clock,
-the scrubber and the saved position after a delayed progress event. The
-raw matrix still reports a damaged copy that stops before this viewer action.
+The tool checks two damaged copies through the production player. Once each
+copied HLS stream is decoding picture and audio before the damaged interval,
+it triggers a real `MediaSource.endOfStream('decode')` if a natural
+`MEDIA_ERR_DECODE` has not already fired, so decoder error concealment does
+not bypass recovery while the forced conversion still processes the corrupt
+bytes. It clicks **Try video conversion** once and checks decoded audio, the
+source clock, the scrubber and the saved position after a delayed progress
+event. The raw matrix still runs the unmodified clips and reports a damaged
+copy that stops before this viewer action.
 
 ### Runtime
 
