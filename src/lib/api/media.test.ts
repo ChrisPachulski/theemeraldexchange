@@ -649,6 +649,73 @@ describe('mediaApi playback + watch', () => {
     expect(bodies[3]).not.toHaveProperty('watch_sequence')
   })
 
+  it('validates forcedPictureSubtitleLanguages, passes valid null, drops malformed, dedupes and caps', async () => {
+    fetchMock
+      .mockResolvedValueOnce(
+        jsonRes({
+          delivery: 'progressive',
+          url: '/film',
+          pictureSubtitleCount: 4,
+          forcedPictureSubtitleLanguages: [
+            ' ENG ',
+            'pt-BR',
+            null,
+            'eng',
+            '',
+            'und',
+            'und-US',
+            'english',
+            'en_US',
+            '../etc',
+            123,
+            true,
+            {},
+            'es-419',
+            null,
+            'zh-Hans-CN',
+          ],
+        }),
+      )
+      .mockResolvedValueOnce(
+        jsonRes({
+          delivery: 'hls',
+          url: '/hls/index.m3u8',
+          forcedPictureSubtitleLanguages: ['', 'und', 42, false, 'bad--tag'],
+        }),
+      )
+      .mockResolvedValueOnce(
+        jsonRes({
+          delivery: 'progressive',
+          url: '/film',
+          forcedPictureSubtitleLanguages: 'eng',
+        }),
+      )
+      .mockResolvedValueOnce(
+        jsonRes({
+          delivery: 'progressive',
+          url: '/film',
+          forcedPictureSubtitleLanguages: Array.from({ length: 35 }, (_, i) =>
+            String.fromCharCode(97 + Math.floor(i / 26), 97 + (i % 26)),
+          ),
+        }),
+      )
+
+    const valid = await mediaApi.playback('movie', 7, browserCaps())
+    expect(valid.pictureSubtitleCount).toBe(4)
+    expect(valid.forcedPictureSubtitleLanguages).toEqual(['eng', 'pt-br', null, 'es-419', 'zh-hans-cn'])
+
+    const allBad = await mediaApi.playback('movie', 7, browserCaps())
+    expect(allBad.forcedPictureSubtitleLanguages).toBeUndefined()
+
+    const nonArray = await mediaApi.playback('movie', 7, browserCaps())
+    expect(nonArray.forcedPictureSubtitleLanguages).toBeUndefined()
+
+    const capped = await mediaApi.playback('movie', 7, browserCaps())
+    expect(capped.forcedPictureSubtitleLanguages).toHaveLength(32)
+    expect(capped.forcedPictureSubtitleLanguages?.[0]).toBe('aa')
+    expect(capped.forcedPictureSubtitleLanguages?.[31]).toBe('bf')
+  })
+
   it('saveWatch() POSTs floored snake_case progress', async () => {
     fetchMock.mockResolvedValueOnce(jsonRes({ ok: true }))
 

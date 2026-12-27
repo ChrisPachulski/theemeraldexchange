@@ -857,6 +857,56 @@ fn played(caps: &Caps, grant: &Value, handoff: Option<&Value>, mut answer: Value
     Json(answer).into_response()
 }
 
+const MAX_FORCED_PICTURE_SUBTITLE_LANGUAGES: usize = 32;
+
+fn is_picture_subtitle_track(track: &Value) -> bool {
+    matches!(
+        text(track, "codec"),
+        Some(
+            "hdmv_pgs_subtitle"
+                | "pgssub"
+                | "pgs"
+                | "dvd_subtitle"
+                | "dvdsub"
+                | "vobsub"
+                | "dvb_subtitle"
+                | "dvbsub"
+        )
+    )
+}
+
+/// Canonicalize a subtitle track's language to a lowercase ISO-ish tag
+/// (`[a-z]{2,3}(-[a-z0-9]{2,8}){0,3}`), or `None` for missing, `und`, or
+/// invalid values.
+fn canonical_subtitle_language(raw: Option<&Value>) -> Option<String> {
+    let trimmed = raw.and_then(Value::as_str)?.trim();
+    if trimmed.is_empty() || trimmed.len() > 32 || !trimmed.is_ascii() {
+        return None;
+    }
+    let lowered = trimmed.to_ascii_lowercase();
+    let mut parts = lowered.split('-');
+    let primary = parts.next()?;
+    if !(2..=3).contains(&primary.len())
+        || !primary.bytes().all(|b| b.is_ascii_lowercase())
+        || primary == "und"
+    {
+        return None;
+    }
+    let mut subtags = 0usize;
+    for part in parts {
+        subtags += 1;
+        if subtags > 3
+            || !(2..=8).contains(&part.len())
+            || !part
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+        {
+            return None;
+        }
+    }
+    Some(lowered)
+}
+
 /// Only the library knows the watch cursor and the tracks present before
 /// subtitle preparation. Carry those facts through both delivery paths.
 fn add_grant_details(caps: &Caps, grant: &Value, answer: &mut Value) {
@@ -868,29 +918,33 @@ fn add_grant_details(caps: &Caps, grant: &Value, answer: &mut Value) {
     {
         answer["watchEpoch"] = json!(epoch);
     }
-    let pictures = grant
+    let mut pictures = 0usize;
+    let mut forced_picture_langs: Vec<Option<String>> = Vec::new();
+    for track in grant
         .pointer("/file/subtitle_tracks")
         .and_then(Value::as_array)
         .into_iter()
         .flatten()
-        .filter(|track| {
-            matches!(
-                text(track, "codec"),
-                Some(
-                    "hdmv_pgs_subtitle"
-                        | "pgssub"
-                        | "pgs"
-                        | "dvd_subtitle"
-                        | "dvdsub"
-                        | "vobsub"
-                        | "dvb_subtitle"
-                        | "dvbsub"
-                )
-            )
-        })
-        .count();
+    {
+        if !is_picture_subtitle_track(track) {
+            continue;
+        }
+        pictures += 1;
+        if track.get("forced").and_then(Value::as_bool) != Some(true)
+            || forced_picture_langs.len() >= MAX_FORCED_PICTURE_SUBTITLE_LANGUAGES
+        {
+            continue;
+        }
+        let lang = canonical_subtitle_language(track.get("language"));
+        if !forced_picture_langs.contains(&lang) {
+            forced_picture_langs.push(lang);
+        }
+    }
     if pictures > 0 {
         answer["pictureSubtitleCount"] = json!(pictures);
+    }
+    if !forced_picture_langs.is_empty() {
+        answer["forcedPictureSubtitleLanguages"] = json!(forced_picture_langs);
     }
 }
 
@@ -993,10 +1047,80 @@ mod caps_tests {
         ]}});
         let mut answer = json!({});
         add_grant_details(&opted, &grant, &mut answer);
-        assert_eq!(answer, json!({"watchEpoch":71,"pictureSubtitleCount":3}));
+        assert_eq!(
+            answer,
+            json!({
+                "watchEpoch": 71,
+                "pictureSubtitleCount": 3,
+                "forcedPictureSubtitleLanguages": [null]
+            })
+        );
         let mut answer = json!({});
         add_grant_details(&legacy, &json!({"watchEpoch": 12}), &mut answer);
         assert_eq!(answer, json!({}));
+    }
+
+    #[test]
+    fn forced_picture_subtitle_languages_are_strict_canonical_deduped_and_capped() {
+        let plain = caps(json!({}));
+        let grant = json!({"file": {"subtitle_tracks": [
+            {"codec": "subrip", "forced": true, "language": "eng"},
+            {"codec": "hdmv_pgs_subtitle", "forced": "true", "language": "fra"},
+            {"codec": "pgssub", "forced": 1, "language": "deu"},
+            {"codec": "pgs", "forced": false, "language": "ita"},
+            {"codec": "hdmv_pgs_subtitle", "forced": true, "language": " ENG "},
+            {"codec": "dvd_subtitle", "forced": true, "language": "pt-BR"},
+            {"codec": "dvdsub", "forced": true, "language": "eng"},
+            {"codec": "vobsub", "forced": true, "language": "UND"},
+            {"codec": "dvb_subtitle", "forced": true},
+            {"codec": "dvbsub", "forced": true, "language": "/secret/path"},
+            {"codec": "pgs", "forced": true, "language": "es-419"},
+            {"codec": "pgs", "forced": true, "language": "zh-Hans-CN"},
+            {"codec": "pgs", "forced": true, "language": "pt-br"}
+        ]}});
+        let mut answer = json!({});
+        add_grant_details(&plain, &grant, &mut answer);
+        assert_eq!(
+            answer,
+            json!({
+                "pictureSubtitleCount": 12,
+                "forcedPictureSubtitleLanguages": ["eng", "pt-br", null, "es-419", "zh-hans-cn"]
+            })
+        );
+
+        // Non-forced picture tracks keep pictureSubtitleCount but omit forcedPictureSubtitleLanguages.
+        let unforced = json!({"file": {"subtitle_tracks": [
+            {"codec": "dvd_subtitle", "forced": false, "language": "eng"},
+            {"codec": "dvb_subtitle", "forced": "true", "language": "spa"}
+        ]}});
+        let mut answer = json!({});
+        add_grant_details(&plain, &unforced, &mut answer);
+        assert_eq!(answer, json!({"pictureSubtitleCount": 2}));
+
+        // Distinct languages cap at 32 while pictureSubtitleCount keeps the full total.
+        let many: Vec<Value> = (0..35)
+            .map(|i| {
+                let code = format!(
+                    "{}{}",
+                    (b'a' + (i / 26) as u8) as char,
+                    (b'a' + (i % 26) as u8) as char
+                );
+                json!({"codec": "hdmv_pgs_subtitle", "forced": true, "language": code})
+            })
+            .collect();
+        let mut answer = json!({});
+        add_grant_details(
+            &plain,
+            &json!({"file": {"subtitle_tracks": many}}),
+            &mut answer,
+        );
+        assert_eq!(answer["pictureSubtitleCount"], json!(35));
+        let langs = answer["forcedPictureSubtitleLanguages"]
+            .as_array()
+            .expect("array");
+        assert_eq!(langs.len(), 32);
+        assert_eq!(langs[0], json!("aa"));
+        assert_eq!(langs[31], json!("bf"));
     }
 
     #[test]

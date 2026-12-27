@@ -1142,7 +1142,12 @@ fn render_pages(
             let bytes = std::fs::read(extracted)?;
             let mkv = vobsub::parse_mkv(&bytes);
             let header = vobsub::parse_idx(&mkv.codec_private);
-            for timing in vobsub::cue_times(&mkv) {
+            let timings = if opening_only {
+                vobsub::prefix_cue_times(&mkv)
+            } else {
+                vobsub::cue_times(&mkv)
+            };
+            for timing in timings {
                 if let Some(cue) = vobsub::decode_cue(&mkv, &header, &timing) {
                     add(cue)?;
                 }
@@ -1292,26 +1297,40 @@ pub async fn extract(
     Ok(out)
 }
 
-/// Read only closed cues from a bounded Matroska prefix. Sparse subtitles
+/// Read only closed cues from a bounded Matroska or transport stream prefix. Sparse subtitles
 /// can make a time-limited FFmpeg command read all the way to the next cue.
-pub(crate) async fn read_opening_pgs(
+pub(crate) async fn read_opening_images(
     tools: &OcrTools,
     input: &Path,
     index: i64,
+    codec_name: &str,
     language: Option<&str>,
 ) -> Result<Vec<Cue>, OcrError> {
+    // A high-bitrate container can need tens of MiB before the first
+    // caption's clear packet. Keep this independent of the title's size.
+    const OPENING_PREFIX_BYTES: usize = 48 * 1024 * 1024;
     let background = tools
         .background
         .as_ref()
         .ok_or_else(|| OcrError::Unavailable("opening captions require a bounded reader".into()))?;
+    let codec = ImageCodec::from_name(codec_name)
+        .ok_or_else(|| OcrError::UnsupportedCodec(codec_name.into()))?;
+    let extension = input
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .map(str::to_ascii_lowercase);
+    let extension = match extension.as_deref() {
+        Some(ext @ ("mkv" | "ts" | "m2ts" | "mts")) => ext,
+        _ => return Ok(Vec::new()),
+    };
     let scratch = WorkDir::new()?;
-    let prefix = scratch.0.join("opening.mkv");
+    let prefix = scratch.0.join(format!("opening.{extension}"));
     background
-        .copy_prefix(input, &prefix, 16 * 1024 * 1024)
+        .copy_prefix(input, &prefix, OPENING_PREFIX_BYTES)
         .await?;
-    let mut extracted = extract(tools, &prefix, &[(index, ImageCodec::Pgs)]).await?;
+    let mut extracted = extract(tools, &prefix, &[(index, codec)]).await?;
     extracted.opening_only = true;
-    extracted.read(tools, index, "pgs", language).await
+    extracted.read(tools, index, codec_name, language).await
 }
 
 async fn read(

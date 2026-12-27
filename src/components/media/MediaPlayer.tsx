@@ -757,7 +757,7 @@ function MediaPlayerInner({
   // applies the cap per grant; Apple swaps its peak bitrate live), through the
   // same re-grant as a below-floor seek. While the resume prompt is still up
   // there is no session yet, and the first grant carries the new cap anyway.
-  const { maxBitrate } = usePlaybackPrefs()
+  const { maxBitrate, audioLanguage } = usePlaybackPrefs()
   const grantedCapRef = useRef(maxBitrate)
   useEffect(() => {
     if (grantedCapRef.current === maxBitrate) return
@@ -1128,12 +1128,16 @@ function MediaPlayerInner({
     offsetSecs: sessionOffsetSecs,
     accountScope,
   })
+  const fromStart =
+    effectiveStartSecs === 0 && !(autoResume && hasResumePoint) && (grant?.startSecs ?? 0) <= 0
   const subtitleWait = usePictureSubtitleWait({
     enabled: waitForPictureSubtitles,
     accountScope,
     kind,
     grant,
     eligibleForMount: !reviewing && sessionKey === 0 && !hasSwapped && !repairing,
+    fromStart,
+    audioLanguage,
     menu: subtitles,
     pictureWait,
   })

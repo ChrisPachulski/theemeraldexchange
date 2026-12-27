@@ -16,7 +16,7 @@ import { StrictMode, useState, type ReactElement } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { MediaPlayer } from './MediaPlayer'
 import { HEARTBEAT_INTERVAL_MS } from './playbackSession'
-import { PICTURE_SUBTITLE_WAIT_CAP_MS } from './usePictureSubtitleWait'
+import { AUTO_OPENING_SUBTITLE_WAIT_CAP_MS, PICTURE_SUBTITLE_WAIT_CAP_MS } from './usePictureSubtitleWait'
 import { rememberShowSubtitle, setPictureSubtitleWait, setPlaybackPrefs, showTrackMemory } from '../../lib/playbackPrefs'
 import { MAX_SUBTITLE_POLLS, subtitlePollDelayMs } from '../../lib/subtitleTracks'
 import type { MediaEpisode, PlaybackGrant, PlaybackSubtitleTrack } from '../../lib/api/media'
@@ -1620,6 +1620,58 @@ describe('MediaPlayer (mounted) — wait for picture subtitles', () => {
 
     expect(screen.getByTestId('player-engine')).toBeInTheDocument()
     expect(engineMounts.count).toBe(1)
+    await tick(0)
+    expect(preparePictureSubtitlesMock).not.toHaveBeenCalled()
+  })
+
+  it('waits briefly by default for matching forced pictures and starts with their track on the first grant', async () => {
+    auth.user = { sub: 'plex:1001' }
+    playbackMock.mockResolvedValue(hlsGrant({
+      subtitles: [], pictureSubtitleCount: 1, forcedPictureSubtitleLanguages: ['eng'], subtitlesUrl: LIST_URL,
+    }))
+    subtitleTracksMock
+      .mockResolvedValueOnce({ tracks: [], pending: false })
+      .mockResolvedValueOnce({ tracks: [], pending: true })
+      .mockResolvedValueOnce({ tracks: [FORCED], pending: false })
+    preparePictureSubtitlesMock.mockResolvedValueOnce({ pending: true })
+    render(<MediaPlayer kind="movie" id={9} title="Film" onClose={() => {}} />)
+    await flush()
+    await tick(0)
+    await tick(0)
+    expect(preparePictureSubtitlesMock).toHaveBeenCalledTimes(1)
+    expect(engineMounts.count).toBe(0)
+    await tick(1000)
+    expect(shown()).toBe(FORCED.url)
+    expect(engineMounts.count).toBe(1)
+    expect(playbackMock).toHaveBeenCalledTimes(1)
+  })
+
+  it('starts automatically at the opening deadline when forced pictures stay pending', async () => {
+    auth.user = { sub: 'plex:1001' }
+    playbackMock.mockResolvedValue(hlsGrant({
+      subtitles: [], pictureSubtitleCount: 1, forcedPictureSubtitleLanguages: ['eng'], subtitlesUrl: LIST_URL,
+    }))
+    subtitleTracksMock.mockResolvedValue({ tracks: [], pending: true })
+    render(<MediaPlayer kind="movie" id={9} title="Film" onClose={() => {}} />)
+    await flush()
+    await tick(AUTO_OPENING_SUBTITLE_WAIT_CAP_MS - 1)
+    expect(engineMounts.count).toBe(0)
+    await tick(1)
+    expect(engineMounts.count).toBe(1)
+    expect(screen.queryByRole('button', { name: 'Play now' })).not.toBeInTheDocument()
+    expect(preparePictureSubtitlesMock).not.toHaveBeenCalled()
+    expect(playbackMock).toHaveBeenCalledTimes(1)
+  })
+
+  it('skips the opening wait when the forced subtitle language does not match', async () => {
+    auth.user = { sub: 'plex:1001' }
+    playbackMock.mockResolvedValue(hlsGrant({
+      subtitles: [], pictureSubtitleCount: 1, forcedPictureSubtitleLanguages: ['jpn'], subtitlesUrl: LIST_URL,
+    }))
+    subtitleTracksMock.mockResolvedValue({ tracks: [], pending: false })
+    render(<MediaPlayer kind="movie" id={9} title="Film" onClose={() => {}} />)
+    await flush()
+    expect(screen.getByTestId('player-engine')).toBeInTheDocument()
     await tick(0)
     expect(preparePictureSubtitlesMock).not.toHaveBeenCalled()
   })

@@ -456,17 +456,15 @@ impl SessionManager {
         identity: crate::subcache::SourceIdentity,
     ) {
         use crate::subs::{Manifest, PreparedTrack, SyncVerdict, TrackSource, ocr, vtt};
-        if !source
-            .extension()
-            .is_some_and(|ext| ext.eq_ignore_ascii_case("mkv"))
-        {
-            return;
-        }
-        let Some(track) = tracks.iter().find(|t| {
-            t.forced
-                && t.codec.as_deref().and_then(ocr::ImageCodec::from_name)
-                    == Some(ocr::ImageCodec::Pgs)
-        }) else {
+        let Some((track, codec)) = tracks
+            .iter()
+            .filter(|track| track.forced)
+            .find_map(|track| {
+                let codec = track.codec.as_deref()?.trim();
+                ocr::ImageCodec::from_name(codec)?;
+                Some((track, codec))
+            })
+        else {
             return;
         };
         let Some(key) =
@@ -481,7 +479,8 @@ impl SessionManager {
         {
             return;
         }
-        let attempt = ocr::read_opening_pgs(tools, source, track.index, track.language.as_deref());
+        let attempt =
+            ocr::read_opening_images(tools, source, track.index, codec, track.language.as_deref());
         let Ok(Ok(cues)) = tokio::time::timeout(Duration::from_secs(8), attempt).await else {
             return;
         };
