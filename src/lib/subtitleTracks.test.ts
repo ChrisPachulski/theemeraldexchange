@@ -114,23 +114,35 @@ describe('pollSubtitleTracks', () => {
     expect(onList).toHaveBeenCalledExactlyOnceWith(none)
   })
 
-  it('is bounded while the server stays pending, and says so at the end', async () => {
+  it('is bounded while the server stays pending, and marks the end exhausted', async () => {
     const fetchList = vi.fn().mockResolvedValue({ tracks: [], pending: true })
     const onList = vi.fn()
     pollSubtitleTracks({ fetchList, onList })
     await vi.advanceTimersByTimeAsync(24 * 3_600_000)
     expect(fetchList).toHaveBeenCalledTimes(MAX_SUBTITLE_POLLS)
-    expect(onList).toHaveBeenLastCalledWith(none)
+    expect(onList).toHaveBeenLastCalledWith({ tracks: [], pending: false, exhausted: true })
   })
 
-  it('rides out failures, but not for ever', async () => {
+  it('rides out failures, but not for ever, and reports failure at the end', async () => {
     const fetchList = vi.fn().mockResolvedValue({ ...none, failed: true })
-    pollSubtitleTracks({ fetchList, onList: () => undefined })
+    const onList = vi.fn()
+    pollSubtitleTracks({ fetchList, onList })
     await vi.advanceTimersByTimeAsync(3_600_000)
     expect(fetchList).toHaveBeenCalledTimes(MAX_SUBTITLE_POLL_FAILURES)
+    expect(onList).toHaveBeenNthCalledWith(1, { tracks: [], pending: true, failed: true })
+    expect(onList).toHaveBeenLastCalledWith({ tracks: [], pending: false, failed: true })
   })
 
-  it('stopping aborts the request in flight and drops its answer', async () => {
+  it('bounds polling and reports failure when fetchList rejects', async () => {
+    const fetchList = vi.fn().mockRejectedValue(new Error('network down'))
+    const onList = vi.fn()
+    pollSubtitleTracks({ fetchList, onList })
+    await vi.advanceTimersByTimeAsync(3_600_000)
+    expect(fetchList).toHaveBeenCalledTimes(MAX_SUBTITLE_POLL_FAILURES)
+    expect(onList).toHaveBeenLastCalledWith({ tracks: [], pending: false, failed: true })
+  })
+
+  it('stopping aborts the request in flight and drops its answer or rejection', async () => {
     let answer: (v: typeof none) => void = () => undefined
     const fetchList = vi.fn((signal: AbortSignal) => {
       void signal
@@ -145,5 +157,15 @@ describe('pollSubtitleTracks', () => {
     await vi.advanceTimersByTimeAsync(60_000)
     expect(onList).not.toHaveBeenCalled()
     expect(fetchList).toHaveBeenCalledTimes(1)
+
+    let fail: (err: Error) => void = () => undefined
+    const rejecting = vi.fn(() => new Promise<typeof none>((_resolve, reject) => (fail = reject)))
+    const stopReject = pollSubtitleTracks({ fetchList: rejecting, onList })
+    await vi.advanceTimersByTimeAsync(1000)
+    stopReject()
+    fail(new Error('aborted'))
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(onList).not.toHaveBeenCalled()
+    expect(rejecting).toHaveBeenCalledTimes(1)
   })
 })

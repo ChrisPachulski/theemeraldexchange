@@ -87,7 +87,14 @@ export function subtitleLabels(tracks: ReadonlyArray<PlaybackSubtitleTrack>): Su
 
 // ── Late tracks ──────────────────────────────────────────────────────
 
-type SubtitleList = { tracks: PlaybackSubtitleTrack[]; pending: boolean; failed?: boolean }
+export type SubtitleList = { tracks: PlaybackSubtitleTrack[]; pending: boolean; failed?: boolean }
+
+export type SubtitlePollUpdate = {
+  tracks: PlaybackSubtitleTrack[]
+  pending: boolean
+  failed?: true
+  exhausted?: true
+}
 
 export const SUBTITLE_POLL_MAX_DELAY_MS = 60_000
 /** With the delays below, about two hours: longer than preparing a film takes. */
@@ -103,11 +110,11 @@ export function subtitlePollDelayMs(poll: number): number {
 
 /** Ask for the track list until the server says it is complete, handing every
  *  answer to `onList`. The grant doesn't say whether more is coming, so it asks
- *  at least once. Failures in a row, or the poll budget, also end it. Returns
- *  the stop function. */
+ *  at least once. Failures in a row, or the poll budget, also end it and report
+ *  `failed` or `exhausted` instead of a completed list. Returns the stop function. */
 export function pollSubtitleTracks(opts: {
   fetchList: (signal: AbortSignal) => Promise<SubtitleList>
-  onList: (list: SubtitleList) => void
+  onList: (list: SubtitlePollUpdate) => void
 }): () => void {
   let request: AbortController | null = null
   let timer: ReturnType<typeof setTimeout> | undefined
@@ -118,15 +125,29 @@ export function pollSubtitleTracks(opts: {
     request = new AbortController()
     const current = request
     const timeout = setTimeout(() => current.abort(), SUBTITLE_POLL_TIMEOUT_MS)
-    const list = await opts.fetchList(current.signal)
-    clearTimeout(timeout)
+    let list: SubtitleList
+    try {
+      list = await opts.fetchList(current.signal)
+    } catch {
+      list = { tracks: [], pending: false, failed: true }
+    } finally {
+      clearTimeout(timeout)
+    }
     if (stopped) return
-    failures = list.failed ? failures + 1 : 0
-    const again = list.failed ? failures < MAX_SUBTITLE_POLL_FAILURES : list.pending
+    const failed = list.failed === true
+    failures = failed ? failures + 1 : 0
+    const again = failed ? failures < MAX_SUBTITLE_POLL_FAILURES : list.pending
     const more = again && n + 1 < MAX_SUBTITLE_POLLS
-    // A failed answer says nothing about the tracks; only its end matters.
-    opts.onList({ tracks: list.tracks, pending: more })
-    if (more) schedule(n + 1)
+    if (more) {
+      opts.onList(failed ? { tracks: [], pending: true, failed: true } : { tracks: list.tracks, pending: true })
+      schedule(n + 1)
+    } else if (failed) {
+      opts.onList({ tracks: [], pending: false, failed: true })
+    } else if (list.pending) {
+      opts.onList({ tracks: list.tracks, pending: false, exhausted: true })
+    } else {
+      opts.onList({ tracks: list.tracks, pending: false })
+    }
   }
   const schedule = (n: number) => {
     timer = setTimeout(() => void poll(n), subtitlePollDelayMs(n))

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { mediaApi, type PlaybackGrant, type PlaybackSubtitleTrack } from '../../lib/api/media'
 import { rememberShowSubtitle, showTrackMemory, startupSubtitleIndex, usePlaybackPrefs } from '../../lib/playbackPrefs'
 import {
@@ -9,8 +9,11 @@ import {
   subtitleLabels,
   type SubtitleLabel,
   type SubtitlePick,
+  type SubtitlePollUpdate,
 } from '../../lib/subtitleTracks'
 import type { SidecarSubtitle } from '../player/IptvPlayer'
+
+export type SubtitleStatus = 'idle' | 'checking' | 'pending' | 'failed' | 'exhausted'
 
 /** The subtitle menu's contents (MediaControls draws it). */
 export type SubtitleMenu = {
@@ -19,8 +22,41 @@ export type SubtitleMenu = {
   selectedKey: string | null
   /** More tracks are still being prepared. */
   pending: boolean
+  /** Lookup state for the popover status line and manual recheck control. */
+  status?: SubtitleStatus
   picturesUnavailable?: boolean
   onSelect: (key: string | null) => void
+  /** Recheck the current grant's subtitle list URL without requesting a new playback grant. */
+  onRetry?: () => void
+}
+
+export function resolveSubtitleStatus(menu: Pick<SubtitleMenu, 'status' | 'pending'>): SubtitleStatus {
+  return menu.status ?? (menu.pending ? 'pending' : 'idle')
+}
+
+function nextSubtitleStatus(
+  prevStatus: SubtitleStatus | null,
+  update: Pick<SubtitlePollUpdate, 'pending' | 'failed' | 'exhausted'>,
+): SubtitleStatus {
+  if (update.pending) {
+    if (!update.failed) return 'pending'
+    return prevStatus === 'pending' ? 'pending' : 'checking'
+  }
+  if (update.failed) return 'failed'
+  if (update.exhausted) return 'exhausted'
+  return 'idle'
+}
+
+function validSubtitlesUrl(url: string | null | undefined): string | null {
+  const trimmed = url?.trim()
+  if (!trimmed) return null
+  if (trimmed.startsWith('/')) return trimmed
+  try {
+    const parsed = new URL(trimmed)
+    return parsed.protocol === 'http:' || parsed.protocol === 'https:' ? trimmed : null
+  } catch {
+    return null
+  }
 }
 
 /** Subtitle tracks the element itself exposes (inside an mp4 or an HLS
@@ -80,23 +116,54 @@ export function useSubtitles({
 } {
   const prefs = usePlaybackPrefs()
   // Both belong to one grant; a stale one is ignored.
-  const [listed, setListed] = useState<{ grant: PlaybackGrant; tracks: PlaybackSubtitleTrack[]; pending: boolean } | null>(null)
+  const [listed, setListed] = useState<{
+    grant: PlaybackGrant
+    tracks: PlaybackSubtitleTrack[]
+    status: SubtitleStatus
+  } | null>(null)
+  const [retryState, setRetryState] = useState<{ grant: PlaybackGrant; count: number } | null>(null)
   const [audio, setAudio] = useState<{ grant: PlaybackGrant; language: string | null } | null>(null)
   const [picked, setPicked] = useState<{ titleKey: string; pick: SubtitlePick | null } | null>(null)
   const [ownTracks, setOwnTracks] = useState<PlaybackSubtitleTrack[]>([])
+  const pollingRef = useRef(false)
+  const subtitlesUrl = validSubtitlesUrl(grant?.subtitlesUrl)
+  const retryCount = retryState?.grant === grant ? retryState.count : 0
 
   useEffect(() => {
-    const url = grant?.subtitlesUrl
-    if (!grant || !url) return undefined
-    let known = grant.subtitles ?? []
-    return pollSubtitleTracks({
-      fetchList: (signal) => mediaApi.subtitleTracks(url, { signal }),
-      onList: ({ tracks, pending }) => {
-        known = mergeSubtitleTracks(known, tracks)
-        setListed({ grant, tracks: known, pending })
+    void retryCount
+    if (!grant || !subtitlesUrl) return undefined
+    pollingRef.current = true
+    const stop = pollSubtitleTracks({
+      fetchList: (signal) => mediaApi.subtitleTracks(subtitlesUrl, { signal }),
+      onList: (update) => {
+        if (!update.pending) pollingRef.current = false
+        setListed((prev) => {
+          const sameGrant = prev?.grant === grant
+          const base = sameGrant ? prev.tracks : (grant.subtitles ?? [])
+          const status = nextSubtitleStatus(sameGrant ? prev.status : null, update)
+          return { grant, tracks: mergeSubtitleTracks(base, update.tracks), status }
+        })
       },
     })
-  }, [grant])
+    return () => {
+      pollingRef.current = false
+      stop()
+    }
+  }, [grant, subtitlesUrl, retryCount])
+
+  const onRetry = useCallback(() => {
+    if (!grant || !subtitlesUrl || pollingRef.current) return
+    pollingRef.current = true
+    setListed((prev) => ({
+      grant,
+      tracks: prev?.grant === grant ? prev.tracks : (grant.subtitles ?? []),
+      status: 'checking',
+    }))
+    setRetryState((prev) => ({
+      grant,
+      count: prev?.grant === grant ? prev.count + 1 : 1,
+    }))
+  }, [grant, subtitlesUrl])
 
   const current = listed?.grant === grant ? listed : null
   const offered = useMemo(
@@ -161,10 +228,18 @@ export function useSubtitles({
     return tracks.map((t, i) => ({ key: t.key, ...labels[i] }))
   }, [tracks])
 
+  const status: SubtitleStatus = current?.status ?? 'idle'
+  const picturesUnavailable = (grant?.pictureSubtitleCount ?? 0) > offered.filter((track) => track.source === 'ocr').length
+
   return {
     menu: {
-      options, selectedKey, pending: current?.pending ?? false, onSelect,
-      picturesUnavailable: (grant?.pictureSubtitleCount ?? 0) > offered.filter((track) => track.source === 'ocr').length,
+      options,
+      selectedKey,
+      pending: status === 'pending',
+      status,
+      picturesUnavailable,
+      onSelect,
+      ...(subtitlesUrl && current ? { onRetry } : {}),
     },
     subtitle: selected?.url
       ? {

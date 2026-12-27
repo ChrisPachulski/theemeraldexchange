@@ -144,11 +144,14 @@ describe('MediaControls subtitle menu', () => {
     { key: 'gen-1', name: 'Spanish', origin: 'Auto-generated' },
   ]
 
-  function Bar({ initial = null, pending = false, options = OPTIONS, onPick }: {
+  function Bar({ initial = null, pending = false, status, picturesUnavailable, options = OPTIONS, onPick, onRetry }: {
     initial?: string | null
     pending?: boolean
+    status?: 'idle' | 'checking' | 'pending' | 'failed' | 'exhausted'
+    picturesUnavailable?: boolean
     options?: typeof OPTIONS
     onPick?: (key: string | null) => void
+    onRetry?: () => void
   }) {
     const [selectedKey, setSelectedKey] = useState(initial)
     const [video] = useState(makeVideo)
@@ -162,7 +165,7 @@ describe('MediaControls subtitle menu', () => {
         offsetSecs={0}
         totalDurationSecs={3600}
         onSeekBelowOffset={() => undefined}
-        subtitles={{ options, selectedKey, pending, onSelect }}
+        subtitles={{ options, selectedKey, pending, status, picturesUnavailable, onSelect, onRetry }}
       />
     )
   }
@@ -176,6 +179,50 @@ describe('MediaControls subtitle menu', () => {
     rerender(<Bar options={[]} pending />)
     expect(screen.getByRole('button', { name: 'Subtitles: Off' })).toBeInTheDocument()
     expect(screen.getByRole('status', { hidden: true })).toHaveTextContent('Preparing more subtitles…')
+  })
+
+  it('distinguishes failed, exhausted, operator-prepared and checking states, keeping retry separate from radios', () => {
+    const onRetry = vi.fn()
+    const { rerender } = render(<Bar options={[]} status="failed" onRetry={onRetry} />)
+    expect(screen.getByRole('button', { name: 'Subtitles: Off' })).toBeInTheDocument()
+    expect(screen.getByRole('status', { hidden: true })).toHaveTextContent('Subtitles are temporarily unavailable.')
+    const group = screen.getByRole('radiogroup', { name: 'Subtitle track', hidden: true })
+    const retryBtn = screen.getByRole('button', { name: 'Retry', hidden: true })
+    expect(group.contains(retryBtn)).toBe(false)
+    expect(document.activeElement).not.toBe(retryBtn)
+
+    const hide = vi.fn()
+    popover().hidePopover = hide
+    fireEvent.click(retryBtn)
+    expect(onRetry).toHaveBeenCalledTimes(1)
+    expect(hide).not.toHaveBeenCalled()
+
+    rerender(<Bar options={[]} status="checking" onRetry={onRetry} />)
+    expect(screen.getByRole('status', { hidden: true })).toHaveTextContent('Checking for subtitles…')
+    const checkingBtn = screen.getByRole('button', { name: 'Checking…', hidden: true })
+    expect(checkingBtn).toHaveAttribute('aria-disabled', 'true')
+    fireEvent.click(checkingBtn)
+    expect(onRetry).toHaveBeenCalledTimes(1)
+
+    rerender(<Bar options={[]} status="exhausted" onRetry={onRetry} />)
+    expect(screen.getByRole('status', { hidden: true })).toHaveTextContent(
+      'Subtitles are still preparing. Check again in a moment.',
+    )
+    expect(screen.getByRole('button', { name: 'Check again', hidden: true })).toBeInTheDocument()
+
+    rerender(<Bar options={[]} status="idle" picturesUnavailable onRetry={onRetry} />)
+    expect(screen.getByRole('status', { hidden: true })).toHaveTextContent(
+      'Some picture subtitles need server preparation before you can use them.',
+    )
+    expect(screen.getByRole('button', { name: 'Check again', hidden: true })).toBeInTheDocument()
+
+    // Without a valid recheck handler, no retry button renders.
+    rerender(<Bar options={[]} status="idle" picturesUnavailable />)
+    expect(screen.queryByRole('button', { name: /Check again|Retry/, hidden: true })).toBeNull()
+
+    // Genuinely empty settled list hides the subtitle button.
+    rerender(<Bar options={[]} status="idle" onRetry={onRetry} />)
+    expect(screen.queryByRole('button', { name: /^Subtitles/ })).toBeNull()
   })
 
   it('is a named radio group of Off plus every track, each read with its origin', () => {

@@ -17,6 +17,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { MediaPlayer } from './MediaPlayer'
 import { HEARTBEAT_INTERVAL_MS } from './playbackSession'
 import { setPlaybackPrefs, showTrackMemory } from '../../lib/playbackPrefs'
+import { MAX_SUBTITLE_POLLS, subtitlePollDelayMs } from '../../lib/subtitleTracks'
 import type { MediaEpisode, PlaybackGrant, PlaybackSubtitleTrack } from '../../lib/api/media'
 
 const { playbackMock, heartbeatMock, stopMock, flushWatchMock, markersMock, chaptersMock, subtitleTracksMock, reportMock, engineProps } = vi.hoisted(() => ({
@@ -862,6 +863,199 @@ describe('MediaPlayer (mounted) — subtitles', () => {
     await tick(0)
     attachVideo()
     expect(screen.queryByText(/picture subtitles/i)).not.toBeInTheDocument()
+  })
+
+  it('hides the subtitle button when the settled list is genuinely empty and no pictures are missing', async () => {
+    playbackMock.mockResolvedValue(hlsGrant({ subtitles: [], subtitlesUrl: LIST_URL }))
+    subtitleTracksMock.mockResolvedValue({ tracks: [], pending: false })
+    mount()
+    await tick(0)
+    attachVideo()
+    await tick(0)
+    expect(subtitleTracksMock).toHaveBeenCalledTimes(1)
+    expect(screen.queryByRole('button', { name: /^Subtitles/ })).toBeNull()
+  })
+
+  it('keeps an accessible retry state after bounded failures, deduplicates clicks, and applies a late forced track without re-granting', async () => {
+    heartbeatMock.mockResolvedValue(200)
+    playbackMock.mockResolvedValue(hlsGrant({ subtitles: [], subtitlesUrl: LIST_URL }))
+    subtitleTracksMock.mockRejectedValue(new Error('network down'))
+    mount()
+    await tick(0)
+    attachVideo()
+    const grantBefore = engineProps.current?.grant
+
+    await tick(15_000)
+    expect(subtitleTracksMock).toHaveBeenCalledTimes(5)
+    expect(screen.getByRole('button', { name: 'Subtitles: Off' })).toBeInTheDocument()
+    expect(screen.getByRole('status', { hidden: true })).toHaveTextContent('Subtitles are temporarily unavailable.')
+
+    const forced = track('ocr-2', { source: 'ocr', forced: true })
+    let resolveRetry: (v: { tracks: PlaybackSubtitleTrack[]; pending: boolean }) => void = () => undefined
+    subtitleTracksMock.mockImplementationOnce(
+      () => new Promise((resolve) => { resolveRetry = resolve }),
+    )
+
+    const retryBtn = screen.getByRole('button', { name: 'Retry', hidden: true })
+    fireEvent.click(retryBtn)
+    fireEvent.click(screen.getByRole('button', { name: 'Checking…', hidden: true }))
+    await tick(0)
+    expect(subtitleTracksMock).toHaveBeenCalledTimes(6)
+
+    resolveRetry({ tracks: [EN, forced], pending: false })
+    await tick(0)
+    expect(shown()).toBe(forced.url)
+    expect(screen.getByRole('button', { name: 'Subtitles: English · Forced' })).toBeInTheDocument()
+    expect(playbackMock).toHaveBeenCalledTimes(1)
+    expect(engineProps.current?.grant).toBe(grantBefore)
+    expect(screen.queryByRole('button', { name: /Retry|Check again|Checking/, hidden: true })).toBeNull()
+  })
+
+  it('keeps existing tracks and explicit Off across poll exhaustion and retry', async () => {
+    playbackMock.mockResolvedValue(hlsGrant({ subtitles: [], subtitlesUrl: LIST_URL, heartbeatUrl: null }))
+    subtitleTracksMock.mockResolvedValue({ tracks: [ES], pending: true })
+    mount()
+    await tick(0)
+    attachVideo()
+    await tick(0)
+    expect(radio('Spanish')).toBeInTheDocument()
+
+    // Pick another track first so switching to Off fires onChange and records explicit Off.
+    fireEvent.click(radio('Spanish'))
+    expect(shown()).toBe(ES.url)
+    expect(screen.getByRole('button', { name: 'Subtitles: Spanish' })).toBeInTheDocument()
+    fireEvent.click(radio('Off'))
+    expect(shown()).toBeNull()
+    expect(showTrackMemory(5)).toEqual({ subtitleOff: true })
+
+    const pollBudgetMs = Array.from({ length: MAX_SUBTITLE_POLLS }, (_, i) => subtitlePollDelayMs(i)).reduce(
+      (sum, ms) => sum + ms,
+      0,
+    )
+    await tick(pollBudgetMs)
+    expect(subtitleTracksMock).toHaveBeenCalledTimes(MAX_SUBTITLE_POLLS)
+    expect(screen.getByRole('status', { hidden: true })).toHaveTextContent(
+      'Subtitles are still preparing. Check again in a moment.',
+    )
+    expect(radio('Spanish')).toBeInTheDocument()
+
+    const forced = track('ocr-2', { source: 'ocr', forced: true })
+    subtitleTracksMock.mockResolvedValueOnce({ tracks: [EN, forced], pending: false })
+    fireEvent.click(screen.getByRole('button', { name: 'Check again', hidden: true }))
+    await tick(0)
+
+    expect(radio('Spanish')).toBeInTheDocument()
+    expect(radio('English')).toBeInTheDocument()
+    expect(radio('English · Forced Read from images')).toBeInTheDocument()
+    expect(radio('Off')).toBeChecked()
+    expect(screen.getByRole('button', { name: 'Subtitles: Off' })).toBeInTheDocument()
+    expect(shown()).toBeNull()
+    expect(showTrackMemory(5)).toEqual({ subtitleOff: true })
+    expect(playbackMock).toHaveBeenCalledTimes(1)
+  })
+
+  it('preserves a viewer-selected track and its URL across failures and user retry', async () => {
+    setPlaybackPrefs({ subtitleMode: 'always' })
+    heartbeatMock.mockResolvedValue(200)
+    playbackMock.mockResolvedValue(hlsGrant({ subtitles: [], subtitlesUrl: LIST_URL }))
+    subtitleTracksMock
+      .mockResolvedValueOnce({ tracks: [ES], pending: true })
+      .mockResolvedValue({ tracks: [], pending: false, failed: true })
+    mount()
+    await tick(0)
+    attachVideo()
+    await tick(0)
+    fireEvent.click(radio('Spanish'))
+    expect(shown()).toBe(ES.url)
+    expect(screen.getByRole('button', { name: 'Subtitles: Spanish' })).toBeInTheDocument()
+
+    await tick(31_000)
+    expect(screen.getByRole('status', { hidden: true })).toHaveTextContent('Subtitles are temporarily unavailable.')
+    expect(shown()).toBe(ES.url)
+
+    subtitleTracksMock.mockResolvedValueOnce({
+      tracks: [track(ES.key, { language: 'spa', url: 'https://api.example/subs/reissued.vtt' }), EN],
+      pending: false,
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Retry', hidden: true }))
+    await tick(0)
+
+    expect(radio('English')).not.toBeChecked()
+    expect(radio('Spanish')).toBeChecked()
+    expect(screen.getByRole('button', { name: 'Subtitles: Spanish' })).toBeInTheDocument()
+    expect(showTrackMemory(5)).toEqual({ subtitleLanguage: 'spa' })
+    // Original track object/URL stays intact so cues do not reload.
+    expect(shown()).toBe(ES.url)
+    expect(playbackMock).toHaveBeenCalledTimes(1)
+  })
+
+  it('lets the viewer recheck unprepared picture tracks only when subtitlesUrl is valid', async () => {
+    const ocrTrack = track('ocr-1', { source: 'ocr' })
+    playbackMock.mockResolvedValue(hlsGrant({ subtitles: [], pictureSubtitleCount: 1, subtitlesUrl: LIST_URL }))
+    subtitleTracksMock
+      .mockResolvedValueOnce({ tracks: [], pending: false })
+      .mockResolvedValueOnce({ tracks: [ocrTrack], pending: false })
+    const { unmount } = mount()
+    await tick(0)
+    attachVideo()
+    await tick(0)
+
+    const checkAgain = screen.getByRole('button', { name: 'Check again', hidden: true })
+    fireEvent.click(checkAgain)
+    await tick(0)
+    expect(subtitleTracksMock).toHaveBeenCalledTimes(2)
+    expect(radio('English Read from images')).toBeInTheDocument()
+    expect(screen.queryByText(/picture subtitles/i)).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Check again', hidden: true })).toBeNull()
+    expect(playbackMock).toHaveBeenCalledTimes(1)
+    unmount()
+
+    playbackMock.mockResolvedValue(hlsGrant({ subtitles: [], pictureSubtitleCount: 1, subtitlesUrl: null }))
+    mount()
+    await tick(0)
+    attachVideo()
+    expect(screen.getByText(/picture subtitles/i)).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Check again', hidden: true })).toBeNull()
+  })
+
+  it('aborts an in-flight retry and ignores its late result on title switch', async () => {
+    const listUrl1 = 'https://api.example/subtitles/1?t=tok'
+    const listUrl2 = 'https://api.example/subtitles/2?t=tok'
+    heartbeatMock.mockResolvedValue(200)
+    playbackMock
+      .mockResolvedValueOnce(hlsGrant({ subtitles: [], subtitlesUrl: listUrl1 }))
+      .mockResolvedValueOnce(hlsGrant({ subtitles: [ES], subtitlesUrl: listUrl2 }))
+    subtitleTracksMock.mockResolvedValue({ tracks: [], pending: false, failed: true })
+
+    const { rerender } = render(
+      <MediaPlayer kind="episode" id={1} title="E1" episodes={[ep(1), ep(2)]} onPlayEpisode={() => {}} onClose={() => {}} />,
+    )
+    await tick(0)
+    attachVideo()
+    await tick(15_000)
+
+    let resolveStale: (v: { tracks: PlaybackSubtitleTrack[]; pending: boolean }) => void = () => undefined
+    let retrySignal: AbortSignal | undefined
+    subtitleTracksMock.mockImplementationOnce((_url: string, opts?: { signal?: AbortSignal }) => {
+      retrySignal = opts?.signal
+      return new Promise((resolve) => { resolveStale = resolve })
+    })
+    subtitleTracksMock.mockResolvedValueOnce({ tracks: [ES], pending: false })
+
+    fireEvent.click(screen.getByRole('button', { name: 'Retry', hidden: true }))
+    await tick(0)
+    expect(retrySignal?.aborted).toBe(false)
+
+    rerender(
+      <MediaPlayer kind="episode" id={2} title="E2" episodes={[ep(1), ep(2)]} onPlayEpisode={() => {}} onClose={() => {}} />,
+    )
+    await tick(0)
+    expect(retrySignal?.aborted).toBe(true)
+
+    resolveStale({ tracks: [EN], pending: false })
+    await tick(0)
+    expect(screen.queryByRole('radio', { name: 'English', hidden: true })).toBeNull()
+    expect(radio('Spanish')).toBeInTheDocument()
   })
 
   it('a late track does not override the viewer, and closing the player stops asking', async () => {

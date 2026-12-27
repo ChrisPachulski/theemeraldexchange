@@ -7,7 +7,7 @@ import { formatPlaybackTime } from './playbackSession'
 import { EpisodeList } from './EpisodePicker'
 import { PlaybackSettingsFields } from './PlaybackSettings'
 import { SubtitleMenu } from './SubtitleMenu'
-import type { SubtitleMenu as SubtitleMenuState } from './useSubtitles'
+import { resolveSubtitleStatus, type SubtitleMenu as SubtitleMenuState } from './useSubtitles'
 import { parseTrickplayPlaylist, thumbAt, type TrickplayThumb } from './trickplay'
 import type { MediaChapter, MediaEpisode, MediaMarker } from '../../lib/api/media'
 import type { Cut, FilterCategory } from '../../lib/familyFilters'
@@ -313,7 +313,11 @@ export function MediaControls({
   const filterId = useId()
   const queueId = useId()
   const subtitlesId = useId()
-  const hasSubtitles = subtitles != null && (subtitles.options.length > 0 || subtitles.pending || subtitles.picturesUnavailable)
+  const hasSubtitles =
+    subtitles != null &&
+    (subtitles.options.length > 0 ||
+      subtitles.picturesUnavailable ||
+      resolveSubtitleStatus(subtitles) !== 'idle')
   const prefs = usePlaybackPrefs()
   // Ref twin of the element prop: the handlers below drive the element
   // imperatively (seek/mute/play), which the immutability lint only permits

@@ -45,9 +45,15 @@ type Grant = { id: number; body: Record<string, unknown> }
 
 async function mockLibrary(
   page: Page,
-  opts: { subtitle?: boolean; brokenStream?: boolean; markers?: boolean } = {},
+  opts: {
+    subtitle?: boolean
+    brokenStream?: boolean
+    markers?: boolean
+    subtitlesList?: (id: number, call: number) => { status: number; body: unknown }
+  } = {},
 ): Promise<Grant[]> {
   const grants: Grant[] = []
+  let subtitleListCalls = 0
   await installBackgroundMocks(page)
   await mockMe(page, REGULAR_USER)
   await page.route('**/api/limits', (r) => r.fulfill(json({ maxMovieGb: 10, maxSeasonGb: 25, mediaEnabled: true })))
@@ -65,7 +71,18 @@ async function mockLibrary(
         url: forced ? `/api/transcode/sess-${id}/index.m3u8?t=tok` : `/api/media/stream/episode/${id}?t=tok`,
         durationSecs: 60,
         subtitle: opts.subtitle ? { url: `/api/media/subs/${id}.vtt?t=tok`, language: 'eng', forced: false } : null,
+        ...(opts.subtitlesList ? { subtitles: [], subtitlesUrl: `/api/media/subtitles/${id}?t=tok` } : {}),
       }))
+    }
+    const subList = p.match(/\/subtitles\/(\d+)$/)
+    if (subList && opts.subtitlesList) {
+      subtitleListCalls += 1
+      const reply = opts.subtitlesList(Number(subList[1]), subtitleListCalls)
+      return route.fulfill({
+        status: reply.status,
+        contentType: 'application/json',
+        body: JSON.stringify(reply.body),
+      })
     }
     if (p.startsWith('/api/media/stream/')) {
       if (opts.brokenStream) return route.fulfill({ status: 200, contentType: 'video/webm', body: 'not a video' })
@@ -275,6 +292,65 @@ test('a progressive file the browser cannot decode re-grants with forced HLS', a
   await page.getByRole('button', { name: /Test Show/ }).first().click()
   await page.getByRole('button', { name: 'Play S1E1' }).click()
   await expect.poll(() => grants.filter((g) => g.id === 101 && g.body.force_hls === true).length).toBe(1)
+})
+
+test('subtitle list retry recovers late tracks without a new playback grant or seek', async ({ page }) => {
+  await page.clock.install()
+  let listCalls = 0
+  const grants = await mockLibrary(page, {
+    subtitlesList: (id, call) => {
+      listCalls = call
+      if (call <= 5) return { status: 503, body: { error: 'unavailable' } }
+      return {
+        status: 200,
+        body: {
+          subtitles: [
+            {
+              key: 'ocr-1',
+              url: `/api/media/subs/${id}.vtt?t=tok`,
+              language: 'eng',
+              title: null,
+              forced: true,
+              sdh: false,
+              source: 'ocr',
+              shifted: false,
+            },
+          ],
+          pending: false,
+        },
+      }
+    },
+  })
+  await openEpisode(page)
+
+  // Step through the bounded failure backoff until the retry state appears.
+  const backoffSteps = [0, 1_100, 2_100, 4_100, 8_100]
+  for (let i = 0; i < backoffSteps.length; i += 1) {
+    if (backoffSteps[i] > 0 && listCalls < i + 1) await page.clock.runFor(backoffSteps[i])
+    await expect.poll(() => listCalls).toBeGreaterThanOrEqual(i + 1)
+  }
+  await expect.poll(() => listCalls).toBe(5)
+
+  const subBtn = page.getByRole('button', { name: 'Subtitles: Off' })
+  await expect(subBtn).toBeVisible()
+  await subBtn.click()
+  const popover = page.getByRole('group', { name: 'Subtitles' })
+  await expect(popover).toBeVisible()
+  await expect(popover).toContainText('Subtitles are temporarily unavailable.')
+
+  const grantsBefore = grants.length
+  const timeBefore = await video(page).evaluate((v: HTMLVideoElement) => v.currentTime)
+  await popover.getByRole('button', { name: 'Retry' }).click()
+  await page.clock.runFor(50)
+
+  await expect.poll(() => listCalls).toBe(6)
+  expect(grants.length).toBe(grantsBefore)
+  await expect.poll(() => video(page).evaluate((v: HTMLVideoElement) => v.currentTime)).toBeGreaterThanOrEqual(timeBefore)
+  await expect(popover.getByRole('radio', { name: /English · Forced/ })).toBeChecked()
+  await expect(popover.getByRole('button', { name: /Retry|Check again/ })).toHaveCount(0)
+  await expect
+    .poll(() => video(page).evaluate((v: HTMLVideoElement) => Array.from(v.textTracks, (t) => t.mode)))
+    .toContain('showing')
 })
 
 for (const preference of ['system', 'app']) {
