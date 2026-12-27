@@ -65,18 +65,23 @@ test('an unavailable recommendation setting never displays a paid key form', asy
   await expect(page.getByText('Your AI key', { exact: true })).toHaveCount(0)
 })
 
-test('the external ranking form explains the shared and personal data sent', async ({ page }) => {
+test('the external ranking form explains public candidates, aggregate genres, local filtering, encryption, and cost', async ({ page }) => {
   await signedIn(page, REGULAR_USER, { useLocalRecommender: false, externalRankingEnabled: true })
   await page.route('**/api/settings/anthropic-key', (route) => route.fulfill(json({ set: false })))
   await openMenu(page, REGULAR_USER)
   await page.getByText('Your AI key', { exact: true }).click()
   const notice = page.locator('.api-key-settings__hint')
   await expect(notice).toContainText('Anthropic')
-  await expect(notice).toContainText('household')
-  await expect(notice).toContainText('rejected')
-  await expect(notice).toContainText('liked')
+  await expect(notice).toContainText('public candidate titles')
+  await expect(notice).toContainText('aggregate genre preferences')
+  await expect(notice).toContainText('household library')
+  await expect(notice).toContainText('rejected titles')
+  await expect(notice).toContainText('liked titles')
   await expect(notice).toContainText('recent suggestions')
-  await expect(notice).toContainText('paid')
+  await expect(notice).toContainText('locally')
+  await expect(notice).toContainText('no private title lists')
+  await expect(notice).toContainText('paid API key')
+  await expect(notice).toContainText('stored encrypted')
 })
 
 test('disabled external ranking never shows a paid key form and confirms clearing a saved key', async ({ page }) => {

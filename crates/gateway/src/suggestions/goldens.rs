@@ -1,19 +1,19 @@
 //! Replays suggestions-goldens.json (gen-suggestions-goldens.ts):
 //!
-//! * the prompt builders and title/genre helpers against the TS text, exactly;
+//! * the title, genre-distribution, and genre-ID helpers against the TS text
+//!   exactly, plus privacy/format checks on the coarse genre and pool blocks;
 //! * every route scenario through [`crate::router`] against the Rust copy of
-//!   the fake, each with a fresh state: per step the same status,
-//!   Content-Type, Server-Timing phase names and body (JSON as values,
-//!   numbers as JS numbers), the same requests at the fake (a multiset: TMDB
-//!   pages and lookups run concurrently on both sides), the same usage.jsonl
-//!   lines (minus ts) and the same rejections/feedback files.
+//!   the fake, each with a fresh state: per step the exact status,
+//!   Content-Type, Server-Timing phase names, body JSON, non-provider upstream
+//!   requests, usage.jsonl lines (minus ts), and rejections/feedback files;
+//!   paid-provider calls are verified for envelope, settings, tool schema,
+//!   call count, and outbound privacy bounds (initial and retry).
 //!
-//! Normalized on both sides: today's date, the salt, a principal Bearer, and
-//! the shuffled CANDIDATE POOL lines (sorted, unnumbered). The Claude
+//! Normalized on both sides: today's date and a principal Bearer. The Claude
 //! deadline runs as 1.5 s and the transient-retry wait as 0, as in the
 //! generator.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -28,7 +28,7 @@ use super::fake::{Call, Fake, Route};
 use super::prompt;
 use super::{Item, LibItem, Suggestions, Timings};
 use crate::AppState;
-use crate::stores::{IdTitle, Kind};
+use crate::stores::Kind;
 use crate::testutil::{add_member, config, cookie};
 
 fn goldens() -> Value {
@@ -58,60 +58,74 @@ fn libs(v: &Value) -> Vec<LibItem> {
         .collect()
 }
 
-fn entries(v: &Value) -> Vec<IdTitle> {
-    v.as_array()
-        .unwrap()
-        .iter()
-        .map(|e| IdTitle {
-            id: e["id"].as_u64().unwrap(),
-            title: e["title"].as_str().unwrap().into(),
-        })
-        .collect()
-}
-
 fn kind(v: &Value) -> Kind {
     Kind::parse(v.as_str().unwrap()).unwrap()
 }
 
+fn is_canonical_genre(k: Kind, label: &str) -> bool {
+    super::tmdb::allowlisted_genre(k, label).is_some_and(|(_, canon)| canon == label)
+}
+
+fn check_genre_profile_block(k: Kind, text: &str) -> Result<(), String> {
+    let prefix = "TARGET GENRE MIX (approximate coarse proportions across your picks): ";
+    let rest = text
+        .strip_prefix(prefix)
+        .ok_or_else(|| format!("bad genre profile header: {text:?}"))?;
+    let parts: Vec<&str> = rest.split(", ").collect();
+    if parts.is_empty() || parts.len() > 5 {
+        return Err(format!("genre profile length {}: {text:?}", parts.len()));
+    }
+    for part in parts {
+        let Some((label, pct_s)) = part.rsplit_once(" ~") else {
+            return Err(format!("malformed genre entry: {part:?}"));
+        };
+        if !is_canonical_genre(k, label) {
+            return Err(format!("non-allowlisted genre {label:?} for {k:?}"));
+        }
+        let pct: u8 = pct_s
+            .strip_suffix('%')
+            .and_then(|s| s.parse().ok())
+            .ok_or_else(|| format!("bad genre pct: {part:?}"))?;
+        if !matches!(pct, 10 | 20 | 30 | 40 | 50 | 60 | 70 | 80 | 90 | 100) {
+            return Err(format!("unbucketed genre pct {pct} in {part:?}"));
+        }
+    }
+    Ok(())
+}
+
+fn check_eq(failures: &mut Vec<String>, what: &str, got: Value, want: &Value) {
+    if &got != want {
+        failures.push(format!("{what}:\n  got  {got}\n  want {want}"));
+    }
+}
+
 #[test]
-fn prompt_builders_match_the_ts_text() {
+fn prompt_builders_and_helpers_match_goldens() {
     let g = goldens();
     let p = &g["prompts"];
     let mut failures = vec![];
-    let mut check = |what: &str, got: Value, want: &Value| {
-        if &got != want {
-            failures.push(format!("{what}:\n  got  {got}\n  want {want}"));
-        }
-    };
     for c in p["genre_distribution"].as_array().unwrap() {
         let n = c["n"].as_u64().unwrap() as usize;
-        check(
+        check_eq(
+            &mut failures,
             "genre_distribution",
             json!(prompt::compute_genre_distribution(&libs(&c["library"]), n)),
             &c["out"],
         );
     }
     for c in p["library_block"].as_array().unwrap() {
-        let got = prompt::build_library_block(
-            kind(&c["kind"]),
-            &libs(&c["library"]),
-            &entries(&c["rejections"]),
-        );
-        check("library_block", got.into(), &c["out"]);
-    }
-    for c in p["likes_block"].as_array().unwrap() {
-        check(
-            "likes_block",
-            prompt::build_user_likes_block(&entries(&c["liked"])).into(),
-            &c["out"],
-        );
-    }
-    for c in p["priority_block"].as_array().unwrap() {
-        check(
-            "priority_block",
-            prompt::build_priority_taste_block(&libs(&c["library"])).into(),
-            &c["out"],
-        );
+        let k = kind(&c["kind"]);
+        let profile = prompt::build_coarse_genre_profile(k, &libs(&c["library"]));
+        let block = prompt::build_genre_profile_block(&profile);
+        if profile.is_empty() {
+            if !block.is_empty() {
+                failures.push(format!(
+                    "genre_profile_block non-empty for empty profile: {block:?}"
+                ));
+            }
+        } else if let Err(e) = check_genre_profile_block(k, &block) {
+            failures.push(format!("genre_profile_block: {e}"));
+        }
     }
     for c in p["pool_block"].as_array().unwrap() {
         let items: Vec<Item> = c["candidates"]
@@ -125,23 +139,20 @@ fn prompt_builders_match_the_ts_text() {
                 ..Item::default()
             })
             .collect();
-        check(
-            "pool_block",
-            prompt::build_candidate_pool_block(&items).into(),
-            &c["out"],
-        );
-    }
-    for c in p["recently_shown_block"].as_array().unwrap() {
-        check(
-            "recently_shown_block",
-            prompt::build_recently_shown_block(&entries(&c["items"])).into(),
-            &c["out"],
-        );
+        let got = prompt::build_candidate_pool_block(&items);
+        if c["out"].as_str().unwrap().is_empty() {
+            check_eq(&mut failures, "pool_block_empty", got.into(), &c["out"]);
+        } else if !got.starts_with("CANDIDATE POOL \u{2014} ")
+            || got.contains("HOUSEHOLD")
+            || got.contains("NEVER SUGGEST")
+        {
+            failures.push(format!("pool_block privacy/format violation: {got:?}"));
+        }
     }
     for c in p["titles"].as_array().unwrap() {
         let t = c["title"].as_str().unwrap();
         let got = json!({ "title": t, "normalized": super::normalize_title(t), "base": super::normalize_title_base(t) });
-        check("titles", got, c);
+        check_eq(&mut failures, "titles", got, c);
     }
     for c in p["title_matches"].as_array().unwrap() {
         let set_titles: Vec<&str> = c["set"]
@@ -152,14 +163,16 @@ fn prompt_builders_match_the_ts_text() {
             .collect();
         let set = super::title_set(set_titles, c["include_base"].as_bool().unwrap());
         let pick = c["pick"].as_str().unwrap();
-        check(
+        check_eq(
+            &mut failures,
             &format!("title_matches {pick:?} in {}", c["set"]),
             super::title_matches(pick, &set).into(),
             &c["out"],
         );
     }
     for c in p["top_genres"].as_array().unwrap() {
-        check(
+        check_eq(
+            &mut failures,
             "top_genres",
             json!(super::tmdb::top_genre_names(&libs(&c["library"]), 5)),
             &c["out"],
@@ -172,7 +185,8 @@ fn prompt_builders_match_the_ts_text() {
             .iter()
             .map(|s| s.as_str().unwrap().into())
             .collect();
-        check(
+        check_eq(
+            &mut failures,
             "genre_ids",
             json!(super::tmdb::genre_ids(kind(&c["kind"]), &names)),
             &c["out"],
@@ -181,35 +195,261 @@ fn prompt_builders_match_the_ts_text() {
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
-/// The CANDIDATE POOL list sorted without numbers, the salt masked.
-fn norm_anthropic(body: &Value, salt: &Regex) -> Value {
-    let mut b = body.clone();
-    let num = Regex::new(r"^\d+\. ").unwrap();
-    if let Some(system) = b["system"].as_array_mut() {
-        for block in system {
-            let text = block["text"].as_str().unwrap_or_default().to_string();
-            if text.starts_with("CANDIDATE POOL") {
-                let (head, list) = text.split_once("\n\n").unwrap_or((&text, ""));
-                let mut lines: Vec<String> = list
-                    .split('\n')
-                    .map(|l| num.replace(l, "").into_owned())
-                    .collect();
-                lines.sort();
-                block["text"] = format!("{head}\n\n{}", lines.join("\n")).into();
+const FORBIDDEN_OUTBOUND: &[&str] = &[
+    "household library",
+    "already owned",
+    "never suggest",
+    "recently shown",
+    "priority taste",
+    "user likes",
+    "tmdb lookup failed",
+    "tmdb top match",
+    "duplicate of an earlier pick",
+];
+
+fn collect_titles(arr: Option<&[Value]>, out: &mut Vec<String>) {
+    if let Some(items) = arr {
+        for it in items {
+            if let Some(t) = it
+                .get("title")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+            {
+                out.push(t.to_string());
             }
         }
     }
-    if let Some(messages) = b["messages"].as_array_mut() {
-        for m in messages {
-            if let Some(s) = m["content"].as_str() {
-                m["content"] = salt
-                    .replace_all(s, "[Request salt: <salt>]")
-                    .into_owned()
-                    .into();
+}
+
+fn step_private_titles(
+    sc: &Value,
+    step: &Value,
+    subs: &HashMap<String, String>,
+    k: Kind,
+) -> HashSet<String> {
+    let mut raw = vec![];
+    let ks = k.as_str();
+    collect_titles(
+        sc.get("rejections")
+            .and_then(|r| r.get(ks))
+            .and_then(Value::as_array)
+            .map(Vec::as_slice),
+        &mut raw,
+    );
+    collect_titles(
+        step["stores"]["rejections"]
+            .get(ks)
+            .and_then(Value::as_array)
+            .map(Vec::as_slice),
+        &mut raw,
+    );
+    if let Some(who) = step["as"].as_str() {
+        for field in ["liked", "disliked"] {
+            collect_titles(
+                sc.get("feedback")
+                    .and_then(|f| f.get(who))
+                    .and_then(|u| u.get(ks))
+                    .and_then(|l| l.get(field))
+                    .and_then(Value::as_array)
+                    .map(Vec::as_slice),
+                &mut raw,
+            );
+            if let Some(sub) = subs.get(who) {
+                collect_titles(
+                    step["stores"]["feedback"]
+                        .get(sub)
+                        .and_then(|u| u.get(ks))
+                        .and_then(|l| l.get(field))
+                        .and_then(Value::as_array)
+                        .map(Vec::as_slice),
+                    &mut raw,
+                );
             }
         }
     }
-    b
+    super::title_set(raw.iter().map(String::as_str), false)
+}
+
+fn check_provider_call(
+    got: &Call,
+    want: &Value,
+    k: Kind,
+    salt: &Regex,
+    year_suffix: &Regex,
+    private_titles: &HashSet<String>,
+) -> Vec<String> {
+    let mut diffs = vec![];
+    if got.method != want["method"].as_str().unwrap_or_default()
+        || got.path != want["path"].as_str().unwrap_or_default()
+        || got.query != want["query"].as_str().unwrap_or_default()
+        || got.key.as_deref() != want["key"].as_str()
+        || got.authorization.as_deref() != want["authorization"].as_str()
+        || got.secret.as_deref() != want["secret"].as_str()
+    {
+        diffs.push(format!(
+            "provider envelope mismatch: got {got:?} want {want}"
+        ));
+    }
+    let (gb, wb) = (&got.body, &want["body"]);
+    for field in ["model", "max_tokens", "temperature", "tool_choice"] {
+        if norm(&gb[field]) != norm(&wb[field]) {
+            diffs.push(format!(
+                "provider {field}: got {} want {}",
+                gb[field], wb[field]
+            ));
+        }
+    }
+    let (gt, wt) = (gb["tools"].as_array(), wb["tools"].as_array());
+    match (gt, wt) {
+        (Some(gt), Some(wt)) if gt.len() == 1 && wt.len() == 1 => {
+            if gt[0]["name"] != wt[0]["name"]
+                || gt[0]["input_schema"]["type"] != wt[0]["input_schema"]["type"]
+                || gt[0]["input_schema"]["required"] != wt[0]["input_schema"]["required"]
+                || gt[0]["input_schema"]["additionalProperties"] != json!(false)
+                || gt[0]["input_schema"]["properties"]["picks"]["items"]["required"]
+                    != json!(["title"])
+                || gt[0]["input_schema"]["properties"]["picks"]["items"]["additionalProperties"]
+                    != json!(false)
+            {
+                diffs.push(format!("provider tool schema mismatch: {}", gt[0]));
+            }
+        }
+        _ => diffs.push(format!("provider tools missing/wrong len: {}", gb["tools"])),
+    }
+    let mut pool_entries: HashSet<String> = HashSet::new();
+    match gb["system"].as_array() {
+        Some(sys) if !sys.is_empty() => {
+            if sys[0]["type"] != "text" || sys[0]["cache_control"] != json!({ "type": "ephemeral" })
+            {
+                diffs.push(format!("provider system[0] cache_control: {}", sys[0]));
+            }
+            for (idx, b) in sys.iter().enumerate() {
+                let text = b["text"].as_str().unwrap_or_default();
+                if idx == 0 {
+                    continue;
+                }
+                if text.starts_with("TARGET GENRE MIX") {
+                    if let Err(e) = check_genre_profile_block(k, text) {
+                        diffs.push(format!("provider genre block: {e}"));
+                    }
+                } else if text.starts_with("CANDIDATE POOL \u{2014} ") {
+                    let list = text.split_once("\n\n").map_or("", |(_, l)| l);
+                    for (i, line) in list.lines().enumerate() {
+                        let prefix = format!("{}. ", i + 1);
+                        let Some(rest) = line.strip_prefix(&prefix) else {
+                            diffs.push(format!("provider pool numbering: {line:?}"));
+                            continue;
+                        };
+                        pool_entries.insert(rest.to_string());
+                        let title = year_suffix.replace(rest, "");
+                        if super::title_matches(title.as_ref(), private_titles) {
+                            diffs.push(format!("provider pool leaked private title: {line:?}"));
+                        }
+                    }
+                } else {
+                    diffs.push(format!("unexpected provider system block: {text:?}"));
+                }
+            }
+        }
+        _ => diffs.push(format!("provider system missing: {}", gb["system"])),
+    }
+    let (gm, wm) = (gb["messages"].as_array(), wb["messages"].as_array());
+    match (gm, wm) {
+        (Some(gm), Some(wm)) if gm.len() == wm.len() && !gm.is_empty() => {
+            let ask = gm[0]["content"].as_str().unwrap_or_default();
+            if gm[0]["role"] != "user"
+                || !salt.is_match(ask)
+                || !ask.contains("30")
+                || !ask.contains("submit_recommendations")
+            {
+                diffs.push(format!("provider messages[0] contract: {ask:?}"));
+            }
+            if let Some((_, tail)) = ask.split_once("GENRE FOCUS this call: ")
+                && let Some((focus, _)) = tail.split_once('.')
+            {
+                for g in focus.split(" and ") {
+                    if !is_canonical_genre(k, g) {
+                        diffs.push(format!("provider non-allowlisted focus genre: {g:?}"));
+                    }
+                }
+            }
+            if gm.len() == 3 {
+                let tu = gm[1]["content"].as_array().and_then(|a| a.first());
+                let tr = gm[2]["content"].as_array().and_then(|a| a.first());
+                if let (Some(tu), Some(tr)) = (tu, tr)
+                    && gm[1]["role"] == "assistant"
+                    && gm[2]["role"] == "user"
+                {
+                    if tu["type"] != "tool_use"
+                        || tu["name"] != "submit_recommendations"
+                        || tu["id"] != "toolu_retry_1"
+                        || tr["type"] != "tool_result"
+                        || tr["tool_use_id"] != "toolu_retry_1"
+                    {
+                        diffs.push(format!("provider retry tool link: {tu} / {tr}"));
+                    }
+                    let bad_input = tu["input"]
+                        .as_object()
+                        .is_none_or(|m| m.len() != 1 || !m.contains_key("picks"))
+                        || tu["input"]["picks"].as_array().is_none_or(|picks| {
+                            picks.iter().any(|p| {
+                                p.as_object().is_none_or(|o| {
+                                    let Some(title) = o.get("title").and_then(Value::as_str) else {
+                                        return true;
+                                    };
+                                    if o.keys().any(|k| k != "title" && k != "year") {
+                                        return true;
+                                    }
+                                    let entry = match o.get("year").and_then(Value::as_i64) {
+                                        Some(y) => format!("{title} ({y})"),
+                                        None => title.to_string(),
+                                    };
+                                    !pool_entries.contains(&entry)
+                                })
+                            })
+                        });
+                    if bad_input {
+                        diffs.push(format!(
+                            "provider retry prior input not bounded to round-1 pool: {}",
+                            tu["input"]
+                        ));
+                    }
+                    let tr_text = tr["content"].as_str().unwrap_or_default();
+                    let tr_lower = tr_text.to_lowercase();
+                    for bad in [
+                        "library",
+                        "owned",
+                        "rejected",
+                        "tmdb",
+                        "misspelled",
+                        "duplicate",
+                        "household",
+                    ] {
+                        if tr_lower.contains(bad) {
+                            diffs.push(format!(
+                                "provider retry tool_result leaked {bad:?}: {tr_text:?}"
+                            ));
+                        }
+                    }
+                } else {
+                    diffs.push(format!("provider retry shape: {}", gb["messages"]));
+                }
+            }
+        }
+        _ => diffs.push(format!(
+            "provider messages len mismatch: got {} want {}",
+            gb["messages"], wb["messages"]
+        )),
+    }
+    let full_lower = gb.to_string().to_lowercase();
+    for bad in FORBIDDEN_OUTBOUND {
+        if full_lower.contains(bad) {
+            diffs.push(format!(
+                "provider outbound contained forbidden phrase {bad:?}"
+            ));
+        }
+    }
+    diffs
 }
 
 #[tokio::test]
@@ -217,15 +457,11 @@ async fn replays_the_ts_suggestions_goldens() {
     let g = goldens();
     let fake = Fake::start().await;
     let today = chrono::Utc::now().format("%Y-%m-%d").to_string();
-    let salt = Regex::new(r"\[Request salt: [0-9a-f]{16}\]").unwrap();
+    let salt = Regex::new(r"^\[Request salt: [0-9a-f]{16}\]").unwrap();
+    let year_suffix = Regex::new(r" \(-?\d+\)$").unwrap();
     let iso = Regex::new(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$").unwrap();
     let norm_text = |s: &str| s.replace(&fake.url, "{FAKE}").replace(&today, "<today>");
     let norm_call = |c: &Call| -> String {
-        let body = if c.path.starts_with("/anthropic") {
-            norm_anthropic(&c.body, &salt)
-        } else {
-            c.body.clone()
-        };
         let auth = c.authorization.as_deref().map(|a| {
             if a.starts_with("Bearer ey") {
                 "Bearer <principal>".to_string()
@@ -234,7 +470,7 @@ async fn replays_the_ts_suggestions_goldens() {
             }
         });
         let c = json!({
-            "method": c.method, "path": c.path, "query": norm_text(&c.query), "body": body,
+            "method": c.method, "path": c.path, "query": norm_text(&c.query), "body": c.body,
             "key": c.key, "authorization": auth, "secret": c.secret,
         });
         norm(&c).to_string()
@@ -444,24 +680,80 @@ async fn replays_the_ts_suggestions_goldens() {
                     diffs.push(format!("body\n    got  {b}\n    want {w}"));
                 }
             }
-            let mut want_calls: Vec<String> = step["calls"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(|c| norm(c).to_string())
-                .collect();
-            let mut got: Vec<String> = got_calls.iter().map(norm_call).collect();
-            want_calls.sort();
-            got.sort();
-            if got != want_calls {
-                let missing: Vec<&String> =
-                    want_calls.iter().filter(|c| !got.contains(c)).collect();
-                let extra: Vec<&String> = got.iter().filter(|c| !want_calls.contains(c)).collect();
+            let mut want_non_provider: Vec<String> = vec![];
+            let mut want_provider: Vec<&Value> = vec![];
+            for c in step["calls"].as_array().unwrap() {
+                if c["path"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .starts_with("/anthropic")
+                {
+                    want_provider.push(c);
+                } else {
+                    want_non_provider.push(norm(c).to_string());
+                }
+            }
+            let mut got_non_provider: Vec<String> = vec![];
+            let mut got_provider: Vec<&Call> = vec![];
+            for c in &got_calls {
+                if c.path.starts_with("/anthropic") {
+                    got_provider.push(c);
+                } else {
+                    got_non_provider.push(norm_call(c));
+                }
+            }
+            want_non_provider.sort();
+            got_non_provider.sort();
+            if got_non_provider != want_non_provider {
+                let missing: Vec<&String> = want_non_provider
+                    .iter()
+                    .filter(|c| !got_non_provider.contains(c))
+                    .collect();
+                let extra: Vec<&String> = got_non_provider
+                    .iter()
+                    .filter(|c| !want_non_provider.contains(c))
+                    .collect();
                 diffs.push(format!(
-                    "calls ({} vs {} want)\n    missing {missing:#?}\n    extra {extra:#?}",
-                    got.len(),
-                    want_calls.len()
+                    "non-provider calls ({} vs {} want)\n    missing {missing:#?}\n    extra {extra:#?}",
+                    got_non_provider.len(),
+                    want_non_provider.len()
                 ));
+            }
+            if got_provider.len() != want_provider.len() {
+                diffs.push(format!(
+                    "provider call count {} != {}",
+                    got_provider.len(),
+                    want_provider.len()
+                ));
+            } else if !got_provider.is_empty() {
+                let step_kind = if step["path"].as_str().unwrap_or_default().contains("/tv") {
+                    Kind::Tv
+                } else {
+                    Kind::Movie
+                };
+                let private_titles = step_private_titles(sc, step, &subs, step_kind);
+                got_provider.sort_by_key(|c| {
+                    (
+                        c.key.clone(),
+                        c.body["messages"].as_array().map_or(0, Vec::len),
+                    )
+                });
+                want_provider.sort_by_key(|c| {
+                    (
+                        c["key"].as_str().map(str::to_string),
+                        c["body"]["messages"].as_array().map_or(0, Vec::len),
+                    )
+                });
+                for (gc, wc) in got_provider.into_iter().zip(want_provider) {
+                    diffs.extend(check_provider_call(
+                        gc,
+                        wc,
+                        step_kind,
+                        &salt,
+                        &year_suffix,
+                        &private_titles,
+                    ));
+                }
             }
             let lines: Vec<String> = std::fs::read_to_string(path("usage.jsonl"))
                 .unwrap_or_default()

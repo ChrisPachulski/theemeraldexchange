@@ -506,8 +506,10 @@ pub async fn candidate_pool(st: &AppState, kind: Kind, genre_ids: &[i64]) -> Vec
         join_all((1..=POOL_PAGES).map(|p| page(p, "vote_average.desc", "200", true))),
         join_all([page(1, recent, "30", false)]),
     );
-    let rows = quality.into_iter().chain(novelty).flatten().flatten();
-    let items = dedupe(rows, Some(&today));
+    let items = dedupe(
+        quality.into_iter().chain(novelty).flatten().flatten(),
+        Some(&today),
+    );
     if !items.is_empty() {
         t.discover
             .lock()
@@ -573,6 +575,57 @@ fn genre_id(kind: Kind, name: &str) -> Option<i64> {
         (Kind::Tv, "romance") => 10749,
         _ => return None,
     })
+}
+
+/// Canonical allowlisted TMDB genre label for a mapped genre id.
+pub fn canonical_genre_name(kind: Kind, id: i64) -> Option<&'static str> {
+    Some(match (kind, id) {
+        (Kind::Movie, 28) => "Action",
+        (Kind::Movie, 12) => "Adventure",
+        (Kind::Movie, 16) => "Animation",
+        (Kind::Movie, 35) => "Comedy",
+        (Kind::Movie, 80) => "Crime",
+        (Kind::Movie, 99) => "Documentary",
+        (Kind::Movie, 18) => "Drama",
+        (Kind::Movie, 10751) => "Family",
+        (Kind::Movie, 14) => "Fantasy",
+        (Kind::Movie, 36) => "History",
+        (Kind::Movie, 27) => "Horror",
+        (Kind::Movie, 10402) => "Music",
+        (Kind::Movie, 9648) => "Mystery",
+        (Kind::Movie, 10749) => "Romance",
+        (Kind::Movie, 878) => "Science Fiction",
+        (Kind::Movie, 53) => "Thriller",
+        (Kind::Movie, 10752) => "War",
+        (Kind::Movie, 37) => "Western",
+        (Kind::Tv, 10759) => "Action & Adventure",
+        (Kind::Tv, 16) => "Animation",
+        (Kind::Tv, 35) => "Comedy",
+        (Kind::Tv, 80) => "Crime",
+        (Kind::Tv, 99) => "Documentary",
+        (Kind::Tv, 18) => "Drama",
+        (Kind::Tv, 10751) => "Family",
+        (Kind::Tv, 10765) => "Sci-Fi & Fantasy",
+        (Kind::Tv, 9648) => "Mystery",
+        (Kind::Tv, 10762) => "Kids",
+        (Kind::Tv, 10763) => "News",
+        (Kind::Tv, 10764) => "Reality",
+        (Kind::Tv, 10766) => "Soap",
+        (Kind::Tv, 10767) => "Talk",
+        (Kind::Tv, 10768) => "War & Politics",
+        (Kind::Tv, 37) => "Western",
+        (Kind::Tv, 10749) => "Romance",
+        _ => return None,
+    })
+}
+
+/// Maps a raw Sonarr/Radarr genre tag to its allowlisted TMDB id and
+/// canonical static label; unknown or untrusted tags return None.
+pub fn allowlisted_genre(kind: Kind, raw: &str) -> Option<(i64, &'static str)> {
+    let lower = raw.to_lowercase();
+    let id = genre_id(kind, auth::js_trim(&lower))?;
+    let label = canonical_genre_name(kind, id)?;
+    Some((id, label))
 }
 
 /// The library's n most frequent genre names (ties in first-seen order).
