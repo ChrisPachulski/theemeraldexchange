@@ -11,6 +11,10 @@ are for finding bugs, never a quality score.
 
 ## Quick start
 
+Run from the repository root on Unix with [Rust 1.96](../../rust-toolchain.toml).
+For the broadcasts, install Python 3 and FFmpeg with `drawtext`, `libx264`,
+MPEG-2 video and AC-3 support. The script also uses Bash and `awk`.
+
 ```sh
 # 1. Make the test broadcasts (ffmpeg 6.1 + python3; ~1.5 min, ~365 MB). Do not commit them.
 crates/softtuner/scripts/make-broadcasts.sh /tmp/broadcasts
@@ -22,17 +26,27 @@ cargo run --release -p softtuner -- --tuners 2 --http-port 18080 --stream-port 1
   --channel "9.2=TEST-9.2=/tmp/broadcasts/ch9.2-480i-mpeg2.ts=MPEG2=AC3=sd" \
   --channel "11.1=TEST-11.1=/tmp/broadcasts/ch11.1-1080i-h264.ts=H264=AC3=hd" \
   --log /tmp/softtuner-truth.jsonl
-
-# 3. Use it like the device.
-curl http://127.0.0.1:18080/discover.json
-curl http://127.0.0.1:18080/lineup.json
-ffprobe http://127.0.0.1:15004/auto/v5.1
 ```
 
-`softtuner --help` lists the flags. `--config tuner.json` takes everything
-from a file instead; flags override it.
+Leave the tuner running. In a second terminal, check discovery, the lineup
+and the stream for channel 5.1. The last command requests a 10-second stream.
 
-From another crate's tests:
+```sh
+curl http://127.0.0.1:18080/discover.json
+curl http://127.0.0.1:18080/lineup.json
+ffprobe 'http://127.0.0.1:15004/auto/v5.1?duration=10'
+```
+
+Run `cargo run -p softtuner -- --help` to list the flags. The CLI needs at
+least one channel. It loads `--config tuner.json` first. Each `--channel`
+adds an entry, `--faults` replaces the fault plan and other flags override
+the corresponding settings ([CLI parser](src/main.rs)).
+
+For a quick check without generating broadcasts, run
+`cargo test -p softtuner --test tuner the_readme_examples_are_valid`.
+[This test](tests/tuner.rs) reads the config, plan and log below.
+
+In another crate's async test, pass the path of your transport stream as `path_to_ts`.
 
 ```rust
 let handle = softtuner::Tuner::start(softtuner::Config {
@@ -47,9 +61,9 @@ let carried_ms = handle.ground_truth().millis("5.1", softtuner::State::Carried);
 handle.shutdown().await;
 ```
 
-`softtuner::synth::build(&Spec::default())` returns a tiny valid transport
-stream (not decodable video: each frame carries its frame number) for tests
-that must not need ffmpeg or a media file.
+`softtuner::synth::build(&softtuner::synth::Spec::default())` returns a tiny
+transport stream for tests that run without FFmpeg or a media file. Each frame
+carries its frame number in place of decodable video.
 
 ## What it serves
 
@@ -61,7 +75,7 @@ HTTP port (`http_port`; a real device uses 80):
 | `GET /lineup.json` | one entry per channel: `GuideNumber`, `GuideName`, `VideoCodec`, `AudioCodec`, `URL`, `HD: 1` when HD, `DRM: 1` when protected |
 | `GET /lineup_status.json` | idle: `ScanInProgress: 0`, `ScanPossible`, `Source`, `SourceList`; scanning: `ScanInProgress: 1`, `Progress`, `Found` |
 | `POST /lineup.post?scan=start` / `scan=abort` | starts or stops a simulated scan lasting `scan_seconds` (the lineup itself does not change) |
-| `GET /status.json` | one object per tuner; a busy one adds `VctNumber`, `VctName`, `Frequency`, signal percentages, `TargetIP` |
+| `GET /status.json` | One object per tuner with `Resource`. A busy tuner adds `Frequency`, `SignalStrengthPercent`, `SignalQualityPercent`, `SymbolQualityPercent` and `TargetIP`. Only a channel tune adds `VctNumber` and `VctName`. |
 | `GET /player_api.php?username=&password=[&action=]` | Xtream: `user_info` + `server_info`; `get_live_categories`; `get_live_streams` (DRM entries left out); any other action `[]`; wrong credentials `{"user_info":{"auth":0}}` |
 | `GET /live/<user>/<pass>/<id>.ts` | Xtream live stream of channel `<id>` (1-based position in the channel list). Same replay and fault engine, no tuner limit. 401 wrong credentials, 403 DRM entry, 404 unknown id |
 
@@ -69,9 +83,9 @@ Stream port (`stream_port`; a real device uses 5004):
 
 | Request | Answer |
 | --- | --- |
-| `GET /auto/v<GuideNumber>[?duration=<secs>]` | endless `video/mpeg` on the lowest free tuner |
+| `GET /auto/v<GuideNumber>[?duration=<secs>]` | `video/mpeg` on the lowest free tuner, endless unless `duration` is positive |
 | `GET /tuner<N>/v<GuideNumber>` | the same on tuner N |
-| `GET /auto/ch<Hz>` | everything on one frequency, on one tuner: each channel with that `frequency` and a `program`, PIDs moved apart, with a PAT, a PMT each and a virtual channel table. 404 when there is none. See `whole_frequency` |
+| `GET /auto/ch<Hz>` | One tuner carries the clear programmes on that frequency. The default multiplex separates PIDs and includes a PAT, a PMT per programme and a virtual channel table. Returns 404 if there is no clear programme or `whole_frequency` is `refuse`. |
 | all tuners (or tuner N) busy | 503 with `X-HDHomeRun-Error: 805 All Tuners In Use` |
 | a `drm` channel | 403 with `X-HDHomeRun-Error: 811 Content Protection Required`; it never takes a tuner and never streams |
 | unknown channel, tuner or path | 404 |
@@ -85,9 +99,11 @@ If the port cannot be bound the tuner logs it and runs without discovery.
 
 ## How replay works
 
-- Each channel's file is indexed once: packet due times come from its PCR, and
-  one loop lasts a whole number of video frames (from the video PTS), so
-  pictures stay evenly spaced across the loop point.
+- Each channel's file is indexed once. Packet due times come from its PCR.
+  The [indexer](src/media.rs) needs at least two PCRs on one PID. It uses
+  video PTS for a whole-frame loop when it can determine the frame spacing,
+  the PCR clock is continuous and the durations differ by **less than 100 ms**.
+  Otherwise it uses the PCR duration.
 - It is a broadcast, not a file download. A viewer joins at "now": position =
   (wall clock − `epoch_unix_ms`) modulo the loop length, at whatever packet is
   on air, not at the start of the file and not at a keyframe. Two viewers of
@@ -95,17 +111,44 @@ If the port cannot be bound the tuner logs it and runs without discovery.
 - Timestamps keep rising for ever: PCR, PTS and DTS get a running offset of
   one loop length per loop (wrapping at 2^33 like any broadcast), and each
   PID's continuity counter runs on across the seam.
-- Packets go out in real time in writes of at most 7 packets (1316 bytes) with
-  `TCP_NODELAY`. A client more than a second behind has what it missed thrown
-  away, as a tuner would, and that is logged as `overrun`.
+- The server uses `TCP_NODELAY`. A [single programme](src/replay.rs) sends at
+  most 7 packets (1316 bytes) per write. A [whole frequency](src/whole.rs)
+  can send more when it prepends tables. A client more than one second behind
+  skips the missed packets. The log records this as `overrun`.
 - If a file's mux runs a little past its last frame's worth of time (ffmpeg's
   does, by tens of milliseconds), the packet schedule and the PCR are squeezed
   by that much so that no packet is cut and the PCR never steps back.
-  Startup prints the figure per channel. A file whose mux and pictures
-  disagree by more than 100 ms loops on its PCR instead.
+  Startup prints the figure per channel.
 
 `"join": "file_start"` makes every viewer start at the file's first packet.
 It exists so a test can compare bytes between runs; it is not how a tuner behaves.
+
+<details>
+<summary>Why two viewers join the same broadcast at the same instant</summary>
+
+```mermaid
+%%{init: {"flowchart": {"defaultRenderer": "elk"}} }%%
+flowchart TD
+  ts[("Looping transport stream")] --> pcr["Index the PCR clock"]
+  pcr --> pts{"Usable video frame timing?"}
+  pts -->|"Yes"| frames["Use the whole-frame loop"]
+  pts -->|"No"| fallback["Use the PCR duration"]
+  frames --> at{{"Map wall time to a packet"}}
+  fallback --> at
+  epoch["epoch_unix_ms"] --> at
+  at --> shift["Advance timestamps across loops"]
+  shift --> viewers["Viewers tuned to this channel"]
+  classDef source fill:#3a2a4a,stroke:#ff00aa,color:#e0e0e0
+  classDef decision fill:#3a3a1a,stroke:#ffcc00,color:#e0e0e0
+  classDef service fill:#1a1a2a,stroke:#8888cc,color:#e0e0e0
+  classDef gateway fill:#1a3a2a,stroke:#00ff88,color:#e0e0e0
+  class ts,epoch source
+  class pts decision
+  class pcr,frames,fallback service
+  class at,shift,viewers gateway
+```
+
+</details>
 
 ## Config file
 
@@ -131,21 +174,27 @@ It exists so a test can compare bytes between runs; it is not how a tuner behave
 }
 ```
 
-Every key is optional except that a channel needs `guide_number`,
-`guide_name` and (unless `drm`) `file`. Relative `file` paths resolve against
-the config file's folder. Unknown keys are refused. Other keys:
-`advertise_host` (host put in handed-out URLs; default is the request's Host),
-`friendly_name`, `model_number`, `join` (`live` | `file_start`),
-`epoch_unix_ms` (the broadcast's time zero, default 0), `timestamp_offset_seconds`
-(added to every timestamp, e.g. to sit just below the 26.5 h wrap), and per
-channel `frequency` (what status.json reports). Channels of one `frequency`
-that each have a `program` (their programme number, 1 to 100) are one broadcast
-for `/auto/ch<Hz>`; a `drm` channel among them is announced there as protected
-and none of it is sent. `whole_frequency` says what that request does: `all`
-(default), `first_only` (one programme, like `/auto/v`) or `refuse` (404). What
-a real device does is not known, nor how real channels are grouped: name the
-grouping with any result. Ports of 0 mean "any free
-port"; `discovery_port: null` turns discovery off.
+[Config validation](src/config.rs) rejects unknown keys. Top-level settings have defaults.
+
+- **Channels.** Give each entry a unique `guide_number` (digits and dots),
+  a `guide_name` and a `file` unless it has `drm: true`. Relative file paths
+  in JSON resolve from the config file's folder. JSON defaults to SD, while
+  `--channel` defaults to HD.
+- **Xtream.** Omit `xtream` to use the test defaults shown above. If you supply
+  it, include both `username` and `password`.
+- **Device.** Set `tuner_count` from 1 to 16, `device_id` to eight hex digits
+  and `scan_seconds` to zero or more. You can set `friendly_name` and `model_number`.
+  Port 0 picks a free port. `discovery_port: null` disables UDP discovery.
+  `advertise_host` overrides the request's Host in the URLs the tuner returns.
+- **Time.** Set `join` to `live` or `file_start`. The broadcast starts at
+  `epoch_unix_ms` (default 0). Use `timestamp_offset_seconds` to put the
+  timestamps just below the 26.5 h wrap.
+- **Frequency.** `frequency` sets the Hz reported in `status.json`. To include a
+  channel in `/auto/ch<Hz>`, give it a `program` number from 1 to 100, unique on
+  that frequency. In `whole_frequency: "all"` (default), protected programmes
+  appear in the tables but carry no media. `first_only` sends the first clear
+  programme like `/auto/v`. `refuse` returns 404. Real device behaviour and
+  grouping are unknown, so report the grouping and mode with any results.
 
 ## Fault plan
 
@@ -160,17 +209,18 @@ Every entry has:
 | Key | Meaning |
 | --- | --- |
 | `type` | `packet_loss`, `slow_lock`, `clock_jump`, `stall`, `network_pull`, `http_error`, `die` |
-| `at` | when it starts, seconds (default 0) |
+| `at` | Start time in seconds, zero or greater (default 0). `die` requires a value above zero. |
 | `clock` | what `at` counts from: `tuner` (default; since the tuner started, so it hits every viewer at the same moment) or `stream` (since each stream connected) |
 | `channel` | guide number it applies to; leave out for every channel |
 
-and its own keys:
+[Fault validation](src/fault.rs) requires a positive `duration` in seconds for
+`stall`, `network_pull` and `http_error`. Any supplied `duration` must be positive.
 
 | Type | Keys | What a client sees |
 | --- | --- | --- |
-| `packet_loss` | `fraction` (0–1], `burst` (packets lost in a row, default 1), `duration` (default: for good) | whole TS packets missing: continuity-counter breaks, corrupt pictures and sound |
-| `slow_lock` | `delay_ms`, `headers_first` (default false), on the tuner clock `duration` | nothing at all, not even the status line, for `delay_ms` after connecting (with `headers_first` the 200 comes at once and only the stream waits). The tuner is held meanwhile. On the tuner clock it applies to connects inside `at`..`at+duration`; on the stream clock to every connect |
-| `clock_jump` | `seconds` (negative jumps back) | PCR, PTS and DTS all step by `seconds` at `at` and stay shifted; the pictures are untouched and nothing signals the discontinuity |
+| `packet_loss` | `0 < fraction ≤ 1`, `burst` (1–10,000 packets in a row, default 1), optional `duration` (indefinite by default) | Missing TS packets break continuity counters and can corrupt pictures and sound. |
+| `slow_lock` | `delay_ms`, `headers_first` (default false), optional `duration` on the tuner clock | Holds the tuner for `delay_ms` before the first byte. With `headers_first`, the 200 arrives immediately. Tuner time applies to connections from `at` until `at + duration` or indefinitely if omitted. Stream time applies to every connection and requires `at` zero or omitted and no `duration`. |
+| `clock_jump` | nonzero `seconds` (negative jumps back) | PCR, PTS and DTS all step by `seconds` at `at` and stay shifted. The pictures are untouched and nothing signals the discontinuity. |
 | `stall` | `duration`, `resume`: `skip` (default) or `continue` | no bytes for `duration`, socket open. `skip`: the broadcast went on, so the stream resumes at "now" and its clock has leapt. `continue`: it resumes where it stopped, now late |
 | `network_pull` | `duration`, `mode`: `timeout` (default) or `reset` | every stream is reset (TCP RST) at `at`. Until it ends new connections are accepted and never answered (`timeout`) or reset at once (`reset`), on both ports; discovery is silent |
 | `http_error` | `duration`, `status` (default 503) | every request (or, with `channel`, every tune of that channel) gets a plain `status` with no `X-HDHomeRun-Error` |
@@ -217,12 +267,15 @@ events to `--log` as JSON lines:
 {"event":"disconnect","unix_ms":1797982890027,"conn":1,"reason":"client_closed"}
 ```
 
-An `interval` covers a stretch of one connection in one state; a connection's
-intervals tile its life with no hole and no overlap.
+An `interval` covers a stretch of one connection in one state. The log above
+shows selected events. In a full log the intervals cover the connection with
+no gap or overlap. A whole-frequency connection uses `via: "whole"` and
+`channel: "ch<Hz>"`. Its `packets_sent` includes the tables inserted into
+the multiplex.
 
 | `state` | Meaning |
 | --- | --- |
-| `carried` | the channel's packets were going out in real time, untouched |
+| `carried` | Packets went out in real time without a packet-loss window. A `clock_jump` can still shift their timestamps. |
 | `degraded` | packets were going out with a `packet_loss` window open (`packets_dropped` says how many were withheld) |
 | `silent` | nothing was sent though the socket was open; `fault` is `slow_lock` or `stall` |
 | `overrun` | the client read too slowly and what was due was discarded |
@@ -238,10 +291,12 @@ them before it exits.
 
 ## The made-up broadcasts
 
-`scripts/make-broadcasts.sh <outdir>` writes four transport streams, 64.064 s
-each (1920 frames at 29.97: the shortest run near a minute that is also a
-whole number of AC-3 frames, so picture and sound both loop without a gap;
-`FRAMES=1800` gives 60.06 s with a sound seam a few milliseconds off):
+By default `scripts/make-broadcasts.sh <outdir>` writes four transport streams, 64.064 s
+each (1920 frames at 29.97 fps or 3840 at 59.94 fps). This is the shortest
+run near a minute with a whole number of AC-3 frames, so picture and sound
+both loop without a gap. `FRAMES=1800` gives 60.06 s with a sound seam a few
+milliseconds off. `SUBCHANNELS=1` adds 5.2 and 7.2 with 480i video and 64 kb/s
+stereo sound.
 
 | File | Picture | Sound |
 | --- | --- | --- |
@@ -254,7 +309,8 @@ The interlaced ones are true interlace: a 59.94 fps source whose whole picture
 scrolls sideways every field, woven into frames and encoded field-aware. Each
 has a burned-in label, frame number and timecode (and, when interlaced, a
 per-field number drawn before weaving), a different steady tone in every
-speaker, and CEA-608 captions (CC1, a numbered roll-up line every 64 frames)
-as A/53 picture user data. ffmpeg 6.1 cannot originate A/53 captions, so the
-script writes that user data into the MPEG-2 pictures with python3; the H.264
-channel inherits it through ffmpeg's MPEG-2 decoder and libx264's `-a53cc`.
+speaker, and CEA-608 captions as A/53 picture user data. The [script](scripts/make-broadcasts.sh)
+starts a numbered CC1 roll-up line every 64 caption slots. That is 64 interlaced
+frames or 128 progressive frames. FFmpeg 6.1 cannot originate A/53 captions,
+so Python 3 writes that user data into the MPEG-2 pictures. The H.264 channel
+inherits it through FFmpeg's MPEG-2 decoder and libx264's `-a53cc`.

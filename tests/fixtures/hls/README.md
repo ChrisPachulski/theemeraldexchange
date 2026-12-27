@@ -1,20 +1,28 @@
 # Real-codec HLS playback fixture
 
-A 5-second, 240p, **H.264 (baseline) + AAC-LC stereo** VOD HLS rendition
-(~190 KB total) used by the `playback-chrome` Playwright project
-(`tests/e2e/playback/msePlayback.spec.ts`). It is served by the stub
-transcoder (`tests/e2e/helpers/stubUpstreams.ts`) through the REAL
-backend `/api/transcode` proxy and decoded by REAL Chrome via MSE —
-the regression gate for the grey-box playback bug class (MSE append
-failures that no server-side check can see).
+The server can return a valid playlist and every segment while the viewer
+sees a grey box. The [Chrome playback test](../../e2e/playback/msePlayback.spec.ts)
+checks for Media Source Extensions (MSE) errors and a stalled playback clock.
+It plays a 5-second, 240p **H.264 (baseline) + AAC-LC stereo** VOD rendition
+(about 190 KB) from the [stub transcoder](../../e2e/helpers/stubUpstreams.ts)
+through the Rust gateway's `/api/transcode` proxy.
 
 The test requires a Chrome build that decodes H.264 and AAC stereo. It uses
 the installed Chrome channel or the Google Chrome for Testing executable at
 `EEX_CHROME_PATH`. The first video sample is 23.222 ms after audio starts.
 Preserve that offset to exercise the VOD player's startup alignment.
 
-Generated once and committed (do not regenerate on CI; byte-stability
-keeps the gate deterministic):
+After [setting up the test tools](../../../CONTRIBUTING.md#how-the-maintainer-runs-the-suites-locally),
+run the check from the repository root.
+
+```sh
+cargo build --locked -p gateway --bin eex-gateway &&
+npm run test:e2e:playback
+```
+
+The following commands document how the fixtures were generated. Keep the
+committed bytes stable in CI. To reproduce them, use a disposable checkout
+because `-y` overwrites the output.
 
 ```sh
 ffmpeg -y \
@@ -39,7 +47,7 @@ agnostic.
 Two seconds of **MPEG-2** video whose programme map says H.264 (36 KB): what
 a live remux published when a provider changed codec on its open connection
 and the server kept stream-copying. hls.js's demuxer throws on it, so
-`tests/e2e/live-play.spec.ts` uses it to prove the live player asks for a
+[the live playback test](../../e2e/live-play.spec.ts) uses it to prove the live player asks for a
 fresh grant instead of dying. Generated once and committed:
 
 ```sh

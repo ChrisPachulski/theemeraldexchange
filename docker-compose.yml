@@ -96,10 +96,8 @@ services:
       STREAM_TOKEN_SECRET: "${STREAM_TOKEN_SECRET}"
       DEVICE_TOKEN_SECRET: "${DEVICE_TOKEN_SECRET}"
       INTERNAL_PRINCIPAL_SECRET: "${INTERNAL_PRINCIPAL_SECRET}"
-      # Telemetry DSN (§15.1 amended by plan 006 Phase 0): opt-in. The boot
-      # guard only fires when TELEMETRY_ENABLED=1; with a DSN set telemetry
-      # works regardless. Provisioned from the self-hosted Glitchtip
-      # instance (see docs/operations/glitchtip-setup.md §4).
+      # A client DSN enables reporting. TELEMETRY_ENABLED=1 makes a missing
+      # DSN a startup error. See the GlitchTip setup in DEPLOY.md, step 4.
       EEX_TELEMETRY_DSN: "${EEX_TELEMETRY_DSN:-}"
       # Server-side DSN override (§S0-1): the public DSN above may use a host
       # (e.g. a Tailscale MagicDNS name) the backend container cannot resolve
@@ -291,14 +289,11 @@ services:
       RECOMMENDER_DEFAULT_RECIPE: "${RECOMMENDER_DEFAULT_RECIPE:-mmr_diverse}"
       RECOMMENDER_COLD_START_THRESHOLD: "${RECOMMENDER_COLD_START_THRESHOLD:-10}"
       RECOMMENDER_EVENT_SECRET: "${RECOMMENDER_EVENT_SECRET:-}"
-      # Receiver-side internal-principal verification per contract §4.
-      # Mode controls behavior: off (no-op), log (verify when present, never
-      # block — use to confirm Hono is supplying the header on every
-      # endpoint), enforce (verify always, 401 on missing/invalid). Default
-      # is enforce so the server-minted caller identity is authoritative
-      # rather than trusting a spoofable body sub; config.py fail-fasts at
-      # boot if the secret is missing. Secret must match Hono's
-      # INTERNAL_PRINCIPAL_SECRET. Set to off only to deliberately opt out.
+      # The recommender verifies the caller identity signed by the gateway.
+      # Use the same INTERNAL_PRINCIPAL_SECRET in both services. Production
+      # startup requires it in enforce and log modes. Keep enforce for
+      # normal use. Log mode observes failures without blocking requests.
+      # Off disables this check. See crates/recommender/src/config.rs.
       INTERNAL_PRINCIPAL_SECRET: "${INTERNAL_PRINCIPAL_SECRET:-}"
       RECOMMENDER_INTERNAL_PRINCIPAL_MODE: "${RECOMMENDER_INTERNAL_PRINCIPAL_MODE:-enforce}"
       TMDB_READ_ACCESS_TOKEN: "${TMDB_READ_ACCESS_TOKEN:-}"
@@ -804,16 +799,11 @@ services:
         condition: service_healthy
 
   # ── Glitchtip telemetry stack ─────────────────────────────────────────────
-  # OPT-IN (plan 006 Phase 4; §15.1 amended): COMPOSE_PROFILES=telemetry
-  # (+ TELEMETRY_ENABLED=1 so a lost DSN fails the backend boot loudly).
-  # Every telemetry-enabled deployment runs its own Glitchtip instance so
-  # crash data remains a per-operator island — no third-party processor, no
-  # data leaves the self-hoster's infrastructure. A basic install runs no
-  # telemetry containers at all. See docs/operations/glitchtip-setup.md.
+  # Include telemetry in COMPOSE_PROFILES to start the four local GlitchTip
+  # services. Configure the DSNs separately. See DEPLOY.md, step 4.
   #
-  # The admin UI binds 127.0.0.1:8100 only (LAN-invisible). Route it
-  # through Tailscale or Caddy — see the setup guide for details. Do not
-  # port-forward 8100 to the public internet.
+  # The admin UI binds 127.0.0.1:8100 only. Use a private route for access.
+  # Do not port-forward 8100 to the public internet.
   #
   # R3 invariant (plan 006): all four glitchtip services share the SAME
   # `telemetry` profile so every depends_on edge stays intra-profile —

@@ -8,7 +8,7 @@
 import { readFileSync, readdirSync, statSync } from 'fs'
 import { join, relative } from 'path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { ROOT, isServed } from './servedRoutes'
+import { ROOT, SERVED, isServed } from './servedRoutes'
 
 type Call = { method: string; path: string; source: string }
 
@@ -90,6 +90,19 @@ function staticCalls(): Call[] {
 }
 
 afterEach(() => vi.restoreAllMocks())
+
+it('documents each public API method and path once in docs/API.md', () => {
+  // The policy can name both the gateway and its service for a single request.
+  // Ignore parameter names, but preserve literal segments and HTTP methods.
+  const route = (method: string, path: string) =>
+    method + ' ' + path.replace(/\/(?::\w+|\{\w+\})(?=\/|$)/g, '/:param')
+  const expected = new Set(SERVED.filter((r) => r.path.startsWith('/api/')).map((r) => route(r.method, r.path)))
+  const reference = readFileSync(join(ROOT, 'docs/API.md'), 'utf8')
+  const rows = reference.matchAll(/^\|\s*([A-Z]+)\s*\|\s*`(\/api\/[^`\s]+)`/gm)
+  const documented = Array.from(rows, ([, method, path]) => route(method, path))
+
+  expect(documented.sort()).toEqual([...expected].sort())
+})
 
 describe('web client API surface', () => {
   it('calls only routes the server serves', async () => {

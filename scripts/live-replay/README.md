@@ -5,9 +5,23 @@ fault in some upstream feed. This folder lets a fault be kept as a file and
 played back at will, so a change to channel start can be shown not to bring a
 stall back. Nothing here changes the engine.
 
-Plain Python 3 (3.9 or newer), standard library only. `synth.py`, `score.py`'s
-decode check, `engine_ffmpeg.py` and `sweep.py` also need `ffmpeg`/`ffprobe`
-on the PATH; `origin.py` and `record.py` need nothing else.
+Use Python 3.9+ from the repository root. The scripts use the standard library.
+`origin.py` and `record.py` need only Python. Put ffmpeg on `PATH` for the
+engine probe and sweep, and ffprobe for segment checks. Synthetic video needs
+both tools, with `libx264` for H.264 and `libx265` for HEVC.
+
+First, compare a clean feed with a timestamp wrap. Use a fresh directory
+outside any Git checkout. The sweep replaces each stream's work directory.
+
+```sh
+replay_dir=$(mktemp -d /tmp/live-replay.XXXXXX)
+python3 scripts/live-replay/synth.py --set dev --seed A --only clean_gop1,pts_wrap --out "$replay_dir/dev"
+python3 scripts/live-replay/sweep.py --set "$replay_dir/dev" --out "$replay_dir/sweep" --seconds 50
+```
+
+Look for `ok` from the generator for both captures. The sweep prints a row per
+stream and saves `101.json` and `104.json` under `$replay_dir/sweep`. The
+examples below reuse the same shell variable.
 
 | file | what it does |
 | --- | --- |
@@ -15,16 +29,38 @@ on the PATH; `origin.py` and `record.py` need nothing else.
 | `origin.py` | serves captures on 127.0.0.1 at the URL shape the engine dials |
 | `record.py` | records a short window of one real feed into a capture |
 | `score.py` | watches an HLS playlist like a simple player; reports start time, stalls, decode health |
-| `engine_ffmpeg.py` | runs the engine's ffmpeg arguments against a feed and reads stderr as the supervisor does |
+| `engine_ffmpeg.py` | runs a single ffmpeg probe and classifies selected stderr messages |
 | `sweep.py` | origin + `engine_ffmpeg.py` + `score.py` over a whole set, one line per capture |
 | `tslib.py`, `capture.py` | MPEG-TS surgery and the capture format |
+
+<details>
+<summary>How does one saved fault become a repeatable test?</summary>
+
+```mermaid
+%%{init: {"flowchart": {"defaultRenderer": "elk"}} }%%
+flowchart TD
+  synthetic["synth.py"] --> capture[("Capture and timing data")]
+  real["Authorized feed"] -.->|"record.py"| capture
+  capture --> origin["origin.py"]
+  origin --> ffmpeg["Run the FFmpeg probe"]
+  ffmpeg --> client["HLS media playlist"]
+  client --> watch["Model starts and stalls with score.py"]
+  classDef source fill:#3a2a4a,stroke:#ff00aa,color:#e0e0e0
+  classDef gateway fill:#1a3a2a,stroke:#00ff88,color:#e0e0e0
+  classDef service fill:#1a1a2a,stroke:#8888cc,color:#e0e0e0
+  class synthetic,real,capture source
+  class origin,client gateway
+  class ffmpeg,watch service
+```
+
+</details>
 
 ## Capture format (`live-replay-capture/1`)
 
 A capture is a directory with three files.
 
-- `feed.ts`: the response body, byte for byte as it arrived. Not necessarily
-  aligned to 188-byte packets when recorded from a real feed.
+- `feed.ts` holds the captured body bytes for a successful response. Error
+  bodies are discarded. Real feeds can lack 188-byte packet alignment.
 - `timing.jsonl`: one JSON object per socket read, in order:
   `{"t_ms": 1532.118, "off": 262144, "len": 4136}`. `t_ms` is the monotonic
   arrival time in milliseconds since the first body read began, `off` the byte
@@ -52,16 +88,19 @@ A set (what `synth.py` writes) is a directory of captures plus
 
 ## Make captures
 
-    python3 scripts/live-replay/synth.py --set dev --seed A --out /somewhere/outside/the/repo/dev
-    python3 scripts/live-replay/synth.py --set sealed --seed B --out /somewhere/else/sealed
-    python3 scripts/live-replay/synth.py --list
+```sh
+python3 scripts/live-replay/synth.py --set dev --seed A --out "$replay_dir/dev"
+python3 scripts/live-replay/synth.py --set sealed --seed B --out "$replay_dir/sealed"
+python3 scripts/live-replay/synth.py --list
+```
 
-Both sets contain the same classes under the same stream ids. The set name and
-seed choose every parameter (when the fault hits, its size, GOP, picture size,
-frame rate, audio codec, length), so the sealed set tests the same faults at
-different moments. The same `--set`/`--seed` always gives the same parameters.
-`--only a,b` rebuilds some classes. It exits non-zero if any capture fails
-its own check, and refuses to write inside a git checkout.
+Both sets use the same 26 class names and stream IDs. Without `libx265`, the
+generator skips IDs 111 and 112. Each class seeds its own generator from the
+set name, seed and class name. This fixes the random choices (fault timing
+and size, GOP, picture size, frame rate, audio codec and length). Some values
+are fixed by the class, so both sets can share them. Use
+`--only clean_gop1,pts_wrap` to rebuild selected classes by name. A failed
+self-check gives a nonzero exit. Captures must stay outside a Git checkout.
 
 | id | class | fault | made by |
 | --- | --- | --- | --- |
@@ -88,88 +127,128 @@ its own check, and refuses to write inside a git checkout.
 
 ## Serve them
 
-    python3 scripts/live-replay/origin.py --set /path/to/dev            # prints LIVESTART_ORIGIN=http://127.0.0.1:PORT
-    python3 scripts/live-replay/origin.py --map 101=/path/a --map 7=/path/b --port 18080
+Serve a set, or use the second command to assign IDs to individual captures.
+Run one command at a time. Press Ctrl-C to stop the origin.
+
+```sh
+python3 scripts/live-replay/origin.py --set "$replay_dir/dev"
+python3 scripts/live-replay/origin.py --map "101=$replay_dir/dev/clean_gop1" --map "7=$replay_dir/dev/pts_wrap" --port 18080
+```
+
+The origin prints `LIVESTART_ORIGIN=http://127.0.0.1:PORT` with the actual
+port. Copy that assignment into a second shell at the repository root to run
+the [single-feed probe](#check-a-fault-at-the-ffmpeg-level).
 
 - `GET /live/<user>/<pass>/<id>.ts` replays capture `<id>`; user and pass are
   accepted and ignored. The response status and content type come from the
   capture; the body is close-delimited (no length, no chunking).
 - `GET /__captures` returns `{"<id>": {"label", "faults", "end", "status", "duration_s", "bytes", "source"}}`.
-- Every connection starts at the capture's first byte and gets each read at
-  its recorded time, so a redial meets the same fault again.
-- At the end: `closed` closes the socket at the recorded moment; `half-open`
-  sends nothing more and keeps the socket open (`--hold` seconds, default 900,
-  or until the client leaves); `cut` closes, or with `--loop` starts over.
-- `--loop`: `cut` captures repeat forever. Each lap's PCR/PTS/DTS are moved on
-  by the lap's length, so the clock is continuous at the seam (continuity
-  counters are not rewritten, and a fault inside the capture recurs each lap).
-- `--live-clock`: the position follows wall time since the origin started; a
-  reconnect lands where a live feed would now be, not at the start. Past the
+- By default each connection starts at the first byte and replays the same
+  fault on every redial.
+- `closed` closes at the scheduled end. `half-open` sends nothing more and
+  keeps the socket open for `--hold` seconds (default 900) or until the client
+  leaves. `cut` closes unless you pass `--loop`.
+- `--loop` repeats nonempty `cut` captures. PCR/PTS/DTS advance each lap
+  only for packet-aligned TS with at least two PCR samples and a nonzero
+  computed clock span. Other captures repeat their original timestamps.
+  Continuity counters stay unchanged and faults recur each lap.
+- `--live-clock` joins at the elapsed time since the origin started. Past the
   end of a capture that is not looping, a connection gets only the ending.
-- `--pace recorded` (default) uses `timing.jsonl`. `--pace realtime` ignores
-  it and paces by the stream's own PCR clock. `--pace burstN` sends the first
-  N seconds of the recording at once and the rest at the recorded pace, which
-  is how a provider that hands over its buffer on connect behaves.
+- `--pace recorded` (default) uses `timing.jsonl`. `--pace realtime` uses the
+  stream's PCR clock on aligned TS with at least two PCR samples and falls
+  back to an even bitrate otherwise. `--pace burstN` sends the first N seconds
+  at once and the rest at the recorded pace.
 - One JSON line per connection open/close goes to stderr (`--quiet` stops it).
 
-Synthetic captures are paced in real time from their first byte. Real
-providers usually burst a few seconds on connect; use `--pace burst8` to model
-that. It matters: with nothing buffered, ffmpeg's probe alone waits for about
-ten seconds of media to arrive.
+Most synthetic captures start at real-time pace. Timing faults such as
+`burst_then_stall` change that schedule. Use `--pace burst8` to model a
+provider sending an initial buffer. Without that burst, probing waits for
+media to arrive. The fast probe uses `-analyzeduration 1M` (one second of
+media). The engine’s patient probe uses `10M` (ten seconds).
 
 ## Record a real feed (owner only)
 
-    LIVE_REPLAY_URL='<the feed URL>' python3 scripts/live-replay/record.py \
-        --label 'news one freeze' --out ~/live-captures
+Only record a feed you are entitled to watch. Keep the URL out of shell
+history. Supply it on stdin or through an existing `LIVE_REPLAY_URL` variable.
 
-A diagnostic for a feed you are already entitled to watch. It opens one
-connection with the engine's User-Agent, records 90 seconds (`--seconds`, hard
-cap 300) and stops. Silence for 15 s is recorded as `half-open`.
+```sh
+python3 scripts/live-replay/record.py --label 'news one freeze' --out ~/live-captures
+```
 
-What is stored, all under `--out` with owner-only permissions: `feed.ts` (the
-broadcast bytes, which carry whatever service name the broadcaster put in the
-stream), `timing.jsonl`, `meta.json`, and one `.hashkey` file beside the
-captures. What is never stored: the URL, host, login, redirect targets, error
-bodies, or any response header outside a fixed list. The URL is read from
-`$LIVE_REPLAY_URL` or stdin, never from the command line. `source_hash` is an
-HMAC of the URL under `.hashkey`, so two captures of one feed can be matched
-without either revealing it. It refuses a label that repeats part of the URL
-and refuses to write inside a git checkout. It does not go through the
-engine's egress proxy.
+The script connects directly with the engine's User-Agent, bypassing the
+engine's egress proxy. It follows up to five redirects. The default capture
+is 90 seconds (`--seconds` is clamped to 1–300). It checks a 512 MiB limit
+before each read. After 15 seconds of body silence it marks the feed
+`half-open` if the capture window is still open.
 
-Delete one capture with `rm -rf ~/live-captures/<its directory>`, or
-everything, key included, with `rm -rf ~/live-captures`.
+Keep the whole output private and outside Git. New capture directories use
+mode 0700 and files use 0600. A pre-existing parent keeps its permissions.
+Each capture holds the original broadcast bytes in `feed.ts`, including any
+embedded service names, plus `timing.jsonl` and `meta.json`. A shared
+`.hashkey` beside the captures lets `source_hash` match feeds by URL HMAC.
+
+The recorder omits the raw URL, redirect targets and error bodies. It keeps
+only headers in `capture.KEPT_HEADERS`. Keep hosts and logins out of labels
+and `--fault` tags. The label check rejects URLs and selected host, path and
+query fragments of at least four characters. It cannot detect every secret.
+
+To delete one capture, verify the directory in the printed `rm -rf` command
+before running it. `rm -rf ~/live-captures` deletes **all captures and the
+key** at the example location.
 
 ## Score a watch
 
-    python3 scripts/live-replay/score.py http://host/path/index.m3u8 --duration 60
-    python3 scripts/live-replay/score.py /dir/ffmpeg/writes/index.m3u8 --start-buffer 4
+Point the scorer at a media playlist URL or the path ffmpeg is writing. Set
+`PLAYLIST_URL` for the first example. The second uses the output directory
+from the [single-feed probe](#check-a-fault-at-the-ffmpeg-level).
 
-Prints JSON: `time_to_first_playlist_ms`, `time_to_first_segment_ms`,
+```sh
+python3 scripts/live-replay/score.py "${PLAYLIST_URL:?Set PLAYLIST_URL to the media playlist URL}" --duration 60
+python3 scripts/live-replay/score.py "${probe_dir:?Run the single-feed probe first}/index.m3u8" --start-buffer 4
+```
+
+The JSON reports `time_to_first_playlist_ms`, `time_to_first_segment_ms`,
 `time_to_start_ms`, `stalls`, `stalled_s`, `stall_events`, `discontinuities`
-(declared, after the first fetched segment), `segments_fetched`,
-`segments_skipped` (the window moved past the player), `media_played_s`,
-and `decode` (ffprobe on every fetched segment: video and audio present,
-starts on a keyframe, DTS in order, and each segment's timestamps continuing
-from the one before unless a discontinuity was declared; `decode.ok` sums it
-up). The start rule is `--start-segments N` (default 3) or `--start-buffer
-SECONDS`; `--resume-buffer` sets how much must be fetched to leave a stall;
-`--live-edge` how far back from the newest segment to join. `--header` and
-`--header-env Name=ENVVAR` add request headers.
+(declared after the first fetched segment), `segments_fetched`,
+`segments_skipped` (the window moved past the player) and `media_played_s`.
+
+`decode` uses ffprobe packet data from fetched segments. `decode.ok` requires
+at least one probed segment, readable audio and video, nondecreasing DTS and
+no undeclared timeline breaks. Across adjacent segments, gaps over 1 s and
+overlaps over 0.1 s count as breaks. A skipped segment resets that comparison.
+Non-keyframe starts and maximum A/V offset are reported separately and do
+not fail the verdict. Without ffprobe, zero segments are probed and `ok` is
+false. Pass `--no-probe` to return `decode: null`.
+
+Playback starts after `--start-segments N` (default 3) or `--start-buffer
+SECONDS`. Use `--resume-buffer` to set the amount needed to leave a stall and
+`--live-edge` to choose how far behind the newest segment to join. `--header`
+and `--header-env Name=ENVVAR` add request headers.
 
 ## Check a fault at the ffmpeg level
 
-    python3 scripts/live-replay/sweep.py --set /path/to/dev --out /tmp/sweep --seconds 50
-    python3 scripts/live-replay/engine_ffmpeg.py --origin http://127.0.0.1:PORT --id 104 --dir /tmp/x --seconds 45
+For a set, use the sweep above. For a single feed, keep the first
+`origin.py --set` example running and use its printed `LIVESTART_ORIGIN`
+assignment in a second shell.
 
-`engine_ffmpeg.py` holds a copy of the argument list from `Remux::args` and of
-the `Probe::line` stderr classifier in `crates/iptv/src/remux.rs`. It runs one
-ffmpeg and reports what the supervisor would have seen: first-segment time,
-re-encode and clock verdicts, the 18 s start and 12 s stall deadlines. It
-never kills or relaunches, and it has none of the engine's picture, cadence,
-failover or dead-feed logic, so `frozen_no_audio`, `film_padded_30` and the
-redial behaviour of every class still need the real engine.
-`test_engine_args.py` fails when the copy and the Rust source disagree.
+```sh
+probe_dir=$(mktemp -d /tmp/live-probe.XXXXXX)
+python3 scripts/live-replay/engine_ffmpeg.py --origin "${LIVESTART_ORIGIN:?Set LIVESTART_ORIGIN from origin.py}" --id 104 --dir "$probe_dir" --seconds 45
+```
+
+`engine_ffmpeg.py` models selected parts of `Remux::args` and `Probe::line`
+in `crates/iptv/src/remux.rs`. It runs one fast probe without the proxy,
+reports the first segment opening and flags re-encode and clock events.
+It reports a startup timeout only if no segment opened in a run lasting at
+least 18 s. It flags gaps over 12 s after a segment opens. These checks
+do not restart ffmpeg. At the time limit it terminates ffmpeg and kills it
+if it has not exited after another five seconds.
+
+The Rust engine also tracks audio PIDs, retries incomplete probes in patient
+mode and watches copied H.264 for repeated parser errors. To check picture,
+cadence, failover, dead feeds or redial behaviour, run the real engine. That
+includes `frozen_no_audio` and `film_padded_30`. `test_engine_args.py` checks
+selected flags, order, constants, the clock filter and stderr patterns.
 
 ## Tests
 

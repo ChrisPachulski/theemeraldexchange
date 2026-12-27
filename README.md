@@ -4,7 +4,7 @@
 
 # The Emerald Exchange
 
-*The polish of a streaming service. The ownership of a homelab. Your household gets both.*
+<em>You run the server. Everyone else gets a Play button.</em>
 
 [![CI](https://github.com/ChrisPachulski/theemeraldexchange/actions/workflows/ci.yml/badge.svg)](https://github.com/ChrisPachulski/theemeraldexchange/actions/workflows/ci.yml)
 &nbsp;![Web](https://img.shields.io/badge/web-React_19_+_Vite-61dafb?style=flat-square)
@@ -15,47 +15,36 @@
 
 </div>
 
-Home media makes you choose. The hosted apps are slick, but the account and the rules belong to
-someone else. The \*arr stack is yours, but it hands your family an operator's dashboard and a
-download queue.
+You stopped halfway through a film. The match starts in ten minutes. Someone
+else wants the next episode recorded. All three belong on the same screen.
 
-**The Emerald Exchange is an invite-only, self-hosted streaming platform your household owns end
-to end**: a Plex-style experience for live and on-demand media, built to ship as native
-iOS/tvOS apps.
-
-Members sign in, browse the library, watch live and on-demand, and request new titles; the
-owner curates and administers. The plumbing underneath — the \*arr stack, SAB, IPTV providers,
-the transcoder — is implementation detail: members never see a tool's name; only the owner's
-admin panels use them.
-
-<!-- screenshot: add a hero screenshot of the web client here once captured —
-     ![The Emerald Exchange](public/screenshot.png) -->
+**The Emerald Exchange is a self-hosted media server for your household.**
+You choose who gets in. Members browse, watch and request titles while you
+manage the library and the services behind it.
 
 ## Features
 
-- **You own the box** — self-hosted on your NAS, with an on-box recommendation option.
-- **Live + on-demand** — an IPTV core with smoothed live cable, alongside a scanned,
-  metadata-rich media library.
-- **One membership list** — the server can offer Plex, Sign in with Apple,
-  Google and WorkOS AuthKit. An existing member can approve a TV from their phone.
-- **Hardware transcoding** — HEVC→H.264 via Intel VAAPI on the NAS iGPU, software fallback off-box.
-- **Local-first recommendations** — a Rust + sqlite-vec scoring sidecar ranks on the box. A
-  nightly tuner replays the household's own history there and recommends better settings; the
-  owner decides.
-- **Native Apple clients** — EmeraldMobile and EmeraldTV share the server with
-  the web app. The Apple clients and their SDK live in a separate repository.
+- **Keep your place.** Play a file directly or let the server convert it for
+  the player. Each member has their own watch history.
+- **Watch and record live TV.** Connect a network tuner or an IPTV provider.
+  Preview recording conflicts before saving a series.
+- **Invite your household.** Use local accounts or configure Plex, Apple,
+  Google or WorkOS. A signed-in member can pair a TV from their phone.
+- **Keep recommendations local.** Rank titles on your server. The nightly
+  tuner can suggest changes using household history. You decide what to apply.
+- **Choose a screen.** Use the web app or see the [device guides](clients/README.md)
+  for Android, Roku, Samsung, LG and Cast. The native Apple clients live in a
+  separate project.
 
 ## Quick start: run your own Emerald server
 
-Use a POSIX shell with `curl` and Docker 19.03 or newer. The installer uses the
-[latest signed release](https://github.com/ChrisPachulski/theemeraldexchange/releases/latest)
-and pins its container images by digest. For an existing server, keep using its
-original installation directory and updater.
+Start Docker on the machine that holds your films and shows. Use a POSIX shell
+with `curl` and Docker 19.03 or newer. On Windows, run these commands inside
+WSL. For an existing server, return to its original installation directory.
 
-For a fresh installation, choose one layout. Run the whole block from the
-parent directory, replacing `/path/to/media` with your films and shows folder.
-
-**One container (default)**
+**One container (default)** runs all five services in one program. Replace
+`/path/to/media` with the absolute path to your library. Run the whole block
+from the directory where you want to keep the installation.
 
 ```bash
 mkdir emerald && cd emerald &&
@@ -63,8 +52,13 @@ curl -fsSL https://raw.githubusercontent.com/ChrisPachulski/theemeraldexchange/m
 sh ./install.sh "/path/to/media"
 ```
 
-**Five containers** for trailers, Whisper, the recommender’s text model and
-Intel hardware conversion.
+<details>
+<summary><strong>Five containers</strong> for trailers, Whisper subtitles, plain-language search and Intel hardware encoding</summary>
+
+Choose this layout at installation if you want the larger service images.
+The transcoder starts in CPU mode. Intel VAAPI also needs access to the
+render device and `TRANSCODER_HW_ENCODER=vaapi`. See the [device mapping
+in the split bundle](selfhost/docker-compose.yml#L258-L270).
 
 ```bash
 mkdir emerald-services && cd emerald-services &&
@@ -72,19 +66,44 @@ curl -fsSL https://raw.githubusercontent.com/ChrisPachulski/theemeraldexchange/m
 EMERALD_BUNDLE=services sh ./install.sh "/path/to/media"
 ```
 
-Open the address printed by the installer, normally [localhost:3001](http://localhost:3001).
-The installer also prints your one-time owner claim code.
+</details>
 
-**Claim your server.** Enter the one-time code printed by the server, choose a name
-and password, and invite your household from the avatar menu. No sign-in provider
-is needed. Until it is claimed the server answers nothing but health, its version, the
-claim screen and the claim itself. (Listing a provider sub (`workos:user_…`, `plex:<id>`,
-`apple:<subject>` or `google:<subject>`) in `ADMIN_SUBS` still works and turns the claim off.)
+1. **Open the printed address**, usually [localhost:3001](http://localhost:3001).
+   On another device, use the server's LAN address and the printed port.
+2. **Claim the server.** Enter the one-time code from the installer and
+   choose a name and password. No external sign-in provider is required.
+3. **Play a title.** Once the scan finds your files, open Movies or TV Shows.
+   Invite your household from the account menu.
+
+![The live TV guide showing Harbor Lights on channel 5.1, with the current time crossing seven sample channels](.github/assets/live-guide.png)
+
+*The web client with fictional listings. [Try the tuner demo](#try-antenna-tv-without-an-antenna)
+without connecting a provider.*
+
+**Check the installation.** Use the address printed by the installer if
+your port differs. A healthy gateway returns `{"ok":true}`. Check playback
+separately, since health only tests the gateway's database.
+
+```sh
+curl -fsS http://localhost:3001/api/health
+```
+
+The installer downloads the selected Compose files from the
+[latest signed release](https://github.com/ChrisPachulski/theemeraldexchange/releases/latest).
+The files pin the images by digest. The updater runs as a separate container
+on eligible installations. See [how releases are built and checked](docs/RELEASING.md).
 
 <details>
 <summary>Docker settings, remote viewing, automatic updates and five containers</summary>
 
 Use [the self-host settings](selfhost/.env.example) in the installed `.env` file.
+The installer records the layout there. If it supplied `compose.sh`, use
+`sh compose.sh` in place of `docker compose` in this directory. A fresh install
+gets its secrets from the program's data volume (one container) or the
+installer's private `.env` (five containers). Keep the matching files with
+your backups. See [recovery](scripts/RECOVERY.md).
+
+**Picture subtitles.**
 Both layouts can prepare picture subtitles, including forced translations, during
 `MEDIA_SUBTITLE_WINDOW`. Set `TZ` separately for local hours (unset defaults to
 UTC in containers, while standalone follows the host clock). In v0.10.0,
@@ -114,14 +133,15 @@ again with `EMERALD_REMOTE=1` on the shell executing it.
 curl -fsSL https://raw.githubusercontent.com/ChrisPachulski/theemeraldexchange/main/selfhost/install.sh -o install.sh && EMERALD_REMOTE=1 sh ./install.sh
 ```
 
-It prints a link to sign in to [Tailscale](https://tailscale.com) (a free account is enough) and
-then the private `https` address to open on a phone that has the Tailscale app. There is no port to
-open and no domain to buy, and only your own devices can reach it. If your Tailscale network has
+Follow the [Tailscale](https://tailscale.com) sign-in link it prints, then open
+the private HTTPS address on a device with access to your Tailscale network.
+This requires no new public port or domain. The existing LAN port remains
+available unless you restrict the host binding. If your Tailscale network has
 HTTPS certificates switched off, the installer says so and where to switch them on.
 (On a new server add the media folder as above, using `... -o install.sh && EMERALD_REMOTE=1 sh ./install.sh "/path/to/media"`.)
 
-**Automatic Docker updates.** On a new install with a local Docker daemon, a second
-container installs signed releases and restores the previous version if startup fails.
+**Automatic Docker updates.** On a new install with a local Docker daemon, a separate
+updater container installs signed releases and restores the previous version if startup fails.
 Updates normally wait until nobody is watching or recording during quiet hours
 (`EMERALD_UPDATE_HOURS=2-6` by default). After 3 days behind, any idle hour works.
 **After 7 days behind, an update during quiet hours can interrupt playback or a recording.**
@@ -137,34 +157,49 @@ the library, people, sign-ins and live TV, run the installer in the same folder 
 from version 0.9.
 
 `scripts/measure-install.sh` times a fresh install from start command to the first bytes of a film.
+
 </details>
 
 ### Native Linux archives
+
+<details>
+<summary>Run a prebuilt Linux binary without Docker</summary>
 
 For Linux hosts without Docker, the
 [latest GitHub release](https://github.com/ChrisPachulski/theemeraldexchange/releases/latest)
 publishes single-program archives with the embedded web app for x86_64
 (`emerald-v<version>-x86_64-unknown-linux-gnu.tar.gz`) and ARM64
 (`emerald-v<version>-aarch64-unknown-linux-gnu.tar.gz`), where `v<version>`
-matches the published release tag (for example `v0.10.0`). Extract the `emerald`
-binary and run it with `--media "/path/to/media"` on a host with FFmpeg 6 or
-newer and `ffprobe`. Verify downloads against `SHA256SUMS` and the signed
-`release-manifest.json` (`release-manifest.json.sig` with `release-signing.pub`)
-attached to the release.
+matches the published release tag. [Verify your download](docs/RELEASING.md#what-a-release-contains)
+against `SHA256SUMS` and the signed `release-manifest.json` before extracting it.
+Install FFmpeg 6 or newer with `ffprobe`, then run the extracted program.
+
+```sh
+./emerald --media "/path/to/media"
+```
+
+Use `--data` to select the folder for settings, databases and secrets.
+Use `--bind 127.0.0.1` to restrict access to this computer. By default the
+server listens on all interfaces.
+
+</details>
 
 ### Build from source
+
+<details>
+<summary>Compile the server with the web app embedded</summary>
 
 Install Git, Node.js 26 with npm, Rust 1.96 or newer with Cargo, a C/C++ build
 toolchain, and FFmpeg 6 or newer with `ffprobe`. Replace `/path/to/media` with
 the folder containing your films and shows.
 
 ```bash
-git clone https://github.com/ChrisPachulski/theemeraldexchange.git
-cd theemeraldexchange
-export EMERALD_BUILD_RELEASE="source-$(git rev-parse --short HEAD)"
-npm ci --ignore-scripts
-npm run build
-EMERALD_REQUIRE_WEB=1 cargo build --locked --release -p emerald
+git clone https://github.com/ChrisPachulski/theemeraldexchange.git &&
+cd theemeraldexchange &&
+export EMERALD_BUILD_RELEASE="source-$(git rev-parse --short HEAD)" &&
+npm ci --ignore-scripts &&
+npm run build &&
+EMERALD_REQUIRE_WEB=1 cargo build --locked --release -p emerald &&
 ./target/release/emerald --media "/path/to/media"
 ```
 
@@ -178,8 +213,12 @@ From another terminal, check that the server responds with `{"ok":true}`.
 curl -fsS http://localhost:3001/api/health
 ```
 
+</details>
 
 ### Coming from Plex: bring your watch history and collections
+
+<details>
+<summary>Preview the import, match people and titles, and keep a way back</summary>
 
 One command, run on the machine that has both servers, while both are running. PATH is your
 **Plex Media Server** folder (or the file `com.plexapp.plugins.library.db`, or a copy of it):
@@ -218,7 +257,16 @@ here: `--plex-user "Kim=kim"` (once per person; they need an account here first)
 - **To undo it:** stop the server, copy the printed backup over `media.db`, delete `media.db-wal`
   and `media.db-shm` beside it, and start again. That also undoes everything since the import.
 
-Everything else is opt-in, one row each:
+</details>
+
+### Optional services
+
+<details>
+<summary>Choose sign-in providers, metadata, downloads, live TV and remote access</summary>
+
+Set only what you need in the installed `.env`. Recreate the affected services
+after changing their startup settings. The owner deployment uses a separate
+[configuration template](.env.production.example).
 
 | Capability | Turn it on with |
 |---|---|
@@ -227,6 +275,10 @@ Everything else is opt-in, one row each:
 | Richer metadata & discovery | `TMDB_READ_ACCESS_TOKEN` (free key) |
 | IMDb / Rotten Tomatoes / Metacritic scores on cards | `OMDB_API_KEY` (free key) |
 | Requests & downloads (existing Sonarr / Radarr / SAB) | `SONARR_URL` + `SONARR_API_KEY` / `RADARR_URL` + `RADARR_API_KEY` / `SAB_URL` + `SAB_API_KEY`, plus `DEFAULT_ROOT_FOLDER_PATH` (the gateway refuses to boot with a Sonarr or Radarr key and no root folder) |
+| Network tuner (HDHomeRun) | `HDHOMERUN_HOSTS` with comma-separated hostnames or `host:port` entries. Name the tuner explicitly on a Docker bridge. |
+| Recording from the guide | `DVR_ENABLED=1` with a tuner or IPTV source |
+| Search by a line of dialogue | `MOMENTS_ENABLED=1` with indexed text subtitles |
+| Plex sign-in | `PLEX_CLIENT_ID` and `PLEX_SERVER_ID` |
 | Live TV (your Xtream/IPTV provider) | `XTREAM_HOST` / `XTREAM_USERNAME` / `XTREAM_PASSWORD` |
 | Sign in with Apple | `APPLE_CLIENT_ID` (`ENABLE_APPLE_SIGN_IN=1` is an optional fail-fast assertion) |
 | Sign in with Google | `GOOGLE_CLIENT_ID` (`ENABLE_GOOGLE_SIGN_IN=1` is an optional fail-fast assertion) |
@@ -236,6 +288,8 @@ Everything else is opt-in, one row each:
 With these options off, local sign-in still gives you library browsing and playback,
 owner-controlled invites and local-first recommendations.
 
+</details>
+
 <details>
 <summary><strong>Artwork</strong>: with media-core on, posters and thumbnails come from your own box</summary>
 
@@ -244,6 +298,7 @@ WebP, from a store on its data volume capped at `MEDIA_IMAGE_CACHE_MB` (default 
 taken from your files sit outside the cap). The first scan downloads each library poster once
 from TMDB, two at a time, so on a large library it runs for minutes; later scans fetch only
 new titles.
+
 </details>
 
 <details>
@@ -254,13 +309,16 @@ reads a file name a second way to number episodes it had filed without a number 
 TMDB once more for films and shows it could not match. With `dry-run` nothing changes and an
 admin can read what would change at `GET /api/media/second-reading`; `on` applies it; `off`
 skips it. A title an admin fixed by hand is never touched.
+
 </details>
 
 <details>
 <summary><strong>Platforms</strong>: Linux, macOS and Windows, amd64 and arm64</summary>
 
-**Platforms.** Images are multi-arch (linux/amd64 + linux/arm64) and boot-verified on both
-after every publish (`verify-images`):
+**Platforms.** The release workflow tests both layouts and native archives on
+Linux amd64 and arm64 before publishing. After publication, it checks both
+public install commands on amd64. [Verify images](.github/workflows/verify-images.yml)
+also boots the five separate service images on both architectures.
 
 - **Linux** (Ubuntu, Debian, …) — amd64 and arm64 (Raspberry Pi 5 class), native.
 - **macOS** — Docker Desktop (or OrbStack/colima); Apple Silicon runs the arm64 images at
@@ -269,21 +327,21 @@ after every publish (`verify-images`):
   (Ubuntu) shell**, not PowerShell — it's a POSIX script. `MEDIA_PATH` can point at
   `/mnt/c/...`, though a path inside WSL's own filesystem scans faster.
 
-arm64 boxes transcode on CPU (Intel VAAPI hardware encode is x86-only) and fall back to
-yt-dlp for trailers — everything else is identical across platforms.
+Use CPU encoding on arm64. The split gateway can fall back to yt-dlp for
+trailers when the native resolver is unavailable.
+
 </details>
 
 <details>
-<summary><strong>Apple <code>container</code> and Microsoft WSL Containers</strong>: single images yes, the full stack not yet</summary>
+<summary>Apple <code>container</code> and Microsoft WSL Containers</summary>
 
-**Apple `container` and Microsoft WSL Containers (`wslc`).** Both new first-party runtimes
-run our images — they're standard OCI, and the backend is verified live on Apple `container`
-1.0 (macOS 26, Apple Silicon): `container run` of the GHCR image boots healthy with the SPA
-and sign-in working. What neither runtime has yet is **Compose**, which the multi-service
-bundle needs (inter-service DNS, health-ordered startup): Apple `container` resolves
-container names only after a sudo `container system dns` setup, and `wslc` (public preview,
-GA fall 2026) doesn't list Compose at all. Until they do, use a Compose-capable runtime for
-the full stack; single-image runs on either are fully supported.
+The images use the OCI format. An earlier check of the standalone gateway
+image on Apple `container` 1.0 (macOS 26, Apple Silicon) reached the web app
+and sign-in. That test covered one image. The installer also needs a Docker
+daemon and Compose features such as service discovery and health-ordered
+startup. Running one image on Apple `container` or Microsoft `wslc` does not
+exercise that path. Use a Docker environment for the commands above.
+
 </details>
 
 ## Try antenna TV without an antenna
@@ -296,73 +354,69 @@ and what it cannot show.
 
 ## Quick start (development)
 
-```bash
-npm install
-npm run dev        # SPA on :5173 + backend together; Vite proxies /api/* in dev
+Use Node.js 26, npm, the [pinned Rust toolchain](rust-toolchain.toml), a
+C/C++ build toolchain, FFmpeg 6 or newer and `ffprobe`. From a fresh checkout
+in a POSIX shell, start the web app and gateway together.
+
+```sh
+npm ci --ignore-scripts &&
+export EMERALD_SECRETS_DIR="$PWD/data" &&
+GATEWAY_HOST=127.0.0.1 IPTV_DISABLED=1 ALLOWED_ORIGINS=http://localhost:5173 npm run dev
 ```
 
-The gateway needs FFmpeg 6 or newer installed: it checks at boot and exits without it.
+Open [localhost:5173](http://localhost:5173) after Cargo finishes compiling.
+Vite proxies `/api` to port 3001. The gateway generates missing development
+secrets in the ignored `data/secrets.env` and prints the one-time code on
+an unclaimed install. Keep the code and the file private.
 
-Copy `.env.example` to `.env.local` (gitignored) and fill it in — never commit API keys,
-tokens, or DSNs. The media sidecars are opt-in: with their flags off, `npm run dev` alone gives
-you the SPA + backend (auth, search, \*arr bridges). For the full local stack, see
-**[Full-stack development](#full-stack-development)**.
+This starts the browser and gateway without live TV or a library service.
+For playback, use [the embedded build](#build-from-source) or
+[add the local services](#full-stack-development).
 
 ## Architecture
 
-One Rust gateway is the only door. Every client talks to it over `/api`, and it reaches the
-sidecars over the compose network, where none of them publishes a port in the self-host bundle.
+Every client calls the Rust gateway at `/api`. In the default installation,
+one process runs the gateway and four internal services on loopback. The
+diagram follows a Play request in the **five-container layout**. Only
+the gateway publishes a host port. See [architecture and trust boundaries](ARCHITECTURE.md)
+for the owner deployment and storage paths.
 
 ```mermaid
 %%{init: {"flowchart": {"defaultRenderer": "elk"}} }%%
 flowchart TD
-  web["Web app: React SPA"]
-  apple["EmeraldMobile and EmeraldTV"]
-  tunnel["Tailscale tunnel, Cloudflare for the owner"]
-  gw["eex-gateway on port 3001"]
-  authdb[("server.db: members, invites, devices")]
-  mc["media-core on port 8002"]
-  tc{{"transcoder on port 8003"}}
-  iptv["iptv on port 8004"]
-  rec["recommender on port 8000"]
-  lib[/"your media folder, read-only"/]
-  mediadb[("media.db")]
-  iptvdb[("iptv.db")]
-  recdb[("exchange.db with sqlite-vec")]
-  arr[/"Sonarr, Radarr, SAB, TMDB"/]
-  prov[/"your IPTV provider"/]
-
-  web -->|"/api"| gw
-  apple -->|"/api"| gw
-  tunnel -.->|"optional remote access"| gw
-  gw --> authdb
-  gw -->|"library, artwork, direct play"| mc
-  gw -->|"HLS for files that need it"| tc
-  gw -->|"live TV and guide"| iptv
-  gw -->|"rankings, feedback"| rec
-  gw -.->|"requests, metadata"| arr
-  mc --> lib
-  mc --> mediadb
-  tc --> lib
-  iptv --> iptvdb
-  iptv --> prov
-  rec --> recdb
-
+  viewer["Web, phone or TV player"] -->|"Play"| gw["Rust gateway · 3001"]
+  gw -->|"Check access"| source{"What are you watching?"}
+  source -->|"Library title"| mc["media-core · 8002"]
+  source -->|"Live channel"| live["IPTV · 8004"]
+  mc --> delivery{"Which delivery is granted?"}
+  delivery -->|"Progressive"| direct["Direct play"]
+  delivery -->|"HLS"| tc{{"Transcoder · 8003"}}
+  live -->|"Tune"| feed["Network tuner or IPTV provider"]
+  direct --> stream["Play through the gateway"]
+  tc --> stream
+  feed --> stream
   classDef client fill:#2a4858,stroke:#00f0ff,color:#e0e0e0
-  classDef edge fill:#3a2a4a,stroke:#ff00aa,color:#e0e0e0
+  classDef choice fill:#3a3a1a,stroke:#ffcc00,color:#e0e0e0
   classDef core fill:#1a3a2a,stroke:#00ff88,color:#e0e0e0
-  classDef service fill:#1a1a2a,stroke:#8888cc,color:#c0c0c0
-  classDef store fill:#3a3a1a,stroke:#ffcc00,color:#e0e0e0
-  classDef external fill:#2a1a1a,stroke:#ff4444,color:#c0c0c0
-  class web,apple client
-  class tunnel edge
+  classDef service fill:#1a1a2a,stroke:#8888cc,color:#e0e0e0
+  class viewer,stream client
+  class source,delivery choice
   class gw core
-  class mc,tc,iptv,rec service
-  class authdb,mediadb,iptvdb,recdb store
-  class lib,arr,prov external
+  class mc,tc,live,direct,feed service
 ```
 
-The web and Apple clients share the services described in [ARCHITECTURE.md](ARCHITECTURE.md).
+<details>
+<summary>Web stack, service ports, data stores and ranking privacy</summary>
+
+| Service | Container port | What it handles |
+|---|---|---|
+| `eex-gateway` | 3001 | `/api` for all clients. Members, invites and devices in `server.db`. Optional private access through Tailscale Serve. |
+| `media-core` | 8002 | Library, artwork and direct play. `media.db` and read-only access to the media folder. |
+| `transcoder` | 8003 | HLS sessions for files that need them. Reads the same media folder. |
+| `iptv` | 8004 | Live TV and guide data, recordings and `iptv.db`. |
+| `eex-recommender` | 8000 | Rankings and feedback in `exchange.db` with sqlite-vec. |
+
+The gateway also connects to Sonarr, Radarr, SABnzbd and TMDB when configured.
 
 - **Web client** (`src/`) — React 19 + Vite + TypeScript SPA. Entry `src/main.tsx`, shell in
   `src/App.tsx`. Static bundle (Netlify in prod) talking to the backend over `/api/*`.
@@ -391,10 +445,24 @@ The web and Apple clients share the services described in [ARCHITECTURE.md](ARCH
   recent titles (not all dislikes) to Anthropic. Configured TMDB and other external lookups stay
   separate.
 
+</details>
+
 ## Authentication
 
-The server advertises configured providers at `/api/auth/methods`.
+A new installation can be claimed once. Before that, the gateway serves the
+web shell, `/api/health`, `/api/setup/status`, `POST /api/setup/claim` and a
+release-only `GET /api/version`. Other API calls return `503 server_unclaimed`.
+An existing installation or configured `ADMIN_SUBS` keeps setup closed.
+See [login and owner recovery](docs/operations/login-auth-runbook.md).
 
+<details>
+<summary>Local accounts, external providers, invitations and pairing</summary>
+
+Read `/api/setup/status` for local sign-in availability and `/api/auth/methods`
+for configured external providers after setup.
+
+- **Local accounts** use a name and password. A member needs an invitation
+  to create one after the owner claim.
 - **Sign in with Apple** and **Google** verify provider identity tokens.
 - **WorkOS AuthKit** supports browser, email and native sign-in.
 - **Plex** supports PIN pairing where configured.
@@ -403,36 +471,59 @@ A phone link returns the member's own provider and subject to the linked
 device. The server issues device credentials. The Apple client stores
 the paired account using its server and member identity.
 
-Normal login requires an active member/admin identity or invite redemption. Fresh-install state
-never grants normal login; ownership begins with the operator's own sub in `ADMIN_SUBS`, or with
-the one-time claim code only the server's operator can read.
-Sessions are encrypted cookies (JWE); invite redemption is atomic and race-safe, and provider
-success is confirmed against the browser's `/api/me` session before the dashboard trusts it.
+Access comes from an active membership, an identity listed in `ADMIN_SUBS`,
+an invite or a verified share on the configured Plex server. Provider subjects
+include the namespace, for example `plex:<id>` or `workos:user_<id>`.
+The browser uses an encrypted session cookie and checks `/api/me` before
+showing the dashboard. Invite redemption is atomic.
+
+</details>
 
 ## Backend surface (`/api`)
 
-Everything the SPA needs hangs off `/api`, mounted in `crates/gateway/src/app.rs` (the
-authoritative route list, with `crates/auth`'s router merged in): auth (`auth`, `auth/workos`, `auth/device`) and identity (`me`, `devices`, `admin/*`),
-the \*arr / SAB / IPTV / DVR bridges, TMDB and recommender proxies, telemetry, and — when
-`USE_MEDIA_CORE=1` — `media` + `transcode` (the HLS playback proxy for non-direct-play files).
-CORS is an explicit allowlist (`ALLOWED_ORIGINS`); state-changing requests are Origin-gated
-(`auth::csrf`).
+The [API reference](docs/API.md) covers methods, paths and access checks.
+The [gateway router](crates/gateway/src/app.rs) combines authentication,
+accounts, requests, downloads, live TV, recording, metadata, recommendations
+and telemetry. `USE_MEDIA_CORE=1` enables the library and transcoding proxies.
+[Origin checks](crates/auth/src/csrf.rs) distinguish browser credentials,
+device pairing and playback URLs.
 
 ## Full-stack development
 
-The sidecars are opt-in. With their flags off, `npm run dev` gives you the SPA + backend
-(`cargo run -p gateway`) with the \*arr bridges pointed at whatever `.env.local` says; the gateway
-reads its environment, so export the file first (`set -a; . ./.env.local; set +a`). To run the
-full stack locally:
+Start each service from the repository root in its own terminal. Set
+`export EMERALD_SECRETS_DIR="$PWD/data"` in **each** shell, including the
+gateway's. All five Rust services can read the same generated secrets.
+Keep this directory private and separate from a real installation.
+
+The gateway reads its process environment. For optional integrations, copy
+only the settings you need from [the development template](.env.example)
+into an ignored `.env.local`. If you wrote it as a shell file with quoted
+values, export it before starting the gateway.
+
+```sh
+set -a
+. ./.env.local
+set +a
+```
+
+Use the [development command](#quick-start-development) with the flags in
+the sections below. For example, to enable the library on the default service
+ports, run this in the gateway terminal after starting media-core.
+
+```sh
+export EMERALD_SECRETS_DIR="$PWD/data"
+GATEWAY_HOST=127.0.0.1 USE_MEDIA_CORE=1 IPTV_DISABLED=1 npm run dev
+```
 
 <details>
 <summary><strong>Recommender</strong> — Rust, port 8000</summary>
 
 ```bash
 # DB defaults to ./data/exchange.db and migrates on first open.
-TMDB_API_KEY=... cargo run --release -p recommender -- ingest --mode bootstrap   # one-time
+# For initial ingest, supply TMDB_API_KEY or TMDB_READ_ACCESS_TOKEN privately.
+cargo run --release -p recommender -- ingest --mode bootstrap
 RECOMMENDER_MODEL_DIR=/path/to/all-MiniLM-L6-v2 cargo run --release -p recommender -- featurize
-RECOMMENDER_EVENT_SECRET=local-dev-secret cargo run --release -p recommender     # serves :8000
+cargo run --release -p recommender     # serves :8000
 ```
 
 `RECOMMENDER_MODEL_DIR` holds `config.json`, `tokenizer.json` and `model.safetensors` of
@@ -440,9 +531,12 @@ all-MiniLM-L6-v2 at revision `c9745ed` (the image bakes them in at `/srv/minilm`
 Plain-language search (`RECOMMENDER_SEARCH_ENABLED=1`) also reads `RECOMMENDER_SEARCH_MODEL_DIR`,
 the same three files of `thenlper/gte-small` at revision `17e1f34` (`/srv/gte-small` in the image).
 
-Wire the backend via `.env.local`: `USE_LOCAL_RECOMMENDER=1`,
-`RECOMMENDER_URL=http://localhost:8000`, and the same `RECOMMENDER_EVENT_SECRET` (required
-whenever the flag is on).
+Set `USE_LOCAL_RECOMMENDER=1` and `RECOMMENDER_URL=http://localhost:8000`
+on the gateway. Both processes must use the same `RECOMMENDER_EVENT_SECRET`,
+supplied by the shared secrets directory above. For plain-language search
+also set `PLAIN_SEARCH_ENABLED=1` on the gateway. The standalone recommender
+binds port 8000 on all interfaces, so keep it on a trusted development network.
+
 </details>
 
 <details>
@@ -450,45 +544,77 @@ whenever the flag is on).
 
 ```bash
 MEDIA_CORE_PORT=8002 MEDIA_DB_PATH=./data/media.db \
-  MEDIA_LIBRARY_PATHS=/path/to/your/media \
-  cargo run -p media-core
+  MEDIA_LIBRARY_PATHS="/path/to/your/media" \
+  MEDIA_TRANSCODER_URL=http://127.0.0.1:8003 \
+  cargo run -p media-core --bin media-core
 ```
 
-Backend wiring: `USE_MEDIA_CORE=1`, `MEDIA_CORE_URL=http://localhost:8002`. With
-`MEDIA_INTERNAL_PRINCIPAL_MODE` unset the principal gate defaults to `off`, so no shared secret
-is needed in dev (prod runs `enforce` with `INTERNAL_PRINCIPAL_SECRET`).
+The gateway defaults to `MEDIA_CORE_URL=http://127.0.0.1:8002` in development.
+Omit `MEDIA_TRANSCODER_URL` on media-core for direct play only. Requests
+that need conversion will return 503. The receiver's
+`MEDIA_INTERNAL_PRINCIPAL_MODE` defaults to `off` for development.
+Production Compose uses `enforce` with the same `INTERNAL_PRINCIPAL_SECRET`
+on both sides.
+
 </details>
 
 <details>
-<summary><strong>media-core mock</strong> — no Rust, fixtures only (fastest path for SPA/UI work)</summary>
+<summary><strong>Mock library</strong> for web development, port 8095</summary>
+
+The mock replaces media-core. The Rust gateway still runs. The fixtures
+include 12 movies, three shows, saved watch progress and placeholder artwork.
+They support direct play only.
 
 ```bash
-npm run dev:media-mock        # localhost:8095, run alongside npm run dev
+npm run dev:media-mock
 ```
 
-A fixture-backed stub that speaks media-core's HTTP surface (12 movies, 3 shows, a seeded watch
-store; direct-play only; every artwork route answers a flat placeholder tile). Backend wiring: `USE_MEDIA_CORE=1`,
-`MEDIA_CORE_URL=http://127.0.0.1:8095`, and any 32+ char `INTERNAL_PRINCIPAL_SECRET`
-placeholder — the gateway's media proxy fails closed (502 `principal_mint_failed`) without
-one; the mock ignores its value. Builds the library UI without the Rust binary
-or a real `/media` library.
+In a second terminal, point the gateway at the mock.
+
+```bash
+export EMERALD_SECRETS_DIR="$PWD/data"
+GATEWAY_HOST=127.0.0.1 USE_MEDIA_CORE=1 IPTV_DISABLED=1 \
+  MEDIA_CORE_URL=http://127.0.0.1:8095 npm run dev
+```
+
+The mock ignores the internal identity header. In development the gateway
+can omit it when no secret is set. A `502 principal_mint_failed` means the
+gateway attempted to create that header and failed.
+
 </details>
 
 <details>
 <summary><strong>Transcoder</strong> — Rust, port 8003 (needs <code>ffmpeg</code> on PATH)</summary>
 
 ```bash
-TRANSCODER_PORT=8003 cargo run -p transcoder
+TRANSCODER_PORT=8003 TRANSCODER_MEDIA_ROOT="/path/to/your/media" \
+  cargo run -p transcoder --bin transcoder
 ```
 
-Point media-core at it with `MEDIA_TRANSCODER_URL=http://localhost:8003` (unset, media-core
-answers transcode-required files with 503). Set `TRANSCODER_FFMPEG_BIN` if `ffmpeg` isn't on PATH.
+Use the same absolute library path as media-core. Set `TRANSCODER_FFMPEG_BIN`
+to override the executable. The gateway defaults to the same loopback
+transcoder address as the media-core example. Hardware conversion needs a
+supported device. The software H.264 encoder works without an Intel GPU.
+
 </details>
 
-What honestly needs the NAS: hardware VAAPI encode (an Intel iGPU at `/dev/dri`, which the NAS has — on a dev
-laptop the boot probe demotes to software x264, correct but slow), the real Sonarr/Radarr/SAB/IPTV
-upstreams, the Glitchtip stack, and the Cloudflare tunnel. The compose file
-(`docker-compose.yml`) shows the environment each service runs with in the owner deployment.
+<details>
+<summary><strong>Live TV and recordings</strong> on port 8004</summary>
+
+```bash
+cargo run -p iptv --bin iptv
+```
+
+Remove `IPTV_DISABLED=1` from the gateway command. Its development default
+for `IPTV_SERVICE_URL` is `http://127.0.0.1:8004`. Configure the tuner or
+provider on the IPTV service. For recording, set `DVR_ENABLED=1` on both
+the gateway and IPTV. For a local test with made-up channels, use
+[the antenna demo](scripts/try-antenna.md) instead.
+
+</details>
+
+See [the owner Compose file](docker-compose.yml) for the NAS hardware,
+Sonarr, Radarr, SAB, telemetry and tunnel settings.
 
 ## Build & test
 
@@ -499,9 +625,15 @@ npm test           # vitest run (SPA + repo contracts)
 cargo test --locked --workspace --all-targets
 ```
 
-For a first-frame playback check on Linux or macOS with Python 3, FFmpeg and
-FFprobe, run the same commands as the integration workflow. The tests use a
-generated movie and temporary accounts and databases on loopback.
+See [the maintainer checks](CONTRIBUTING.md#how-the-maintainer-runs-the-suites-locally)
+for lint, coverage and browser tests.
+
+<details>
+<summary>Verify a first frame, measure live TV and exercise browser playback</summary>
+
+On Linux or macOS with Python 3, FFmpeg and FFprobe, these commands run
+the first-frame checks from the [integration workflow](.github/workflows/e2e-integration.yml)
+with a generated movie, temporary accounts and databases on loopback.
 
 ```bash
 cargo build --locked -p gateway -p media-core -p transcoder --bins
@@ -532,13 +664,15 @@ AAC playback through the browser. The test uses installed Google Chrome.
 For a separate Google Chrome for Testing installation, set `EEX_CHROME_PATH`
 to its executable. This setting only changes the playback browser.
 
+</details>
+
 ## Node runtime policy
 
-One Node line at a time, currently **Node 26**, declared in six places that must agree. A
-Dependabot base-image bump updates only one of them.
+Use **Node 26** for web development and builds. A base-image upgrade alone
+leaves the other declarations unchanged.
 
 <details>
-<summary>The six declarations and the upgrade rule</summary>
+<summary>Where Node is pinned and what to change together</summary>
 
 The project targets **one** Node line at a time — currently **Node 26**. `engines.node` is a hard
 floor equal to the line we ship, not a wider compatibility promise: it says `>=26` because nothing
@@ -548,34 +682,41 @@ These declarations must always agree:
 
 | Where | What |
 | --- | --- |
-| [`.nvmrc`](./.nvmrc) | local dev, and the version `actions/setup-node` reads |
+| [`.nvmrc`](./.nvmrc) | local development runtime |
 | [`package.json`](./package.json) → `engines.node` | the supported floor |
 | [`package.json`](./package.json) → `@types/node` | typings major |
 | [`Dockerfile`](./Dockerfile) | the `FROM node:<n>-slim@sha256:…` SPA build stage (`spa-on`) |
 | [`.github/workflows/ci.yml`](./.github/workflows/ci.yml) | the `node-version:` inputs |
-| [`.github/workflows/e2e-integration.yml`](./.github/workflows/e2e-integration.yml) | one `node-version:` input |
+| [Integration](.github/workflows/e2e-integration.yml) and [advisories](.github/workflows/advisories.yml) | Each workflow sets its own `node-version`. |
+| [Release workflow](.github/workflows/publish-images.yml) | Build the embedded web app and test native archives. |
+| [Antenna demo](scripts/try-antenna/Dockerfile) | Both its web build and its runtime use Node. |
 
-**A Dependabot base-image bump is half an upgrade.** The `docker` ecosystem rewrites only the
-`FROM` tags — `.nvmrc`, `engines` and both workflows are left behind. Node only builds the SPA
-now (the backend image has no Node runtime), but the declarations still have to agree.
+The gateway image runs Rust. The antenna demo also uses Node to serve the
+local demonstration. Check both Dockerfiles and all workflow inputs when
+updating a runtime.
 
 Check the [Node release schedule](https://nodejs.org/en/about/previous-releases)
 before planning an upgrade and update the files in the table together.
+
 </details>
 
 ## Deploy
 
-The [self-host bundle](selfhost/docker-compose.yml) runs the gateway,
-media-core, transcoder, IPTV and recommender services, with optional Tailscale
-access. The [owner deployment](DEPLOY.md) also supports Cloudflare Tunnel,
-Netlify and the optional GlitchTip stack.
+The [default bundle](selfhost/docker-compose.one.yml) runs the `emerald`
+program. The [split bundle](selfhost/docker-compose.yml) runs the gateway,
+media-core, transcoder, IPTV and recommender separately. Both can add
+Tailscale. The [owner deployment](DEPLOY.md) uses a separate Compose
+configuration for the NAS, Cloudflare Tunnel, Netlify and optional GlitchTip.
 
 ## Documentation
 
+- **[Device builds and pairing](clients/README.md)** and the [on-device checklist](clients/DEVICE-DAY.md).
+- **[Releasing](docs/RELEASING.md)** covers the release gate, signed downloads and automatic rollback.
+- **[Playback rig](rig/README.md)** and **[fault simulator](sim/README.md)** exercise playback and recovery.
 - [Shared Swift and Rust contracts](crates/emerald-contracts/README.md) cover identity and playback formats.
 - **[ARCHITECTURE.md](./ARCHITECTURE.md)**: services, trust boundaries, data stores, and the
   request flow across the backend and its sidecars.
-- **[CHANGELOG.md](./CHANGELOG.md)**: release history, grouped by month and area.
+- **[CHANGELOG.md](./CHANGELOG.md)** records release history.
 - **[CONTRIBUTING.md](./CONTRIBUTING.md)**: contribution policy, bug/security reporting, local
   test commands.
 - **[SECURITY.md](./SECURITY.md)**: vulnerability reporting scope and process.
@@ -596,7 +737,8 @@ Netlify and the optional GlitchTip stack.
 
 ## Status
 
-The Rust gateway serves browser and native clients. The separate
+The Rust gateway serves browser and native clients. EmeraldMobile and
+EmeraldTV share the same account and playback contracts. The separate
 `theemeraldexchange-apple` project owns the shipping Swift package, Apple
 builds and distribution. This repository provides device pairing, media
 and live playback, the account APIs, and the canonical [test vectors](tests/vectors).

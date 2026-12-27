@@ -1,6 +1,5 @@
-# Netlify build for the SPA only. The Hono backend lives on the NAS
-# behind a Cloudflare Tunnel at api.theemeraldexchange.com — Netlify
-# never sees server code.
+# Netlify publishes the SPA only. The Rust gateway runs on the NAS
+# behind a Cloudflare Tunnel at api.theemeraldexchange.com.
 #
 # ACCEPTED RISK (decision, not omission): Netlify deploys on every push to
 # main regardless of GitHub CI status. Gating on CI was evaluated and

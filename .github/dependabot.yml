@@ -26,7 +26,7 @@
 # Dockerfile PRs.
 version: 2
 updates:
-  # Root npm workspace (SPA + Hono backend).
+  # Root npm workspace (web and TV builds, tooling and tests).
   - package-ecosystem: "npm"
     directory: "/"
     schedule:
@@ -61,7 +61,7 @@ updates:
           - "@playwright/*"
           - "playwright"
       # Everything else: bundle non-breaking runtime bumps into ONE PR so a
-      # week stops producing a branch-per-package (sentry, hono, sdk, …).
+      # week stops producing a branch per package.
       # Majors stay individual — they get scrutiny, not a silent group merge.
       runtime-minor:
         patterns:
@@ -70,7 +70,7 @@ updates:
           - "minor"
           - "patch"
 
-  # Rust workspace (emerald-contracts crypto crate + media-core/transcoder).
+  # All members of the Rust workspace listed in Cargo.toml.
   - package-ecosystem: "cargo"
     directory: "/"
     schedule:

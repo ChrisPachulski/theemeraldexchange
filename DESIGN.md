@@ -239,7 +239,9 @@ Apple TV`), `<<` `>>` as prev/next markers, `[ ]` around micro-status
 Content is a centered column capped at 1040px (`--content-max`). Chrome
 floats: three fixed clusters share one horizontal band at the viewport top
 (inset `--pod-inset` 16px, 8px on ≤520px) — brand stack left, tab pills
-center, Watch + user menu right — all at `z-index: var(--z-nav)`. The pill
+center, account menu right. The [Watch link](src/components/nav/TopNav.tsx)
+sits beside the menu for Plex identities. All three clusters use
+`z-index: var(--z-nav)`. The pill
 for the tab you are on is removed from the band entirely (the page you are
 already on is not a navigation action); a quiet mono "you are here" label
 sits under the brand for wayfinding.
@@ -498,21 +500,22 @@ Deliberate, bounded departures; ceilings, not precedents.
 
 ## Recorded debt
 
-- **Hex literals bypassing tokens:** ~118 occurrences across 12 CSS files at
-  last count (`grep -rEo '#[0-9a-fA-F]{3,8}\b' src --include='*.css'`),
-  chiefly `src/index.css` (~64), `auth/AppleSignInButton.css` (~7 — Apple's
-  mandated branding, likely permanent), `player/IptvPlayer.css`,
-  `auth/InvitesPanel.css`, `auth/DevicesPanel.css`, `tabs/UsersTab.css`.
-  Tracked migration toward the token palette; permits no new hex.
-- **Space Grotesk via Google Fonts:** self-host the woff2 before any public
-  or native ship.
+- **Hex literals bypassing tokens.** Check the current list with
+  `git grep -nE '#[0-9a-fA-F]{3,8}\b' -- 'src/*.css'`. Matches remain in
+  [index.css](src/index.css), [LinkDeviceModal.css](src/components/auth/LinkDeviceModal.css)
+  and [IptvPlayer.css](src/components/player/IptvPlayer.css). Check whether a
+  match is a declaration or an example before migrating it. Keep new colors
+  on the [token palette](src/styles/tokens.css).
+- **Space Grotesk.** [The web app](index.html) still loads it through Google
+  Fonts. Self-hosting the web font remains outstanding. The Android phone
+  client already [bundles its font](clients/android/app/src/main/res/font/space_grotesk.ttf).
 
 ## What "done" looks like visually
 
-A first-time visitor on a phone, opens the dashboard. The kraken drifts in
+A first-time visitor opens the dashboard on a phone. The kraken drifts in
 the dark behind everything. Floating emerald-flecked chrome hovers at the
-top — the live gem turning beside `EMERALD EXCHANGE`, the tab pills, `WATCH
-->` at the right. They tap into TV Shows; the search panel waits in a dock
+top. The live gem turns beside `EMERALD EXCHANGE`. A Plex member also sees
+`WATCH ->` beside the account menu. They tap into TV Shows, and the search panel waits in a dock
 at the bottom of the scene. They start typing — three poster cards land
 quietly, ice-block silhouette, frost catching their top edges. One has a
 pill `[ IN LIBRARY ]` badge breaking its corner. They tap it. A

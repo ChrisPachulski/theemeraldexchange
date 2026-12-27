@@ -26,12 +26,10 @@ export default defineConfig(({ mode }) => {
 
   const backendTarget = `http://localhost:${env.PORT || '3001'}`
 
-  // Every /api/* path goes through the Hono backend now. The backend
-  // allow-lists each Sonarr/Radarr/SAB endpoint with role + disk-space
-  // checks; the SPA's API clients keep their existing /api/sonarr,
-  // /api/radarr, /api/sab paths so nothing in the SPA needs to change.
-  // In prod (Netlify) the SPA points at api.<domain> directly and this
-  // proxy block is irrelevant.
+  // Vite proxies /api/* to the Rust gateway in development. The gateway
+  // checks roles and applies disk-space limits on eligible requests.
+  // The Netlify build calls its configured API origin directly.
+
   // Which commit the deployed SPA was built from, readable with one curl of
   // index.html (<meta name="release">). Netlify sets COMMIT_REF at build time;
   // the backend's equivalent is /api/version `release`.

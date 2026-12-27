@@ -1,17 +1,26 @@
 # Android phone: on-device test script
 
-Nothing here has run on a phone. Logic, requests and screens are tested on a JVM; decoding, the Keystore, audio
-focus, picture-in-picture, media buttons and TalkBack are unproven until you run this. Record the phone, the
-Android version and, for each row, pass or what happened instead.
+The [JVM checks](README.md#build-and-check) cover logic, requests and screens.
+Decoding, the Keystore, audio focus, picture-in-picture, media buttons and TalkBack still
+need hardware. Record the model, Android version and a pass, failure or reason for skipping each row.
 
-You need: a phone with Android 8 or later and USB debugging; your server; a browser already signed in; a movie, a
-show with three or more episodes, a title with two audio languages, one with text subtitles, one in HEVC or HDR
-if you have it; live TV if you use it.
+Use an Android 8 or newer phone with USB debugging, a gateway that accepts device pairing
+and a browser signed in to that server. Prepare a movie, a show with **four consecutive
+playable episodes**, two audio languages and text subtitles. Include HEVC, HDR and live TV
+where available.
+
+From the repository root with `ANDROID_HOME` set, build and install the standalone APK.
 
 ```sh
-ANDROID_HOME=<sdk> clients/android/check.sh apk
+clients/android/check.sh apk &&
 adb install -r clients/android/app/build/outputs/apk/debug/app-debug.apk
-adb logcat --pid=$(adb shell pidof com.example.emerald.phone)     # crashes; must never show a token
+```
+
+Launch the app, then check its crash log. Replace the default ID below if you changed
+`emeraldPhoneApplicationId`. No token should appear in the log.
+
+```sh
+adb logcat --pid="$(adb shell pidof com.example.emerald.phone)"
 ```
 
 ## Sign-in
@@ -20,11 +29,13 @@ adb logcat --pid=$(adb shell pidof com.example.emerald.phone)     # crashes; mus
 |---|---|---|
 | 1.1 | Enter `http://` and a public host name. | Refused, asks for https. |
 | 1.2 | Enter your server without a scheme. | A code like `ABCD-EFGH` and the link page address. |
-| 1.3 | Approve it in the signed-in browser. | Home within a few seconds. |
+| 1.3 | Compare the code with the phone and approve it in the signed-in browser. | Home within a few seconds. |
 | 1.4 | Force-stop and reopen; then reboot and reopen. | Home, no code (the Keystore key survived). |
 | 1.5 | Remove this phone in the web's device list, then open a title. | "This phone was signed out", and a new code. |
-| 1.6 | Settings, Sign out. | The code screen; the phone is gone from the web's device list. |
-| 1.7 | If your server has a LAN address, use it as `192.168.x.x:port`. | Works over http, at home only. |
+| 1.6 | Approve the new code, return to Home, then choose Settings → Sign out and confirm. | The code screen returns. The phone disappears from the web device list after successful revocation. If offline, check the warning and remove the device on the web. |
+| 1.7 | On the code screen, choose **Change server**. If the gateway serves HTTP on the LAN, enter its private address and port. | The phone can connect over HTTP on the private network. |
+
+Approve the current code and return to Home before testing playback.
 
 ## Playback
 
@@ -36,7 +47,7 @@ adb logcat --pid=$(adb shell pidof com.example.emerald.phone)     # crashes; mus
 | 2.4 | Play from the beginning a title with two languages; switch audio. | The language changes. |
 | 2.5 | Turn on subtitles, then seek. | In sync before and after. |
 | 2.6 | Play HEVC, then HDR if you have it. | Right colours; if only sound plays, note phone model and title. |
-| 2.7 | Let an episode end. | The next starts; after the third in a row untouched, "Still watching?". |
+| 2.7 | Start the first of four episodes and leave playback untouched. | Episodes two and three start automatically. “Still watching?” appears before the fourth. If there is no next episode, playback ends. |
 | 2.8 | Pause for 2 minutes, then play. | Continues. |
 | 2.9 | Turn Wi-Fi off for 20 seconds. | Recovers, or offers Try again at the same place. |
 
@@ -57,7 +68,7 @@ adb logcat --pid=$(adb shell pidof com.example.emerald.phone)     # crashes; mus
 | 4.1 | Tune a channel. | Picture; note the seconds. |
 | 4.2 | Next channel five times quickly. | Lands on the fifth; only one tuner in use. |
 | 4.3 | Guide: scroll sideways and down. | Hours and rows move together, smoothly. |
-| 4.4 | As an admin, record a later programme; as a plain member, look for Record. | Recording set; no button for the member. |
+| 4.4 | With live access and DVR enabled, use a phone already authorized for admin controls to record a later programme. Compare with a device paired without admin controls. | The admin device schedules the recording. The other device has no **Record** button, even if an admin approved its link. |
 
 ## Reach
 

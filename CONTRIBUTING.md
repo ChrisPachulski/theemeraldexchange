@@ -24,34 +24,54 @@ welcome; opening a PR is not the path for changes.
 
 ## Running your own instance
 
-If you are standing up your own Emerald server rather than reporting a bug
-against this one, start with [DEPLOY.md](./DEPLOY.md) and the
-[`selfhost/`](./selfhost/) bundle (`selfhost/install.sh`,
-`selfhost/docker-compose.yml`), pull-based multi-arch images, no build
-required. `README.md` covers the quickstart and the full capability matrix.
+Start with the [installation commands](README.md#quick-start-run-your-own-emerald-server).
+The installer defaults to [one container](selfhost/docker-compose.one.yml).
+The [five-container layout](selfhost/docker-compose.yml) adds optional
+media tools. Both use published images. [DEPLOY.md](DEPLOY.md) describes
+the separate NAS and Netlify deployment.
 
 ## How the maintainer runs the suites locally
 
-From the repository root (Node 26, see `package.json` → `engines.node`):
+From the repository root, use Node 26 and the Rust toolchain in
+[`rust-toolchain.toml`](rust-toolchain.toml). See [development setup](README.md#quick-start-development)
+for gateway prerequisites. The client packaging tests need `java` and
+`javac` on `PATH` (JDK 21 works without the Android SDK). Install the
+optional pre-push hook only in a regular clone where `.git` is a directory.
 
 ```bash
-npm install
-npm run hooks:install   # pre-push: rustfmt/clippy + tsc/eslint on what you push
+npm ci
+npm run hooks:install     # optional, once per regular clone
 npm run lint              # eslint .
 npm run build             # tsc -b && vite build
 npm test                  # vitest run
 npm run test:coverage     # vitest run --coverage
-npm run test:e2e          # playwright test --project=chromium
+npx playwright install chromium
+npm run test:e2e          # mocked API in Chromium
+```
+
+Run the Rust workspace tests and the deployment and recovery checks.
+
+```bash
+cargo test --locked --workspace --all-targets
+python3 -B -m unittest discover -s scripts -p 'test_*.py' -v
+```
+
+The integration tests start a local gateway. Build it first. The playback
+project also needs Chrome or `EEX_CHROME_PATH` set to a Chrome for Testing
+executable.
+
+```bash
+cargo build --locked -p gateway --bin eex-gateway
 npm run test:e2e:integration
 npm run test:e2e:playback
 ```
 
-Rust workspace (the recommender included):
+When changing a public endpoint, update the [API reference](docs/API.md)
+and the [route policy](crates/gateway/tests/security_matrix/policy.rs).
+The [client contract tests](tests/contracts/clientRoutes.test.ts) compare
+each method and path in the reference with the exported policy.
 
-```bash
-cargo test --workspace
-```
-
-These are the same commands documented in `README.md` under
-[Build & test](./README.md#build--test) and defined in `package.json`
-`scripts`; there is no separate CI-only test path.
+See [Build & test](README.md#build--test) for a first-frame check.
+[CI](.github/workflows/ci.yml) also checks the relevant device packages,
+scripts, Rust targets and container builds. The [integration workflow](.github/workflows/e2e-integration.yml)
+runs the real gateway against local upstream fixtures.
