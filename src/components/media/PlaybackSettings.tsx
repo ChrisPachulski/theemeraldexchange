@@ -1,4 +1,6 @@
 import type { CSSProperties } from 'react'
+import { useAuth } from '../../lib/auth'
+import { useLimits } from '../../lib/hooks/useLimits'
 import {
   PICKER_LANGUAGES,
   QUALITY_OPTIONS,
@@ -11,6 +13,7 @@ import {
   subtitleCueVars,
   usePlaybackPrefs,
 } from '../../lib/playbackPrefs'
+import { SubtitlePreparation } from './SubtitlePreparation'
 
 // Device-local playback settings (Apple Settings -> Playback): autoplay next
 // episode, the streaming Quality cap, when subtitles turn on, preferred subtitle/audio language, and
@@ -113,6 +116,14 @@ export function PlaybackSettingsFields() {
 
 export function PlaybackSettings() {
   const { autoplayNext } = usePlaybackPrefs()
+  const { user, isAdmin } = useAuth()
+  const { data: limits } = useLimits()
+  const accountScope = typeof user?.sub === 'string' ? user.sub.trim() : ''
+  const showSubtitlePrep =
+    isAdmin === true &&
+    accountScope.length > 0 &&
+    limits?.mediaEnabled === true
+
   return (
     <details className="playback-settings user-menu__disclosure">
       <summary className="user-menu__disclosure-summary">
@@ -123,6 +134,7 @@ export function PlaybackSettings() {
       </summary>
       <div className="user-menu__disclosure-body">
         <PlaybackSettingsFields />
+        {showSubtitlePrep && <SubtitlePreparation key={accountScope} accountScope={accountScope} />}
       </div>
     </details>
   )
