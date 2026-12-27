@@ -40,12 +40,13 @@ const resetHighlights = (page: Page) => page.evaluate(() => (window as unknown a
 const SHELVES = /\/api\/(media\/watch|radarr|sonarr|suggestions|iptv|watchlist)/
 const BOOT = /\/api\/(me|auth|limits|telemetry)\b/
 
-/** Every list and detail answers `ms` late (the session itself does not). */
-async function delayAnswers(page: Page, ms: number, only?: RegExp) {
+/** Delay list and detail reads by a duration or until the test releases them. */
+async function delayAnswers(page: Page, delay: number | Promise<void>, only?: RegExp) {
   await page.route('**/api/**', async (route) => {
     const path = new URL(route.request().url()).pathname
     if (!path.startsWith('/api/') || route.request().method() !== 'GET' || BOOT.test(path) || (only && !only.test(path))) return route.fallback()
-    await new Promise((r) => setTimeout(r, ms))
+    if (typeof delay === 'number') await new Promise((r) => setTimeout(r, delay))
+    else await delay
     await route.fallback()
   })
 }
@@ -174,24 +175,41 @@ test('a screen reached from another: the pressed button stops being the highligh
 })
 
 test('sheets and dialogs: nothing is highlighted until the sheet has its content, then one control, once', async ({ page }) => {
+  const start = Date.now()
+  await page.clock.install({ time: start })
   await installTvMocks(page)
   await watchHighlight(page)
   const sent = writes(page)
   await page.goto('/?tv=1#/home')
   const card = page.getByRole('region', { name: 'Recently added movies' }).getByRole('button', { name: /Heat/ })
   await new Remote(page).goTo(card)
-  await delayAnswers(page, 1500)
-  await resetHighlights(page)
-  await page.keyboard.press('Enter')
+  // A real-time wait can expire during locator polling. Keep the responses
+  // pending and the four presses inside the first second of the TV clock.
+  await page.clock.pauseAt(start + 60_000)
+  let release!: () => void
+  const held = new Promise<void>((resolve) => { release = resolve })
+  await delayAnswers(page, held)
   const sheet = page.getByRole('dialog', { name: 'Heat' })
-  await expect(sheet).toBeVisible()
-  for (let i = 0; i < 4; i++) {
-    await page.waitForTimeout(250)
-    expect((await highlights(page)).filter((n) => !n.includes('Heat')), 'no control in the sheet is highlighted while it loads').toEqual([])
+  try {
+    await resetHighlights(page)
     await page.keyboard.press('Enter')
+    // The route is lazy. Tick through the loading screen until the sheet mounts.
+    await expect.poll(async () => {
+      await page.clock.runFor(50)
+      return sheet.isVisible()
+    }, { intervals: [25] }).toBe(true)
+    for (let i = 0; i < 4; i++) {
+      await page.clock.runFor(250)
+      expect((await highlights(page)).filter((n) => !n.includes('Heat')), 'no control in the sheet is highlighted while it loads').toEqual([])
+      await page.keyboard.press('Enter')
+    }
+    await expect(sheet).toBeVisible()
+    await expect(page.getByTestId('iptv-player-video')).toHaveCount(0)
+    expect(sent).toEqual([])
+  } finally {
+    release()
+    await page.clock.resume()
   }
-  await expect(sheet).toBeVisible()
-  await expect(page.getByTestId('iptv-player-video')).toHaveCount(0)
   await page.waitForTimeout(3500)
   await expect(sheet).toBeVisible()
   let seen = (await highlights(page)).filter((n) => !n.includes('Heat'))
