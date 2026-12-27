@@ -73,7 +73,9 @@ differences between the base file and socket overlay.
 
 ## One-time setup
 
-Prepare a Cloudflare tunnel, the workstation's `.env.production` and a
+Prepare a Cloudflare tunnel **and its public API route** before the first
+base deployment. The deploy script starts the connector and then checks
+the public endpoint. Set up the workstation's `.env.production` and the
 Netlify build. Set the GlitchTip variables only if you enable that profile.
 For an existing installation, preserve the active secrets and database paths.
 Sections 8 and 9 apply only to migrations from the old Node deployment.
@@ -84,15 +86,27 @@ Section 10 is an optional change to the tunnel.
 <details>
 <summary>Point the public API hostname at the gateway on the NAS</summary>
 
-Create the tunnel in the Zero Trust dashboard. Steps:
+The [base deployment](scripts/deploy-nas.sh#L400-L431) checks both the NAS
+loopback address and `https://api.theemeraldexchange.com/api/health`.
+It needs the route in place when it starts `cloudflared`.
 
-1. https://one.dash.cloudflare.com/ → Networks → Connectors → Cloudflare Tunnels → **Create a tunnel**
-2. Connector type: **Cloudflared** → Tunnel name: `theemeraldexchange`
-3. On the **Install and run a connector** screen, switch the OS picker to **Docker**. The displayed `docker run …` command contains a long `--token eyJhI…` string. **Copy the token.** Don't run the command — `scripts/deploy-nas.sh` will run cloudflared on the NAS for you.
-4. **Public Hostnames**: Subdomain `api`, Domain `theemeraldexchange.com`, Service Type `HTTP`, URL `localhost:3001`.
-5. Save tunnel.
+1. In [Cloudflare](https://developers.cloudflare.com/tunnel/get-started/),
+   open **Networking → Tunnels**. Create a remotely managed Cloudflared
+   tunnel named `theemeraldexchange`.
+2. From the Docker setup command, copy only the private token after
+   `--token` into `TUNNEL_TOKEN` in step 2. The [NAS Compose service](docker-compose.yml)
+   runs the connector. Do not start an extra copy on the workstation.
+3. Return to the tunnel list and select this tunnel. Under **Routes**,
+   add a **Published application** for `api.theemeraldexchange.com`. Set
+   the service to `http://localhost:3001` for the base layout. The tunnel
+   container shares the gateway's network namespace.
+4. Verify the hostname routes to the intended tunnel. Keep its DNS record
+   proxied. The connector can stay inactive until the NAS deploy starts it.
 
-The tunnel will show **"Inactive"** until the first NAS deploy registers a connector.
+If the wizard waits for a connected server before it lets you add the
+route, use Cloudflare’s [route and DNS setup before connector installation](https://developers.cloudflare.com/cloudflare-one/networks/connectors/cloudflare-tunnel/get-started/create-remote-tunnel-api/).
+Finish that setup before running the deploy script. For an existing socket
+deployment, preserve the Unix service configured in step 10.
 
 </details>
 
@@ -175,16 +189,21 @@ with the databases. See [off-host recovery](scripts/RECOVERY.md).
 <details>
 <summary>Connect the web build, the API origin and DNS</summary>
 
-1. https://app.netlify.com/start → **Import from Git** → connect GitHub → pick the `theemeraldexchange` repo.
-2. Netlify auto-detects `netlify.toml`; build command and publish dir come from there.
-3. **Site settings → Environment variables** → add:
-   - `VITE_API_BASE_URL` = `https://api.theemeraldexchange.com`
-   - Optional, for Chromecast: `VITE_CAST_APP_ID` ([how to get one](clients/chromecast/README.md#owner-steps))
-4. **Domain management** → **Add a domain you already own** → `theemeraldexchange.com`.
-5. Netlify gives you DNS records to add. Back at https://dash.cloudflare.com/ → DNS → add the records Netlify shows you. Cloudflare's "proxied" toggle should be **OFF (DNS only)** for these records — Netlify handles its own SSL. (Cloudflare proxy in front of Netlify is fine but more moving parts; skip until needed.)
-6. Trigger the first Netlify deploy. Verify the site once the DNS records resolve.
-
-Site loads at https://theemeraldexchange.com but the API isn't there yet — onto the NAS deploy.
+1. From the [Netlify team dashboard](https://docs.netlify.com/start/quickstarts/deploy-from-repository/),
+   add a project by importing the GitHub repository. Choose `main` as the
+   production branch. [netlify.toml](netlify.toml#L24-L26) runs
+   `npm run build:spa` and publishes `dist`.
+2. Under [Project configuration → Environment variables](https://docs.netlify.com/build/environment-variables/get-started/),
+   set `VITE_API_BASE_URL=https://api.theemeraldexchange.com` for the web
+   build. For Chromecast, also set the [registered application ID](clients/chromecast/README.md#owner-steps)
+   in `VITE_CAST_APP_ID`. Values embedded in the web build are public.
+3. In **Domain management**, add the existing domain `theemeraldexchange.com`.
+   Copy the [external DNS records](https://docs.netlify.com/manage/domains/configure-domains/configure-external-dns/)
+   Netlify requests into Cloudflare. Use **DNS only** for the website records
+   so Netlify serves the certificate directly. Leave the proxied `api`
+   tunnel record from step 1 alone.
+4. Deploy with the new settings. Once DNS resolves, open the website and
+   check the web release. API requests need the NAS deployment in step 5.
 
 </details>
 
@@ -608,9 +627,9 @@ the overlay):
 - Every `nameserver` in the NAS's `/etc/resolv.conf` must be reachable from a
   container. If it is `127.0.0.1`, write a file with the NAS's LAN address
   instead and add `EEX_RESOLV_CONF=<its path>` to `.env.production`.
-- Write down the tunnel's current service (Zero Trust → Networks → Tunnels →
-  the tunnel → Public hostname → Service, normally `http://localhost:3001`).
-  That is the way back.
+- In **Networking → Tunnels**, select the tunnel and open **Routes**.
+  Save the current service for `api.theemeraldexchange.com`, normally
+  `http://localhost:3001`. Restore that value if you roll back.
 
 **The evening**, with nobody watching and nothing recording:
 
