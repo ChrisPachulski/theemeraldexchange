@@ -1080,6 +1080,7 @@ fn render_pages(
     codec: ImageCodec,
     dir: &Path,
     opts: &OcrOptions,
+    opening_only: bool,
 ) -> std::io::Result<(Vec<PendingCue>, usize, usize)> {
     let mut cues: Vec<PendingCue> = Vec::new();
     // Identical pictures (a repeated line, a chorus) share one page. Keyed by
@@ -1133,7 +1134,7 @@ fn render_pages(
                     add(cue)?;
                 }
             }
-            if let Some(cue) = decoder.finish() {
+            if !opening_only && let Some(cue) = decoder.finish() {
                 add(cue)?;
             }
         }
@@ -1149,6 +1150,26 @@ fn render_pages(
         }
     }
     Ok((cues, pages, pictures))
+}
+
+#[cfg(test)]
+#[test]
+fn pgs_opening_prefix_omits_the_unclosed_last_caption() {
+    use crate::subs::pgs::testkit::{clear, show};
+    let work = WorkDir::new().unwrap();
+    let sup = work.0.join("track.sup");
+    let bitmap = [1u8, 1, 1, 0, 1, 1, 1, 0, 1, 1, 1, 0];
+    let mut bytes = show(90_000, &bitmap, 4, 10, 10);
+    bytes.extend(clear(180_000));
+    bytes.extend(show(270_000, &bitmap, 4, 10, 10));
+    std::fs::write(&sup, bytes).unwrap();
+    let opts = OcrOptions::default();
+    let (preview, _, _) = render_pages(&sup, ImageCodec::Pgs, &work.0, &opts, true).unwrap();
+    assert_eq!(preview.len(), 1);
+    assert_eq!((preview[0].start_ms, preview[0].end_ms), (1_000, 2_000));
+    let (full, _, _) = render_pages(&sup, ImageCodec::Pgs, &work.0, &opts, false).unwrap();
+    assert_eq!(full.len(), 2);
+    assert_eq!(full[1].start_ms, 3_000);
 }
 
 fn page_hash(page: &Gray, salt: u8) -> u64 {
@@ -1203,6 +1224,7 @@ pub async fn read_image_track_with(
 
 /// Image streams copied out of a file by [`extract`]; removed on drop.
 pub struct ExtractedStreams {
+    opening_only: bool,
     dir: WorkDir,
     streams: Vec<(i64, ImageCodec)>,
 }
@@ -1248,6 +1270,7 @@ pub async fn extract(
     streams: &[(i64, ImageCodec)],
 ) -> Result<ExtractedStreams, OcrError> {
     let out = ExtractedStreams {
+        opening_only: false,
         dir: WorkDir::new()?,
         streams: streams.to_vec(),
     };
@@ -1267,6 +1290,28 @@ pub async fn extract(
         return Err(OcrError::Extract(first_line(&done.stderr)));
     }
     Ok(out)
+}
+
+/// Read only closed cues from a bounded Matroska prefix. Sparse subtitles
+/// can make a time-limited FFmpeg command read all the way to the next cue.
+pub(crate) async fn read_opening_pgs(
+    tools: &OcrTools,
+    input: &Path,
+    index: i64,
+    language: Option<&str>,
+) -> Result<Vec<Cue>, OcrError> {
+    let background = tools
+        .background
+        .as_ref()
+        .ok_or_else(|| OcrError::Unavailable("opening captions require a bounded reader".into()))?;
+    let scratch = WorkDir::new()?;
+    let prefix = scratch.0.join("opening.mkv");
+    background
+        .copy_prefix(input, &prefix, 16 * 1024 * 1024)
+        .await?;
+    let mut extracted = extract(tools, &prefix, &[(index, ImageCodec::Pgs)]).await?;
+    extracted.opening_only = true;
+    extracted.read(tools, index, "pgs", language).await
 }
 
 async fn read(
@@ -1317,8 +1362,9 @@ async fn read(
 
     let dir = work.0.clone();
     let page_opts = opts.clone();
+    let opening_only = source.is_some_and(|s| s.opening_only);
     let (cues, pages, pictures) = tokio::task::spawn_blocking(move || {
-        render_pages(&extracted, image_codec, &dir, &page_opts)
+        render_pages(&extracted, image_codec, &dir, &page_opts, opening_only)
     })
     .await
     .map_err(|e| OcrError::Engine(format!("page rendering aborted: {e}")))??;

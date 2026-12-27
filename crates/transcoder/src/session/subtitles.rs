@@ -424,6 +424,10 @@ impl SessionManager {
             return false;
         };
         let cache_root = self.subtitle_cache_root();
+        if verify_file && made_from.2 > QUICK_OCR_MAX_BYTES {
+            self.prepare_opening_pictures(source, unread, tools, made_from)
+                .await;
+        }
         let reader = crate::subs::prepare::ImageReader::open(tools, source, unread).await;
         let mut any_failed = false;
         for stream in unread {
@@ -444,6 +448,71 @@ impl SessionManager {
         any_failed
     }
 
+    async fn prepare_opening_pictures(
+        &self,
+        source: &std::path::Path,
+        tracks: &[media_core::models::SubtitleTrack],
+        tools: &crate::subs::ocr::OcrTools,
+        identity: crate::subcache::SourceIdentity,
+    ) {
+        use crate::subs::{Manifest, PreparedTrack, SyncVerdict, TrackSource, ocr, vtt};
+        if !source
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("mkv"))
+        {
+            return;
+        }
+        let Some(track) = tracks.iter().find(|t| {
+            t.forced
+                && t.codec.as_deref().and_then(ocr::ImageCodec::from_name)
+                    == Some(ocr::ImageCodec::Pgs)
+        }) else {
+            return;
+        };
+        let Some(key) =
+            crate::subs::offer::opening_ocr_key(&crate::subs::prepare::image_key(track.index))
+        else {
+            return;
+        };
+        let root = self.subtitle_cache_root();
+        if crate::subcache::load_manifest(&root, source)
+            .await
+            .is_some_and(|m| m.tracks.iter().any(|t| t.key == key))
+        {
+            return;
+        }
+        let attempt = ocr::read_opening_pgs(tools, source, track.index, track.language.as_deref());
+        let Ok(Ok(cues)) = tokio::time::timeout(Duration::from_secs(8), attempt).await else {
+            return;
+        };
+        if cues.is_empty() {
+            return;
+        }
+        let opening = PreparedTrack {
+            key,
+            source: TrackSource::Ocr { index: track.index },
+            language: track.language.clone(),
+            title: track.title.clone(),
+            forced: track.forced,
+            sdh: crate::subs::embedded::title_marks_sdh(track.title.as_deref()),
+            sync: SyncVerdict::Unchecked {
+                reason: "source timestamps".into(),
+            },
+            cues: cues.len(),
+            vtt: vtt::write(&cues),
+        };
+        crate::subcache::merge_manifest(
+            &root,
+            source,
+            Manifest {
+                tracks: vec![opening],
+                ..Manifest::default()
+            },
+            identity,
+        )
+        .await;
+    }
+
     /// The file of the ready subtitle track `key` of session `id`. `None` for
     /// an unknown session, a malformed key, or a track that is not ready:
     /// only names this session itself published resolve to a path.
@@ -454,9 +523,7 @@ impl SessionManager {
         let guard = self.sessions.lock().await;
         let s = guard.get(id)?;
         s.subs
-            .ready()
-            .iter()
-            .any(|o| o.key == key)
+            .has_key(key)
             .then(|| s.dir.join(track_file_name(key)))
     }
 

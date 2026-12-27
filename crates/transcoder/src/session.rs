@@ -116,7 +116,17 @@ pub(crate) struct SessionSubs {
 impl SessionSubs {
     fn ready(&self) -> Vec<Offer> {
         let ready = self.ready.lock().unwrap_or_else(|e| e.into_inner()).clone();
-        crate::subs::offer::in_household_order(ready)
+        crate::subs::offer::in_household_order(crate::subs::offer::without_superseded_previews(
+            ready,
+        ))
+    }
+
+    fn has_key(&self, key: &str) -> bool {
+        self.ready
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .any(|o| o.key == key)
     }
 
     fn add(&self, offer: Offer) {

@@ -692,6 +692,13 @@ playback in `quick` mode still skips large files unless a member asks. Read rate
 control is a target using Linux `/proc` PID I/O accounting, so platform support
 varies.
 
+Source builds after v0.11.0 can offer opening captions while an explicitly
+requested forced PGS track is still preparing. For Matroska files over 32 MiB,
+the first attempt reads at most 16 MiB, honors the same rate and load limits,
+and needs a fully timed subtitle in that portion of the file. Playback can
+use those cues while the server prepares the complete track. If the first
+attempt finds no cue, preparation continues through the usual path.
+
 `GET /api/media/subtitles/coverage` (admin) counts what the library can show.
 Its first block works before the pass has ever run.
 
