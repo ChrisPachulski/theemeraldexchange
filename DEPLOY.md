@@ -780,21 +780,44 @@ and `last_backup_at` unchanged until the backup succeeds again.
 
 ### Restore drill
 
+Before copying files or starting services, verify one generation offline with
+`scripts/verify_backup.py`. It opens SQLite databases in immutable read-only
+mode, checks `gateway-v1.json` against `server.db`, validates all four JSON
+stores and included sidecar markers, rejects stray files, WAL sidecars and
+symlinks, and prints what the generation omits.
+
+```sh
+python3 scripts/verify_backup.py /path/to/backups/gateway-2026-10-18T03-30-00-000Z \
+  --require-media --stage /path/to/new-private-restore-dir
+```
+
+Pass `--require-media` or `--require-exchange` when your topology expects those
+databases inside the gateway set. `--stage` writes the verified restore subset
+(`server.db`, the four JSON stores and any included `media.db` or `exchange.db`)
+into a new owner-only directory (`0700` directory, `0600` files on Unix) and
+re-verifies every staged file before exposing it. It omits the companion
+`gateway-v1.json` manifest by design (`server.db` carries the recovery record).
+The staged directory is ready for the configuration and secrets step below; do
+not manually copy the generation on top of it.
+
 1. Keep the original volumes intact. Stop services on the restore target and
-   isolate it from clients and providers. Use empty private data directories
-   with the correct service owners to avoid stale `-wal` or `-shm` files.
-2. Copy one complete gateway generation into those directories, keeping the
-   original backup untouched. Map `server.db`, `media.db` and `exchange.db` to
-   `SERVER_DB_PATH`, `MEDIA_DB_PATH` and `RECOMMENDER_DB_PATH`. Put the four
-   JSON files at `USER_POLICIES_PATH`, `USER_WATCHLIST_PATH`,
-   `USER_FEEDBACK_PATH` and `REJECTIONS_PATH` respectively. Keep their bytes
-   unchanged. Recover external databases and the matching IPTV snapshot at
-   `IPTV_DB_PATH`. Check each SQLite copy with
-   `sqlite3 -readonly "$copy" 'PRAGMA integrity_check'` and require only `ok`.
-3. Restore the original secrets and config **before starting any service**.
-   Use owner-only permissions (0700 directories, 0600 files on Unix) and
-   restore media mounts. A fresh start without the original secrets can generate
-   different keys.
+   isolate it from clients and providers. When staging manually (without
+   `--stage`), use empty private data directories with the correct service
+   owners to avoid stale `-wal` or `-shm` files.
+2. Use the `--stage` directory directly for the included gateway files (or, if
+   you ran verification without `--stage`, copy those verified files from one
+   generation into the empty target directories with their bytes unchanged,
+   keeping the original backup untouched and checking each SQLite copy with
+   `sqlite3 -readonly "$copy" 'PRAGMA integrity_check'` to require only `ok`).
+   Point `SERVER_DB_PATH`, `MEDIA_DB_PATH`, `RECOMMENDER_DB_PATH`,
+   `USER_POLICIES_PATH`, `USER_WATCHLIST_PATH`, `USER_FEEDBACK_PATH` and
+   `REJECTIONS_PATH` at the staged or copied files. Separately recover any
+   external `media.db` or `exchange.db` not included in the generation and the
+   matching `iptv-*.db` snapshot at `IPTV_DB_PATH`.
+3. Restore the original `secrets.env` or deployment environment keys and config
+   **before starting any service**. Use owner-only permissions (`0700`
+   directories, `0600` files on Unix) and restore media mounts. A fresh start
+   without the original secrets can generate different keys.
 4. Start the services in isolation. A restored `server.db` checks the exact
    four JSON files and the generation marker in each included sidecar database
    before serving requests. A newly initialized sidecar or a database from a
