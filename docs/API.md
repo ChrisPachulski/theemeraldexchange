@@ -529,7 +529,7 @@ Both operations require a session.
 
 | Method | Path | Auth | Purpose |
 |---|---|---|---|
-| GET | `/api/suggestions/:type` | session + requireTrustedOrigin | Personalized (or trending, or cold-start) movie/TV suggestions. Routes to the local recommender sidecar when `USE_LOCAL_RECOMMENDER=1` (local takes precedence over `ALLOW_EXTERNAL_RANKING`). When local ranking is off and `ALLOW_EXTERNAL_RANKING=1` is explicitly set, a member who opts in with a paid key uses external ranking, sending the household library, rejected titles, the member's likes and recent suggestions to Anthropic. When neither mode is enabled (including upgrades with local ranking off and `ALLOW_EXTERNAL_RANKING=1` unset), the route serves filtered Trending without loading or using any saved paid key. |
+| GET | `/api/suggestions/:type` | session + requireTrustedOrigin | Personalized (or trending, or cold-start) movie/TV suggestions. Routes to the local recommender sidecar when `USE_LOCAL_RECOMMENDER=1` (local takes precedence over `ALLOW_EXTERNAL_RANKING`). When local ranking is off and `ALLOW_EXTERNAL_RANKING=1` is explicitly set, a member who opts in with a paid key uses external ranking. In unreleased source builds, the server filters the household library, rejections, likes, dislikes, and recent titles locally and sends Anthropic only public candidates with release years and approximate genre preferences. In published v0.10.0, when external ranking is opted in and used, it can send library and rejection lists, likes, and recent titles (not all dislikes) to Anthropic. Configured TMDB and other external lookups stay separate. When neither mode is enabled (including upgrades with local ranking off and `ALLOW_EXTERNAL_RANKING=1` unset), the route serves filtered Trending without loading or using any saved paid key. |
 
 ## /api/settings
 
@@ -653,17 +653,20 @@ forward only the routes in the services' own tables
 policy stated in [`policy.rs`](../crates/gateway/src/proxy/policy.rs); any
 other path or method is a 404. Under `/api/media`, scanning, refreshing and
 matching titles, the duplicate and language reports, downloading or
-transcribing subtitles, the subtitle coverage count, and writing markers are
-admin-only.
+transcribing subtitles, the subtitle coverage count, the subtitle preparation
+schedule, and writing markers are admin-only.
 
 ### Playback recovery
 
-A grant with `videoCopied: true` uses the source video in HLS. If decoding
-fails, the player can offer one conversion attempt. Release the failed
-session first. Request a new grant at the last title position using
-`start_secs`, `force_hls: true` and `force_reencode: true`. This requests a
-fresh H.264/AAC encode. Plain `force_hls` still allows a video copy. Paired
-devices on one account have separate sessions.
+A grant with `videoCopied: true` uses the source video in HLS. In unreleased
+source builds, on an active, visible copied-video HLS decode error the player
+automatically runs one conversion recovery attempt, releasing the failed
+session first and requesting a new grant at the last title position with
+`start_secs`, `force_hls: true` and `force_reencode: true` for a fresh
+H.264/AAC encode. Recovery stays manual when playback is paused or hidden,
+during review, or if stopping the failed session times out (published v0.10.0
+offered manual recovery only). Plain `force_hls` still allows a video copy.
+Paired devices on one account have separate sessions.
 
 A `504` with `transcode_planning_timeout` means planning ran out of time.
 A `415` with `dolby_vision_unsupported` means the server cannot perform
@@ -681,6 +684,20 @@ A title's prepared subtitle tracks are listed at
 under the same token or session and rating cap as the bytes. A transcoder
 session has the same two under `/api/transcode/session/:sid/`. Both lists answer
 `{ subtitles, pending }`; `pending` means more tracks are being read.
+
+In unreleased source builds, admins read and update the nightly schedule live
+with `GET /api/media/subtitles/schedule` and `PUT /api/media/subtitles/schedule`
+(published v0.10.0 does not include live schedule editing). Both routes require
+admin auth. `GET` reads the current effective schedule, while `PUT` persists
+changes in `media.db` and takes effect within 60 s when idle so an active file
+can finish. `PUT` accepts `{"mode":"off"}`, `{"mode":"inherit"}` (uses
+`MEDIA_SUBTITLE_WINDOW`, off by default), or
+`{"mode":"window","window":"HH:MM-HH:MM"}` and returns `400` on invalid input.
+Both routes return JSON such as
+`{"mode":"window","window":"23:17-06:01","timezone":"UTC+00:00","available":true}`,
+where `window` is the effective `HH:MM-HH:MM` string or `null`, `timezone` is
+the server UTC offset, and `available` reports whether a transcoder is
+configured. Worker count, cache cap, and `TZ` remain manual startup settings.
 
 ### Watch history
 

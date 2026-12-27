@@ -8,6 +8,32 @@ per-feature release. The current package version is 0.10.0.
 
 ## [Unreleased]
 
+### Added
+
+- Offline encrypted recovery bundle workflow in `scripts/recovery_bundle.py` and
+  `scripts/RECOVERY.md` using the optional `age` CLI, alongside the existing
+  `scripts/verify_backup.py` generation-only restore check.
+- Live admin-only subtitle preparation schedule routes
+  (`GET` and `PUT /api/media/subtitles/schedule`) wired into account menu →
+  Playback → Subtitle preparation (`GET` reads, `PUT` persists in `media.db`,
+  and changes apply within 60 s when idle so an active file can finish, while
+  worker count, cache cap, and `TZ` stay manual startup config).
+
+### Changed
+
+- External suggestion ranking (`ALLOW_EXTERNAL_RANKING=1` with local ranking
+  off) now filters the household library, rejections, likes, dislikes, and
+  recent titles locally and sends Anthropic only public candidates with release
+  years and approximate genre preferences. Configured TMDB and other external
+  lookups remain separate.
+- First-play picture-subtitle OCR (`TRANSCODER_PLAY_OCR_MBPS`) now defaults to
+  `quick` for low-priority OCR on small files (`<=32 MiB`, one worker, 20 MB/s
+  target, 60 s cap, yielding to load), with `off` to disable and a positive
+  integer MB/s for full-file opt-in after a 20 s quiet period.
+- Copied-video HLS decode recovery now triggers one automatic re-encode attempt
+  during active, visible playback and stays manual when paused, hidden,
+  reviewing, or after a stop timeout.
+
 ## [0.10.0]
 
 ### Added

@@ -152,9 +152,11 @@ Voice: short, confident, no jargon. No "successfully added!" exclamations; just
    `ALLOW_EXTERNAL_RANKING=1`. Upgrading an install with local ranking off
    also defaults to Trending until the operator opts in. When external ranking
    is enabled, members can supply their own paid key and still clear saved
-   keys at any time. Explain before setup that Anthropic receives
-   the household library and rejected titles, the member's likes and recent
-   suggestions.
+   keys at any time. In unreleased source builds, the household library,
+   rejections, likes, dislikes, and recent titles are filtered locally, and
+   setup explains that external ranking sends only public candidates with
+   release years and approximate genre preferences. Configured TMDB and other
+   external lookups remain separate.
 6. **Live where it matters, static where it doesn't.** Active surfaces (downloads,
    live playback) poll; everything else is request-driven. Polling pauses when
    the tab is hidden.

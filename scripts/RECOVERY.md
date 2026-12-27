@@ -14,13 +14,13 @@ Each bundle packs one `scripts/verify_backup.py`-validated gateway v1 generation
 - `media` for explicit read-only media directories (`--media-dir DIR` repeatable or `--absent media`)
 - `recordings` for explicit read-only DVR recording directories (`--recordings-dir DIR` repeatable or `--absent recordings`)
 
-Live databases with `-wal`, `-shm`, or `-journal` sidecars, symlinks, special files, and empty or all-zero media and recording directories are rejected so unmounted shares cannot pass as valid backups. Host OS setup, service units, TLS certificates, and any role marked `--absent` are outside the bundle.
+Empty folders are not saved, and live databases with `-wal`, `-shm`, or `-journal` sidecars, symlinks, special files, and empty or all-zero media and recording directories are rejected so unmounted shares cannot pass as valid backups. Host OS setup, service units, TLS certificates, and any role marked `--absent` are outside the bundle.
 
-## Secrets Provenance and Key Custody
+## Boot Secrets and Key Custody
 
 First-run startup writes five random boot secrets into `<data-dir>/secrets.env` with mode `0600` on POSIX (`SESSION_SECRET`, `STREAM_TOKEN_SECRET`, `DEVICE_TOKEN_SECRET`, `INTERNAL_PRINCIPAL_SECRET`, `RECOMMENDER_EVENT_SECRET`). Deployments that provide all five keys through an explicit private `.env` file may have no `secrets.env` at all.
 
-`pack` accepts `--secrets` alone, `--env` alone, or both (with non-empty `.env` values overriding `secrets.env`). Both `pack` and `verify`/`restore` enforce owner-only permissions (`0600` or `0400` on POSIX), reject duplicate critical assignments within one file and unresolved variable placeholders, and require all five effective keys to be distinct and at least 32 characters long. Bundle verification checks presence, format, length, distinctness, and archive integrity, and cannot by itself guarantee that the packed keys originated from the original live deployment.
+`pack` accepts `--secrets` alone, `--env` alone, or both (with non-empty `.env` values overriding `secrets.env`). Both `pack` and `verify`/`restore` enforce owner-only permissions (`0600` or `0400` on POSIX), reject duplicate critical assignments within one file and unresolved variable placeholders, and require all five effective keys to be distinct and at least 32 characters long. Bundle verification checks presence, format, length, distinctness, and archive integrity only. It does not record or verify key provenance from the original live deployment.
 
 Keep the `age` private identity file separate from the encrypted `.age` bundle (for example in an offline vault or separate recovery medium). Decryption supports only a private identity file passed with `-i FILE` (`0600` or `0400` on POSIX).
 
@@ -33,7 +33,7 @@ Snapshots taken from separate services can drift slightly in time unless service
 ```sh
 age-keygen -o /secure/eex-recovery.agekey
 chmod 600 /secure/eex-recovery.agekey
-age-keygen -y /secure/eex-recovery.agekey
+RECIPIENT=$(age-keygen -y /secure/eex-recovery.agekey)
 ```
 
 ## Pack a Bundle
@@ -41,6 +41,7 @@ age-keygen -y /secure/eex-recovery.agekey
 Full bundle with external DBs, secrets, `.env`, media, and recordings.
 
 ```sh
+RECIPIENT=$(age-keygen -y /secure/eex-recovery.agekey)
 python3 scripts/recovery_bundle.py pack \
   --gateway /backups/gateway-2026-12-27T03-30-00-000Z \
   --secrets /srv/emerald/data/secrets.env \
@@ -50,18 +51,19 @@ python3 scripts/recovery_bundle.py pack \
   --iptv-db /backups/iptv.db \
   --media-dir /srv/media/movies \
   --recordings-dir /srv/media/recordings \
-  -r age1examplepublicrecipientkey \
+  -r "$RECIPIENT" \
   -o /mnt/offhost/eex-recovery-2026-12-27.age
 ```
 
 Standalone first-run install (`--secrets` alone) or deployment with `.env` only (`--env` alone with `--absent secrets`).
 
 ```sh
+RECIPIENT=$(age-keygen -y /secure/eex-recovery.agekey)
 python3 scripts/recovery_bundle.py pack \
   --gateway /backups/gateway-2026-12-27T03-30-00-000Z \
   --secrets /srv/emerald/data/secrets.env \
   --absent env --absent iptv-db --absent media --absent recordings \
-  -r age1examplepublicrecipientkey \
+  -r "$RECIPIENT" \
   -o /mnt/offhost/eex-state-2026-12-27.age
 ```
 
@@ -76,7 +78,7 @@ python3 scripts/recovery_bundle.py verify \
 
 ## Restore Safely Into Fresh Locations
 
-Always run `verify` first, then restore into a brand-new empty private directory (`0700` dirs, `0600` files) before touching any existing install.
+Always run `verify` first, then pass a destination path with `-o` that does not yet exist. The restore command creates it as a private directory (`0700` dirs, `0600` files) before you touch any existing install.
 
 ```sh
 python3 scripts/recovery_bundle.py restore \

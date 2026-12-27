@@ -13,8 +13,10 @@
 //!    transcoder keeps partial progress, so a film cut
 //!    off at the end of one night continues the next.
 //!
-//! Off until `MEDIA_SUBTITLE_WINDOW` (`HH:MM-HH:MM`, local time) names the
-//! hours the server may be busy. Never moves or writes a library file.
+//! Off until an admin saves a live window in `media.db` or the inherited
+//! `MEDIA_SUBTITLE_WINDOW` (`HH:MM-HH:MM`, local time) default names the hours
+//! the server may be busy, checked within 60 s and between files. Never moves
+//! or writes a library file.
 
 use std::collections::HashSet;
 use std::path::Path;
