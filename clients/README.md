@@ -192,6 +192,16 @@ need `dist-tv/` and `EEX_GATEWAY_BIN`. The [live tests](../tests/tv/live-gateway
 also need `EEX_IPTV_BIN` and FFmpeg. Check the skipped tests before recording results.
 The client Vitest files are part of `npm test`.
 
+To check what happens when someone presses OK repeatedly as a movie opens,
+run the [remote focus test](../tests/tv/review-round4.journey.spec.ts).
+It holds the network replies and sends four presses in one simulated second.
+Playback must stay closed. Once the replies arrive, exactly one control
+should receive focus. Measure actual response time on the target TV.
+
+```sh
+npm run test:tv -- review-round4.journey.spec.ts --grep 'sheets and dialogs'
+```
+
 ## Needed from the owner
 
 - Developer accounts for Samsung, LG, Google Play or Amazon Appstore, Google Cast and
