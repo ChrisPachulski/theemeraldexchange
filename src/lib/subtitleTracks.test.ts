@@ -225,15 +225,15 @@ describe('subtitleLabels', () => {
 })
 
 describe('pollSubtitleTracks', () => {
-  it('checks once per second at a forced opening before returning to the usual backoff', async () => {
+  it('checks at most thirty times a second apart while waiting for the first forced track', async () => {
     const fetchList = vi.fn().mockResolvedValue({ tracks: [], pending: true })
     const stop = pollSubtitleTracks({ fetchList, onList: vi.fn(), opening: true })
-    await vi.advanceTimersByTimeAsync(7_000)
-    expect(fetchList).toHaveBeenCalledTimes(8)
-    await vi.advanceTimersByTimeAsync(1_999)
-    expect(fetchList).toHaveBeenCalledTimes(8)
+    await vi.advanceTimersByTimeAsync(30_000)
+    expect(fetchList).toHaveBeenCalledTimes(31)
+    await vi.advanceTimersByTimeAsync(999)
+    expect(fetchList).toHaveBeenCalledTimes(31)
     await vi.advanceTimersByTimeAsync(1)
-    expect(fetchList).toHaveBeenCalledTimes(9)
+    expect(fetchList).toHaveBeenCalledTimes(32)
     stop()
   })
 

@@ -1279,11 +1279,32 @@ pub async fn extract(
         dir: WorkDir::new()?,
         streams: streams.to_vec(),
     };
-    let outputs: Vec<_> = streams
+    extract_into(tools, input, &out, false).await?;
+    Ok(out)
+}
+
+async fn extract_into(
+    tools: &OcrTools,
+    input: &Path,
+    out: &ExtractedStreams,
+    flush_packets: bool,
+) -> Result<(), OcrError> {
+    let outputs: Vec<_> = out
+        .streams
         .iter()
         .map(|(index, codec)| (*index, *codec, out.path(*index)))
         .collect();
-    let args = extract_args(&input.to_string_lossy(), &outputs);
+    let mut args = extract_args(&input.to_string_lossy(), &outputs);
+    if flush_packets {
+        for (_, _, destination) in outputs.iter().rev() {
+            if let Some(at) = args
+                .iter()
+                .position(|arg| arg == destination.to_string_lossy().as_ref())
+            {
+                args.splice(at..at, ["-flush_packets".into(), "1".into()]);
+            }
+        }
+    }
     let mut cmd = launch::niced(Tool::Ffmpeg, &tools.ffmpeg_bin, &args)?;
     cmd.stdin(std::process::Stdio::null());
     cmd.stdout(std::process::Stdio::null());
@@ -1294,7 +1315,87 @@ pub async fn extract(
     if !done.status.success() {
         return Err(OcrError::Extract(first_line(&done.stderr)));
     }
+    Ok(())
+}
+
+/// Observe the subtitle-only output of the same full extraction. This is
+/// useful when the opening prefix did not reach the first forced picture.
+pub(crate) async fn extract_with_pgs_preview(
+    tools: &OcrTools,
+    input: &Path,
+    streams: &[(i64, ImageCodec)],
+    index: i64,
+    language: Option<&str>,
+    publish: impl AsyncFnOnce(Vec<Cue>),
+) -> Result<ExtractedStreams, OcrError> {
+    let out = ExtractedStreams {
+        opening_only: false,
+        dir: WorkDir::new()?,
+        streams: streams.to_vec(),
+    };
+    {
+        let mut extraction = std::pin::pin!(extract_into(tools, input, &out, true));
+        let preview = async {
+            if let Ok(cues) = preview_growing_pgs(tools, out.path(index), index, language).await
+                && !cues.is_empty()
+            {
+                publish(cues).await;
+            }
+        };
+        tokio::select! {
+            result = &mut extraction => result?,
+            () = preview => extraction.as_mut().await?,
+        }
+    }
     Ok(out)
+}
+
+async fn preview_growing_pgs(
+    tools: &OcrTools,
+    path: PathBuf,
+    index: i64,
+    language: Option<&str>,
+) -> Result<Vec<Cue>, OcrError> {
+    use tokio::io::AsyncReadExt;
+    const PREVIEW_STREAM_BYTES: u64 = 2 * 1024 * 1024;
+    let mut seen_len = 0;
+    loop {
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        let Ok(file) = tokio::fs::File::open(&path).await else {
+            continue;
+        };
+        let len = file.metadata().await?.len();
+        if len > PREVIEW_STREAM_BYTES {
+            return Ok(Vec::new());
+        }
+        if len == seen_len {
+            continue;
+        }
+        seen_len = len;
+        let mut bytes = Vec::new();
+        file.take(len).read_to_end(&mut bytes).await?;
+        let ready = tokio::task::spawn_blocking(move || {
+            let mut decoder = pgs::Decoder::new();
+            let mut input = std::io::Cursor::new(&bytes);
+            while let Ok(Some(segment)) = pgs::read_segment(&mut input) {
+                if decoder.push(&segment).is_some() {
+                    return Some(bytes);
+                }
+            }
+            None
+        })
+        .await
+        .map_err(|error| OcrError::Engine(error.to_string()))?;
+        if let Some(bytes) = ready {
+            let snapshot = ExtractedStreams {
+                opening_only: true,
+                dir: WorkDir::new()?,
+                streams: vec![(index, ImageCodec::Pgs)],
+            };
+            tokio::fs::write(snapshot.path(index), bytes).await?;
+            return snapshot.read(tools, index, "pgs", language).await;
+        }
+    }
 }
 
 /// Read only closed cues from a bounded Matroska or transport stream prefix. Sparse subtitles

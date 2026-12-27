@@ -184,6 +184,8 @@ export function pollSubtitleTracks(opts: {
   let timer: ReturnType<typeof setTimeout> | undefined
   let stopped = false
   let failures = 0
+  let openingPollsLeft = opts.opening ? 30 : 0
+  let regularPoll = 0
 
   const poll = async (n: number) => {
     request = new AbortController()
@@ -200,6 +202,7 @@ export function pollSubtitleTracks(opts: {
     if (stopped) return
     const failed = list.failed === true
     failures = failed ? failures + 1 : 0
+    if (list.tracks.length > 0) openingPollsLeft = 0
     const again = failed ? failures < MAX_SUBTITLE_POLL_FAILURES : list.pending
     const more = again && n + 1 < MAX_SUBTITLE_POLLS
     if (more) {
@@ -214,10 +217,15 @@ export function pollSubtitleTracks(opts: {
     }
   }
   const schedule = (n: number) => {
-    // A ready forced cue should reach the player inside the short
-    // opening wait. Limit the extra polling to that opening interval.
-    const steadyPoll = opts.opening ? Math.max(1, n - 6) : n
-    const delay = subtitlePollDelayMs(n === 0 ? 0 : failures > 0 ? n : steadyPoll)
+    let delay = 0
+    if (n > 0 && openingPollsLeft > 0 && failures === 0) {
+      // Keep looking briefly after playback starts for the first forced cue.
+      openingPollsLeft--
+      delay = 1000
+    } else if (n > 0) {
+      regularPoll++
+      delay = subtitlePollDelayMs(regularPoll)
+    }
     timer = setTimeout(() => void poll(n), delay)
   }
   schedule(0)

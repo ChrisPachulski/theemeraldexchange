@@ -698,7 +698,9 @@ immediately. The server's OCR setting and the viewer's subtitle choices
 still apply. For Matroska and transport streams over 32 MiB, the opening
 attempt reads up to 48 MiB within the same rate and load limits. Complete
 cues from PGS, DVD or DVB subtitles can play while the active title's full
-track is prepared. The full read stops after the viewer leaves.
+track is prepared. A forced PGS track with no cues in the opening portion
+can also offer closed cues as its full read gets to them. The full read
+stops after the viewer's playback grant expires.
 
 `GET /api/media/subtitles/coverage` (admin) counts what the library can show.
 Its first block works before the pass has ever run.

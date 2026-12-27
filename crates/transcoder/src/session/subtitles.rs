@@ -424,11 +424,52 @@ impl SessionManager {
             return false;
         };
         let cache_root = self.subtitle_cache_root();
-        if verify_file && made_from.2 > QUICK_OCR_MAX_BYTES {
+        let opening_attempt = verify_file && made_from.2 > QUICK_OCR_MAX_BYTES;
+        if opening_attempt {
             self.prepare_opening_pictures(source, unread, tools, made_from)
                 .await;
         }
-        let reader = crate::subs::prepare::ImageReader::open(tools, source, unread).await;
+        let cached = if opening_attempt {
+            self.cached_subtitles(path).await
+        } else {
+            None
+        };
+        let observe = opening_attempt
+            && !cached.as_ref().is_some_and(|m| {
+                m.complete
+                    || m.offered().any(|t| {
+                        t.forced && matches!(t.source, crate::subs::TrackSource::Ocr { .. })
+                    })
+            });
+        let pgs = observe
+            .then(|| {
+                unread.iter().find(|track| {
+                    track.forced
+                        && track
+                            .codec
+                            .as_deref()
+                            .map(str::trim)
+                            .and_then(crate::subs::ocr::ImageCodec::from_name)
+                            == Some(crate::subs::ocr::ImageCodec::Pgs)
+                })
+            })
+            .flatten();
+        let reader = match pgs {
+            Some(track) => {
+                crate::subs::prepare::ImageReader::open_with_pgs_preview(
+                    tools,
+                    source,
+                    unread,
+                    track,
+                    async |cues| {
+                        self.cache_opening_pictures(source, track, cues, made_from)
+                            .await;
+                    },
+                )
+                .await
+            }
+            None => crate::subs::prepare::ImageReader::open(tools, source, unread).await,
+        };
         let mut any_failed = false;
         for stream in unread {
             let (track, failed) = reader.read(stream).await;
@@ -455,7 +496,7 @@ impl SessionManager {
         tools: &crate::subs::ocr::OcrTools,
         identity: crate::subcache::SourceIdentity,
     ) {
-        use crate::subs::{Manifest, PreparedTrack, SyncVerdict, TrackSource, ocr, vtt};
+        use crate::subs::ocr;
         let Some((track, codec)) = tracks
             .iter()
             .filter(|track| track.forced)
@@ -484,9 +525,26 @@ impl SessionManager {
         let Ok(Ok(cues)) = tokio::time::timeout(Duration::from_secs(8), attempt).await else {
             return;
         };
+        self.cache_opening_pictures(source, track, cues, identity)
+            .await;
+    }
+
+    async fn cache_opening_pictures(
+        &self,
+        source: &std::path::Path,
+        track: &media_core::models::SubtitleTrack,
+        cues: Vec<crate::subs::Cue>,
+        identity: crate::subcache::SourceIdentity,
+    ) {
+        use crate::subs::{Manifest, PreparedTrack, SyncVerdict, TrackSource, vtt};
         if cues.is_empty() {
             return;
         }
+        let Some(key) =
+            crate::subs::offer::opening_ocr_key(&crate::subs::prepare::image_key(track.index))
+        else {
+            return;
+        };
         let opening = PreparedTrack {
             key,
             source: TrackSource::Ocr { index: track.index },
@@ -501,7 +559,7 @@ impl SessionManager {
             vtt: vtt::write(&cues),
         };
         crate::subcache::merge_manifest(
-            &root,
+            &self.subtitle_cache_root(),
             source,
             Manifest {
                 tracks: vec![opening],
