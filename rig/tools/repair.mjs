@@ -15,7 +15,7 @@ import { serveWithPolicy } from '../../tests/e2e/helpers/cspServer.ts'
 import { REGULAR_USER, installBackgroundMocks, mockMe } from '../../tests/e2e/helpers/mockApi.ts'
 import { launchBrowser } from '../lib/browser.mjs'
 import { CLOCK, ensureFixture } from '../lib/fixtures.mjs'
-import { MATRIX } from '../lib/matrix.mjs'
+import { MATRIX, repairIrregularFixture } from '../lib/matrix.mjs'
 import { classifyCommand, installFfmpegWrapper, parsePlan, recordedCommands } from '../lib/plan.mjs'
 import { bootStack, killAllServices, scanLibrary } from '../lib/stack.mjs'
 
@@ -25,8 +25,11 @@ mkdirSync(cache, { recursive: true })
 const workDir = mkdtempSync(join(cache, 'repair-'))
 const libraryRoot = join(workDir, 'movies')
 const cases = [
-  { id: 't-corrupt-packets-mkv', triggerAt: 2 },
-  { id: 't-corrupt-irregular-gop-mkv', triggerAt: 8 },
+  { fixture: MATRIX.find((c) => c.id === 't-corrupt-packets-mkv'), triggerAt: 2 },
+  // Non-matrix irregular variant: keeps the 0..9.2 s irregular keyframes and
+  // 10–11 s noise, adding a 11.5 s recovery keyframe so seconds 12–13 remain
+  // legible across libx264 thread counts while the raw matrix stays unchanged.
+  { fixture: repairIrregularFixture(), triggerAt: 8 },
 ]
 const json = (body) => ({ contentType: 'application/json', body: JSON.stringify(body) })
 let site, stack, browser
@@ -219,8 +222,8 @@ for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) {
 }
 try {
   const clips = []
-  for (const [i, { id, triggerAt }] of cases.entries()) {
-    const fixture = MATRIX.find((c) => c.id === id)
+  for (const [i, { fixture, triggerAt }] of cases.entries()) {
+    assert.ok(fixture, 'missing repair fixture definition')
     const { path, blocked } = await ensureFixture(fixture, cache, MATRIX)
     assert.ok(path, blocked)
     const title = i === 0 ? 'Regular Test Film' : 'Irregular Test Film'
