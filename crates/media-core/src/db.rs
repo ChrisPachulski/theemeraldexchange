@@ -222,6 +222,11 @@ pub const MIGRATIONS: &[(i64, &str, &str)] = &[
         "0037_watch_order",
         include_str!("../migrations/0037_watch_order.sql"),
     ),
+    (
+        38,
+        "0038_subtitle_schedule",
+        include_str!("../migrations/0038_subtitle_schedule.sql"),
+    ),
 ];
 
 #[derive(Clone)]

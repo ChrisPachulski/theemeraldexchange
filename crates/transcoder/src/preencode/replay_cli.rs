@@ -1,7 +1,7 @@
 //! Replay grader and queue writer for the pre-encode predictor.
 //!
-//!   preencode-replay <mode> [flags]          (shipped in the transcoder image)
-//!   cargo run --release -p transcoder --bin preencode-replay -- <mode> [flags]
+//!   `preencode-replay <mode> [flags]`          (shipped in the transcoder image)
+//!   `cargo run --release -p transcoder --bin preencode-replay -- <mode> [flags]`
 //!
 //!   replay  full report on the tuning side of the split (held-out weeks dropped
 //!           at load), with a budget sweep and each signal's contribution

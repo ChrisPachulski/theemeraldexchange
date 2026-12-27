@@ -635,8 +635,10 @@ What cannot be undone, except from the backup:
 
 ### Nightly subtitle preparation
 
-Off until `.env.production` names the hours it may run and the time zone they
-are in. Without `TZ` they are UTC, which can be the household's evening:
+Off by default until `MEDIA_SUBTITLE_WINDOW` names the hours it may run or, in
+unreleased source builds, an admin saves a window live. Unset `TZ` defaults to
+UTC in these Linux containers, which can be the household's evening, while
+standalone runs follow the host clock.
 
 ```
 MEDIA_SUBTITLE_WINDOW=01:00-07:00
@@ -644,24 +646,50 @@ TZ=America/New_York
 SUBTITLE_LANGUAGES=eng
 ```
 
-Inside the window the transcoder takes one file at a time at the lowest CPU
-priority. It reads every subtitle track the file has, turns picture tracks into
-text, reads subtitle files beside the video, and checks each track against the
-audio: a late one is corrected, one that does not fit is withheld. After that it
-transcribes titles spoken in the first language of `SUBTITLE_LANGUAGES` that
-have no full track in it. A file cut off when the window closes continues the
-next night.
+Compose maps `SUBTITLE_LANGUAGES` to `MEDIA_SUBTITLE_LANGUAGES` and the
+transcoder automatically. Inside the window the transcoder takes one file at a
+time at the lowest CPU priority. It reads every subtitle track the file has,
+turns picture tracks into text, reads subtitle files beside the video, and
+checks each track against the audio so a late track is corrected and one that
+does not fit is withheld. After that it transcribes titles spoken in the first
+language of `SUBTITLE_LANGUAGES` that have no full track in it. A file cut off
+when the window closes continues the next night.
 
-media-core logs the window and its own local time at startup; check that the
-time is right.
+In unreleased source builds, the admin-only **Subtitle preparation** section
+under account menu → Playback controls the schedule live through `GET` and
+`PUT /api/media/subtitles/schedule`. Admins can save a window (`HH:MM-HH:MM`),
+disable preparation with an override, or return to the server default
+(`MEDIA_SUBTITLE_WINDOW`, off when unset). `PUT` persists the override in
+`media.db`, and the scheduler applies changes within 60 s when idle so an
+active file can finish. Worker count (`TRANSCODER_OCR_THREADS`), cache cap
+(`TRANSCODER_SUBCACHE_MAX_MB`), and `TZ` remain manual startup settings. In
+published v0.10.0 this panel only previews `.env` lines.
 
-With `TRANSCODER_PLAY_OCR_MBPS=50` a title nobody prepared also gets its picture
-subtitles during a first play, the forced track and the first language only. It
-is off by default, because its effect on a hard disk that is also playing the
-film has not been measured. That read gives way to everything else: one file at a
-time, idle priority, at most that many megabytes per second, nothing in the 20 s
-after any playback starts or while the load average reaches the number of CPU
-threads, and it ends when the viewer leaves.
+media-core logs the inherited `MEDIA_SUBTITLE_WINDOW` env setting and its own
+local clock at startup (not necessarily the active DB override) so you can
+verify `TZ`.
+
+In unreleased source builds, `TRANSCODER_PLAY_OCR_MBPS` defaults to `quick`
+(published v0.10.0 defaults to `off`). Quick mode runs low-priority first-play
+OCR on small files only (`<=32 MiB`), using one worker at a 20 MB/s target for
+at most 60 s, yielding to load and stopping when the viewer leaves. Full OCR
+reads the whole video and competes for disk and CPU during playback, so larger
+titles still require scheduled preparation or explicit opt-in. Set
+`TRANSCODER_PLAY_OCR_MBPS=off` to disable first-play OCR, or set a positive
+integer MB/s (such as `50`) to opt into full-file first-play OCR (forced track
+and first language, one file at a time, idle priority, waiting 20 s after any
+playback starts and yielding when load reaches the CPU thread count).
+
+In unreleased source builds, an authorized member watching a movie, episode, or
+video with unprepared picture subtitles can also choose **Prepare picture
+subtitles** in the player subtitle menu (`POST
+/api/media/subtitles/:kind/:id/prepare-picture`). That explicit opt-in reads
+only the requested title during active playback, honors
+`TRANSCODER_PLAY_OCR_MBPS=off` and server load or cooldown limits, and can take
+several minutes without reading every non-primary image track. Ordinary
+playback in `quick` mode still skips large files unless a member asks. Read rate
+control is a target using Linux `/proc` PID I/O accounting, so platform support
+varies.
 
 `GET /api/media/subtitles/coverage` (admin) counts what the library can show.
 Its first block works before the pass has ever run.
@@ -830,6 +858,12 @@ not manually copy the generation on top of it.
    profile's rating and section limits, separate watchlists, feedback and a
    known resume position. Review any revocations or deletions since the
    snapshot before reconnecting clients. Confirm a new backup succeeds.
+
+For unreleased source installs that pack one verified gateway generation
+together with boot secrets, external databases, media, and recordings into an
+encrypted off-host archive, see [scripts/RECOVERY.md](scripts/RECOVERY.md).
+That workflow uses the `age` CLI as an optional dependency and sits alongside
+the generation-only `scripts/verify_backup.py` drill above.
 
 ---
 

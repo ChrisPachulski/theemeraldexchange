@@ -1,4 +1,4 @@
-import type { CSSProperties } from 'react'
+import { useId, type CSSProperties } from 'react'
 import { useAuth } from '../../lib/auth'
 import { useLimits } from '../../lib/hooks/useLimits'
 import {
@@ -9,8 +9,10 @@ import {
   SUBTITLE_MODES,
   SUBTITLE_SIZES,
   languageName,
+  setPictureSubtitleWait,
   setPlaybackPrefs,
   subtitleCueVars,
+  usePictureSubtitleWaitPref,
   usePlaybackPrefs,
 } from '../../lib/playbackPrefs'
 import { SubtitlePreparation } from './SubtitlePreparation'
@@ -118,7 +120,10 @@ export function PlaybackSettings() {
   const { autoplayNext } = usePlaybackPrefs()
   const { user, isAdmin } = useAuth()
   const { data: limits } = useLimits()
+  const waitHintId = useId()
   const accountScope = typeof user?.sub === 'string' ? user.sub.trim() : ''
+  const showPictureWait = accountScope.length > 0 && limits?.mediaEnabled === true
+  const waitForPictureSubtitles = usePictureSubtitleWaitPref(showPictureWait ? accountScope : '')
   const showSubtitlePrep =
     isAdmin === true &&
     accountScope.length > 0 &&
@@ -134,6 +139,22 @@ export function PlaybackSettings() {
       </summary>
       <div className="user-menu__disclosure-body">
         <PlaybackSettingsFields />
+        {showPictureWait && (
+          <div className="playback-settings__option">
+            <label className="playback-settings__row">
+              <span>Wait for picture subtitles</span>
+              <input
+                type="checkbox"
+                checked={waitForPictureSubtitles}
+                aria-describedby={waitHintId}
+                onChange={(e) => setPictureSubtitleWait(accountScope, e.target.checked)}
+              />
+            </label>
+            <p id={waitHintId} className="playback-settings__hint">
+              On this device, when picture subtitles are missing, Play may read the whole file and take a few minutes before starting.
+            </p>
+          </div>
+        )}
         {showSubtitlePrep && <SubtitlePreparation key={accountScope} accountScope={accountScope} />}
       </div>
     </details>

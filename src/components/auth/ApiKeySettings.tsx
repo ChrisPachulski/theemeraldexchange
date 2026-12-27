@@ -181,7 +181,7 @@ export function ApiKeySettings({
   const showForm = allowSetup && (!hasKey || replacing)
   const accountHint =
     rankingMode === 'external'
-      ? 'When you choose personalized picks, this server sends Anthropic the household library and rejected titles, titles you liked and recent suggestions. Each refresh uses your paid API key. This server stores the key encrypted and never shows it again.'
+      ? 'When you choose personalized picks, this server sends Anthropic only public candidate titles and aggregate genre preferences to make picks using your paid API key. This server filters the household library, rejected titles, liked titles and recent suggestions locally, so no private title lists are sent. Your key is stored encrypted and never shown again.'
       : rankingMode === 'local'
         ? 'This server ranks recommendations locally and no longer uses this key. You can clear it from your account.'
         : 'External recommendations are not enabled on this server, so this key is not used. You can clear it from your account.'

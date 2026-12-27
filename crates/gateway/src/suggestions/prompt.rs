@@ -1,93 +1,54 @@
-//! The Claude side of the suggestions route (services/suggestionsPrompt.ts and
-//! the recently-shown block): the cached system prompt, the per-request
-//! blocks, the forced tool-use contract and the Messages API call with its
-//! deadline and one 529/503 retry. Every builder ports byte for byte; the
-//! prompt goldens hold them to the TS text.
+//! The paid-provider side of the suggestions route: the privacy-bounded system
+//! prompt, allowlisted coarse genre profile, pre-screened public candidate pool
+//! block, forced tool-use contract and the Messages API call with its deadline
+//! and one 529/503 retry.
 
+use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 
-use super::{Item, LibItem, genre_counts};
+use super::{Item, LibItem, genre_counts, tmdb};
 use crate::AppState;
-use crate::app::js_number;
 use crate::routes::truthy;
-use crate::stores::{IdTitle, Kind, sanitize_title};
+use crate::stores::{Kind, sanitize_title};
 
-/// Headroom over the 20-card strip for the validator's drops.
+/// Headroom over the 20-card strip for local validation drops.
 pub const CLAUDE_OVERFETCH: usize = 30;
 /// 30 picks with reasons fit with room to spare.
 const MAX_TOKENS: u32 = 4096;
 /// Enough spread that refreshes differ, still in the "obvious yes" zone.
 const TEMPERATURE: f64 = 0.7;
-/// The likes store is unbounded; the paid prompt keeps the newest 500.
-const LIKES_CAP: usize = 500;
-const PRIORITY_CAP: usize = 30;
-/// Below this the whole library already sits in the attended zone.
-const PRIORITY_TRIGGER: usize = 60;
+/// Maximum allowlisted genres emitted in the coarse genre profile.
+const COARSE_GENRE_CAP: usize = 5;
 /// The per-attempt deadline; its text is what the usage log records.
 pub const CLAUDE_TIMEOUT_MS: u64 = 20_000;
 pub const ANTHROPIC_VERSION: &str = "2023-06-01";
 const TOOL_NAME: &str = "submit_recommendations";
+const RETRY_TOOL_USE_ID: &str = "toolu_retry_1";
 
-const SYSTEM_PROMPT: &str = r#"You are a media taste-matching agent for a household media server. Given the household's library and an explicit "never suggest" list, return ranked recommendations that match their existing taste — same era, tone, genre clusters, directorial sensibilities, and adjacent recommendations from beloved titles.
+const SYSTEM_PROMPT: &str = r#"You are a media ranking agent. Given an approximate target genre mix and an optional pre-screened public candidate pool, return ranked recommendations that match the target genres and balance quality with broad appeal.
 
 Rules:
-- HARD RULE: Never recommend a title in the household's library. Library titles are listed in full below — every one of them. A server-side validator filters library matches by id and by normalized title (including subtitle base form) before the user sees the response, so recommending a library title costs the household one slot of the count contract AND one paid output token for nothing. Reach further into your knowledge instead.
-- HARD RULE: Never recommend a title in the NEVER SUGGEST list. The complete list is shipped below — not a sample. Same cost as library overlap: the validator drops it, the user sees a shorter strip, and the household paid for tokens that produced no value. Avoid stylistically-near matches too (close remakes, alternate-name re-releases, the "season 2 of an existing rejected show").
-- Mirror the genre distribution of the library. If 60% of the library is live-action drama, ~60% of your recommendations should be live-action drama. Do NOT over-index on any single genre cluster (e.g. don't return all-Animation or all-Anime just because those tags are present; they're a slice, not the whole picture).
-- Each recommendation should have a clear analog in the library — name the closest matches in your reasoning, even if you don't return the reason field.
-- Prefer well-regarded, mainstream-adjacent titles. Critical reception and audience love are signals; obscurity for its own sake is not.
-- Modest variety across calls is fine, but recommendations should land in the "obvious yes" zone for someone who already loves what's in the library.
+- Mirror the target genre proportions when provided. Do NOT over-index on any single genre cluster when multiple genres are listed.
+- When a CANDIDATE POOL is provided, pick primarily from that numbered list and rank the strongest matches first.
+- Only reach outside the candidate pool when it lacks enough strong options to fill the requested count.
+- Prefer well-regarded, mainstream-adjacent titles. Critical reception and audience acclaim are strong signals; obscurity for its own sake is not.
 - Real, released titles only. No imaginary or future-dated releases.
 - Be exact with titles and years so they can be looked up in TMDB.
-- COUNT CONTRACT: always fill the requested number of picks. A short list or empty array is a system failure; if you can't find perfect matches, return your best attempts. A downstream validator filters overlaps with the library/never-list, so borderline picks are welcome — never return fewer than asked.
+- COUNT CONTRACT: always fill the requested number of picks. A short list or empty array is a failure; if obvious choices run short, return your best adjacent attempts rather than fewer picks than requested.
 
-Output is consumed by code — return JSON only, no commentary."#;
+Output is consumed by code — return tool input only, no commentary."#;
 
-const TOOL_DESCRIPTION: &str = r#"Submit the ranked list of recommended titles. Prefer titles from the CANDIDATE POOL when provided — they are already verified against the household library and NEVER SUGGEST list. Each entry MUST be a real, released title that is NOT in the household library and NOT on the NEVER SUGGEST list. For each pick, ALWAYS include a `reason`: a single short clause (≤90 chars) naming a specific library title or genre cluster — e.g. "neighbor of Severance", "for fans of Heat", "same prestige-crime tone as The Wire". The reason MUST reference something concrete in the household library or likes, NOT marketing copy. A reason is required for every pick that has a clear library analog (which is almost all of them — if you cannot ground a pick in the library, reconsider the pick)."#;
+const TOOL_DESCRIPTION: &str = r#"Submit the ranked list of recommended titles. Prefer titles from the CANDIDATE POOL when provided. Each entry MUST be a real, released title. For each pick, include a concise `reason` (≤90 chars) describing its genre, tone, or critical appeal — e.g. "acclaimed prestige crime drama", "tense sci-fi thriller with strong ensemble"."#;
 
-const REASON_DESCRIPTION: &str = r#"Required one-clause grounding (≤90 chars) naming a specific library title or cluster — e.g. "neighbor of Breaking Bad" or "same director as their Heat". This is what makes the recommendation trustworthy and personalised rather than generic. Only omit if the pick has zero connection to the library (rare)."#;
+const REASON_DESCRIPTION: &str = r#"Concise one-clause pitch (≤90 chars) describing genre, tone, or critical appeal — e.g. "acclaimed prestige crime drama" or "sharp dark comedy with strong cast"."#;
 
-/// "Title (Year) — genre1, genre2": genres taste-match without many tokens.
-fn format_library_item(it: &LibItem) -> String {
-    let yr = match it.year {
-        Some(y) if y != 0.0 && !y.is_nan() => format!(" ({})", js_number(y)),
-        _ => String::new(),
-    };
-    let title = sanitize_title(it.title.as_deref().unwrap_or_default());
-    let genres: Vec<String> = it
-        .genres
-        .iter()
-        .map(|g| sanitize_title(g))
-        .filter(|g| !g.is_empty())
-        .take(3)
-        .collect();
-    let g = if genres.is_empty() {
-        String::new()
-    } else {
-        format!(" \u{2014} {}", genres.join(", "))
-    };
-    format!("{title}{yr}{g}")
-}
+/// Allowlisted coarse genre weight: a static TMDB genre label paired with a
+/// 10%-bucketed approximate share (10..=100).
+pub type CoarseGenre = (&'static str, u8);
 
-/// An untitled legacy row still tells Claude the id is gated.
-fn render_entry_bullets<'a>(entries: impl IntoIterator<Item = &'a IdTitle>) -> String {
-    entries
-        .into_iter()
-        .map(|e| {
-            if e.title.is_empty() {
-                format!("- [TMDB id {}]", e.id)
-            } else {
-                format!("- {}", e.title)
-            }
-        })
-        .collect::<Vec<_>>()
-        .join("\n")
-}
-
-/// `["Drama 38%", ...]`, weighted by genre tags (a Drama+Crime title counts
-/// in both).
+/// `["Drama 38%", ...]`, weighted by genre tags (used locally for `_diag`).
 pub fn compute_genre_distribution(library: &[LibItem], top_n: usize) -> Vec<String> {
     let counts = genre_counts(library);
     let total: usize = counts.iter().map(|(_, n)| n).sum();
@@ -104,139 +65,88 @@ pub fn compute_genre_distribution(library: &[LibItem], top_n: usize) -> Vec<Stri
         .collect()
 }
 
-/// The cached block: rejections first (the most attended position after the
-/// system prompt), then the library and its genre mix.
-pub fn build_library_block(kind: Kind, library: &[LibItem], rejections: &[IdTitle]) -> String {
-    let header = match kind {
-        Kind::Movie => "MOVIES",
-        Kind::Tv => "TV SHOWS",
-    };
-    let lib_lines = library
-        .iter()
-        .map(format_library_item)
-        .collect::<Vec<_>>()
-        .join("\n");
-    let distribution = compute_genre_distribution(library, 6);
-    let dist_line = if distribution.is_empty() {
-        String::new()
-    } else {
-        format!(
-            "\n\nTARGET GENRE MIX (match these proportions across your picks): {}",
-            distribution.join(", ")
-        )
-    };
-    let library_and_genres = format!(
-        "Household {header} library ({} titles, do NOT suggest any of these):\n{lib_lines}{dist_line}",
-        library.len()
-    );
-    if rejections.is_empty() {
-        return library_and_genres;
-    }
-    let ordered: Vec<&IdTitle> = rejections
-        .iter()
-        .filter(|r| !r.title.is_empty())
-        .chain(rejections.iter().filter(|r| r.title.is_empty()))
-        .collect();
-    format!(
-        "NEVER SUGGEST \u{2014} the household has explicitly rejected every title below ({} total). \
-         This is a hard contract: any recommendation matching this list will be silently dropped, the user will see a shorter strip, and the household's API budget will have paid for nothing. Every pick you submit MUST NOT appear here. Audit each pick against this list before calling the tool.\n\
-         {}\n\n{library_and_genres}",
-        ordered.len(),
-        render_entry_bullets(ordered)
-    )
-}
-
-/// Newest likes first (stored oldest-first), capped for the paid prompt.
-pub fn build_user_likes_block(liked: &[IdTitle]) -> String {
-    if liked.is_empty() {
-        return String::new();
-    }
-    format!(
-        "This user has explicitly LIKED the following \u{2014} recommend more in this vein \
-         (strongest positive taste signal; items listed first are the MOST RECENTLY liked):\n{}",
-        render_entry_bullets(liked.iter().rev().take(LIKES_CAP))
-    )
-}
-
-/// The library titles most typical of the household's genres, hoisted after
-/// the cache where a long library list loses attention. Score = sum of
-/// 1/rank over a title's genres.
-pub fn build_priority_taste_block(library: &[LibItem]) -> String {
-    if library.len() < PRIORITY_TRIGGER {
-        return String::new();
-    }
-    let counts = genre_counts(library);
-    let rank: std::collections::HashMap<&str, f64> = counts
-        .iter()
-        .enumerate()
-        .map(|(i, (g, _))| (g.as_str(), 1.0 / (i + 1) as f64))
-        .collect();
-    let mut scored: Vec<(&LibItem, f64)> = library
-        .iter()
-        .map(|it| {
-            let mut score = 0.0;
-            for g in &it.genres {
-                score += rank.get(g.as_str()).copied().unwrap_or(0.0);
+/// Aggregate allowlisted coarse genre profile for the paid provider. Unknown
+/// or raw tags are dropped, per-item aliases are deduped, proportions are
+/// rounded to 10% buckets, and ties break alphabetically so library order
+/// never leaks.
+pub fn build_coarse_genre_profile(kind: Kind, library: &[LibItem]) -> Vec<CoarseGenre> {
+    let mut counts: HashMap<&'static str, usize> = HashMap::new();
+    for it in library {
+        let mut seen_ids = HashSet::new();
+        for g in &it.genres {
+            if let Some((id, label)) = tmdb::allowlisted_genre(kind, g)
+                && seen_ids.insert(id)
+            {
+                *counts.entry(label).or_default() += 1;
             }
-            (it, score)
-        })
-        .collect();
-    scored.sort_by(|a, b| b.1.total_cmp(&a.1));
-    let top: Vec<&LibItem> = scored
+        }
+    }
+    let total: usize = counts.values().sum();
+    if total == 0 {
+        return vec![];
+    }
+    let mut ranked: Vec<(&'static str, usize)> = counts.into_iter().collect();
+    ranked.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(b.0)));
+    ranked
         .into_iter()
-        .take(PRIORITY_CAP)
-        .map(|(it, _)| it)
-        .collect();
-    if top.is_empty() {
+        .take(COARSE_GENRE_CAP)
+        .map(|(label, n)| {
+            let raw = (n as f64 / total as f64) * 100.0;
+            let bucket = (((raw / 10.0).round() as i64).clamp(1, 10) * 10) as u8;
+            (label, bucket)
+        })
+        .collect()
+}
+
+/// Renders the allowlisted coarse genre profile, or empty when none exist.
+pub fn build_genre_profile_block(profile: &[CoarseGenre]) -> String {
+    if profile.is_empty() {
         return String::new();
     }
-    let lines = top
+    let parts: Vec<String> = profile
         .iter()
-        .map(|it| format!("- {}", format_library_item(it)))
-        .collect::<Vec<_>>()
-        .join("\n");
+        .map(|(label, pct)| format!("{label} ~{pct}%"))
+        .collect();
     format!(
-        "PRIORITY TASTE SIGNAL \u{2014} the {} library titles that most strongly anchor the household's taste cluster \
-         (of {} total). Weight your recommendations toward titles a viewer of these would obviously want next:\n{lines}",
-        top.len(),
-        library.len()
+        "TARGET GENRE MIX (approximate coarse proportions across your picks): {}",
+        parts.join(", ")
     )
 }
 
-/// A numbered list Claude ranks from.
+/// Sanitizes pre-screened public TMDB candidates into `(title, year?)` pairs.
+pub fn sanitized_candidates(candidates: &[Item]) -> Vec<(String, Option<i64>)> {
+    candidates
+        .iter()
+        .filter_map(|c| {
+            let title = sanitize_title(&c.title);
+            (!title.is_empty()).then_some((title, c.year.filter(|y| *y != 0)))
+        })
+        .collect()
+}
+
+/// A numbered list of pre-screened public TMDB titles to rank.
 pub fn build_candidate_pool_block(candidates: &[Item]) -> String {
-    if candidates.is_empty() {
+    format_candidate_pool(&sanitized_candidates(candidates))
+}
+
+fn format_candidate_pool(clean: &[(String, Option<i64>)]) -> String {
+    if clean.is_empty() {
         return String::new();
     }
-    let lines = candidates
+    let lines = clean
         .iter()
         .enumerate()
-        .map(|(i, c)| match c.year {
-            Some(y) if y != 0 => format!("{}. {} ({y})", i + 1, c.title),
-            _ => format!("{}. {}", i + 1, c.title),
+        .map(|(i, (title, year))| match year {
+            Some(y) => format!("{}. {title} ({y})", i + 1),
+            None => format!("{}. {title}", i + 1),
         })
         .collect::<Vec<_>>()
         .join("\n");
     format!(
-        "CANDIDATE POOL \u{2014} {} pre-vetted titles from your household's top genres (already screened: none are in your library or NEVER SUGGEST list). \
-         RANK these by how well they match the household's taste. Pick your recommendations PRIMARILY from this list \u{2014} only reach outside it when the pool lacks good adjacents for a specific sub-genre the household clearly loves.\n\n{lines}",
-        candidates.len()
-    )
-}
-
-/// A soft "rotate, don't repeat" preference; empty with no history.
-pub fn build_recently_shown_block(items: &[IdTitle]) -> String {
-    if items.is_empty() {
-        return String::new();
-    }
-    let bullets = items
-        .iter()
-        .map(|i| format!("- {}", i.title))
-        .collect::<Vec<_>>()
-        .join("\n");
-    format!(
-        "RECENTLY SHOWN to this user (strong preference for fresh picks \u{2014} avoid these titles; \
-         with the CANDIDATE POOL available there is always an alternative):\n{bullets}"
+        "CANDIDATE POOL \u{2014} {} public candidate titles matching the target genres. \
+         RANK these by quality, appeal, and fit for the target genre mix. \
+         Pick your recommendations PRIMARILY from this list \u{2014} only reach outside it when the pool lacks enough strong options to fill the requested count.\n\n{lines}",
+        clean.len()
     )
 }
 
@@ -245,22 +155,24 @@ pub fn refresh_salt() -> String {
     uuid::Uuid::new_v4().simple().to_string()[..16].to_string()
 }
 
-fn user_ask(kind: Kind, n: usize, salt: &str, genre_hint: Option<&str>) -> String {
+fn user_ask(kind: Kind, n: usize, salt: &str, focus_genres: &[&'static str]) -> String {
     let what = match kind {
         Kind::Movie => "movies",
         Kind::Tv => "TV shows",
     };
-    let genre_clause = genre_hint.map_or_else(String::new, |h| {
-        format!("\n\nGENRE FOCUS this call: {h}. The CANDIDATE POOL already reflects these genres; lean into them.")
-    });
+    let genre_clause = if focus_genres.is_empty() {
+        String::new()
+    } else {
+        format!(
+            "\n\nGENRE FOCUS this call: {}. Lean into these genres while keeping the overall mix balanced.",
+            focus_genres.join(" and ")
+        )
+    };
     format!(
         "[Request salt: {salt}]\n\n\
-         Recommend exactly {n} {what} for this household by calling submit_recommendations. \
-         Use the household's library and likes as taste signal; aim for a proportional mix across the library's genres, weighted toward explicitly liked titles. \
-         \n\n\
-         Before you submit, audit every pick: any title in the household library or the NEVER SUGGEST list must be replaced. A pick that matches either list is a wasted recommendation \u{2014} the user pays for the token and sees a shorter strip. \
-         Return {n} picks, never fewer; if obvious matches are exhausted, reach into deeper-cut adjacent recommendations rather than repeating from those lists.\n\n\
-         ROTATION QUOTA: at least 30% of your picks this round should be titles that did NOT appear in the RECENTLY SHOWN block (when one is present). The cached prefix tends to make refreshes look identical \u{2014} rotation is the only way the household sees new faces.{genre_clause}"
+         Recommend exactly {n} {what} by calling {TOOL_NAME}. \
+         Match the target genre proportions when provided and pick primarily from the CANDIDATE POOL when present.\n\n\
+         Return {n} real, released picks, never fewer; if the candidate pool runs short, add well-regarded adjacent titles matching the target genres.{genre_clause}"
     )
 }
 
@@ -292,39 +204,48 @@ fn submit_tool() -> Value {
     })
 }
 
-/// The prompt blocks; the empty ones are left out of the system stack.
+/// Privacy-bounded prompt blocks: only the allowlisted coarse genre profile
+/// and the pre-screened public TMDB candidate pool.
 pub struct Blocks {
-    pub library: String,
-    pub priority: String,
-    pub likes: String,
-    pub recently_shown: String,
+    pub genre_profile: Vec<CoarseGenre>,
     pub pool: String,
+    pub public_candidates: Vec<(String, Option<i64>)>,
 }
 
 impl Blocks {
-    /// System prompt, then the cached library block, then the volatile ones
-    /// (the pool last, read right before picking).
-    fn system(&self, with_recent: bool) -> Value {
-        let mut out = vec![
-            json!({ "type": "text", "text": SYSTEM_PROMPT }),
-            json!({ "type": "text", "text": self.library, "cache_control": { "type": "ephemeral" } }),
-        ];
-        let recent = if with_recent {
-            self.recently_shown.as_str()
-        } else {
-            ""
-        };
-        for text in [
-            self.priority.as_str(),
-            self.likes.as_str(),
-            recent,
-            self.pool.as_str(),
-        ] {
+    pub fn new(genre_profile: Vec<CoarseGenre>, candidates: &[Item]) -> Blocks {
+        let public_candidates = sanitized_candidates(candidates);
+        let pool = format_candidate_pool(&public_candidates);
+        Blocks {
+            genre_profile,
+            pool,
+            public_candidates,
+        }
+    }
+
+    /// Static system instructions (cached), followed by the allowlisted coarse
+    /// genre profile and pre-screened public candidate pool.
+    fn system(&self) -> Value {
+        let mut out = vec![json!({
+            "type": "text",
+            "text": SYSTEM_PROMPT,
+            "cache_control": { "type": "ephemeral" },
+        })];
+        let profile = build_genre_profile_block(&self.genre_profile);
+        for text in [profile.as_str(), self.pool.as_str()] {
             if !text.is_empty() {
                 out.push(json!({ "type": "text", "text": text }));
             }
         }
         Value::Array(out)
+    }
+
+    fn focus_genres(&self) -> Vec<&'static str> {
+        self.genre_profile
+            .iter()
+            .take(2)
+            .map(|(label, _)| *label)
+            .collect()
     }
 }
 
@@ -340,52 +261,87 @@ fn request(model: &str, system: Value, messages: Value) -> Value {
     })
 }
 
-pub fn initial_body(model: &str, kind: Kind, b: &Blocks, salt: &str, hint: Option<&str>) -> Value {
-    let ask = user_ask(kind, CLAUDE_OVERFETCH, salt, hint);
+pub fn initial_body(model: &str, kind: Kind, b: &Blocks, salt: &str) -> Value {
+    let focus = b.focus_genres();
+    let ask = user_ask(kind, CLAUDE_OVERFETCH, salt, &focus);
     request(
         model,
-        b.system(true),
+        b.system(),
         json!([{ "role": "user", "content": ask }]),
     )
 }
 
-/// The retry replays the first exchange and answers its tool call with the
-/// validator's rejections. It drops the recently-shown block: this is when
-/// Claude needs the most room.
-// The TS callClaudeRetry's own parameters.
-#[allow(clippy::too_many_arguments)]
+fn pick_year(v: &Value) -> Option<i64> {
+    v.as_i64()
+        .or_else(|| {
+            v.as_f64()
+                .filter(|f| f.is_finite() && f.fract() == 0.0)
+                .map(|f| f as i64)
+        })
+        .filter(|y| *y != 0)
+}
+
+/// Reconstructs prior picks strictly from round-1 public candidates that match
+/// the model's returned titles, dropping outside guesses, reasons, and extras.
+fn sanitized_prior_input(picks: &[Pick], public_candidates: &[(String, Option<i64>)]) -> Value {
+    let mut seen = HashSet::new();
+    let mut clean = vec![];
+    for p in picks {
+        let title = sanitize_title(&p.title);
+        if title.is_empty() {
+            continue;
+        }
+        let py = pick_year(&p.year);
+        let matched = public_candidates
+            .iter()
+            .find(|(ct, cy)| *ct == title && py.is_some() && *cy == py)
+            .or_else(|| public_candidates.iter().find(|(ct, _)| *ct == title));
+        if let Some((ct, cy)) = matched
+            && seen.insert((ct.as_str(), *cy))
+        {
+            let mut obj = Map::new();
+            obj.insert("title".into(), Value::String(ct.clone()));
+            if let Some(y) = cy {
+                obj.insert("year".into(), (*y).into());
+            }
+            clean.push(Value::Object(obj));
+        }
+    }
+    json!({ "picks": clean })
+}
+
+/// The retry replays the privacy-safe initial exchange, echoes only model picks
+/// that exactly match round-1 public candidates under a fixed tool ID, and asks
+/// for replacement picks without disclosing ownership, exclusions, or reasons.
 pub fn retry_body(
     model: &str,
     kind: Kind,
     b: &Blocks,
-    prior: &ToolUse,
-    rejected: &[(String, String)],
+    prior_picks: &[Pick],
     n_needed: usize,
     salt: &str,
-    hint: Option<&str>,
 ) -> Value {
-    let summary = rejected
-        .iter()
-        .take(15)
-        .map(|(title, reason)| format!("  - \"{title}\" \u{2014} {reason}"))
-        .collect::<Vec<_>>()
-        .join("\n");
     let tool_result = format!(
-        "{} of your picks were rejected by the household-safety validator:\n{summary}\n\n\
-         Call submit_recommendations again with {n_needed} REPLACEMENT picks that don't conflict.",
-        rejected.len()
+        "Additional picks are needed to complete the list. \
+         Call {TOOL_NAME} again with {n_needed} replacement picks that do not repeat titles from your previous response."
     );
-    let ask = user_ask(kind, CLAUDE_OVERFETCH, salt, hint);
+    let focus = b.focus_genres();
+    let ask = user_ask(kind, CLAUDE_OVERFETCH, salt, &focus);
     request(
         model,
-        b.system(false),
+        b.system(),
         json!([
             { "role": "user", "content": ask },
             { "role": "assistant", "content": [
-                { "type": "tool_use", "id": prior.id, "name": prior.name, "input": prior.input },
+                {
+                    "type": "tool_use",
+                    "id": RETRY_TOOL_USE_ID,
+                    "name": TOOL_NAME,
+                    "input": sanitized_prior_input(prior_picks, &b.public_candidates),
+                },
             ] },
             { "role": "user", "content": [
-                { "type": "tool_result", "tool_use_id": prior.id, "content": tool_result },
+                { "type": "tool_result", "tool_use_id": RETRY_TOOL_USE_ID, "content": tool_result },
             ] },
         ]),
     )
@@ -402,13 +358,9 @@ pub struct Pick {
     pub reason: Value,
 }
 
-/// The tool call, echoed back verbatim on the retry.
-#[derive(Clone, Debug)]
-pub struct ToolUse {
-    pub id: Value,
-    pub name: Value,
-    pub input: Value,
-}
+/// Marker that the model returned a `tool_use` block (raw tool metadata is not echoed).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ToolUse;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Usage {
@@ -579,11 +531,7 @@ pub fn read_tool_use(resp: &Value) -> Option<ClaudeResponse> {
         );
     }
     Some(ClaudeResponse {
-        tool_use: Some(ToolUse {
-            id: tu.get("id").cloned().unwrap_or(Value::Null),
-            name: tu.get("name").cloned().unwrap_or(Value::Null),
-            input,
-        }),
+        tool_use: Some(ToolUse),
         picks,
         usage,
         truncated,

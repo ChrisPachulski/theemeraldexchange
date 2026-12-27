@@ -79,8 +79,8 @@ pub async fn serve(
     // Flag files whose default audio track does not speak the language its tag
     // claims (a dub tagged eng); the transcoder listens, flags only.
     let _language_gate = spawn_language_gate(state.clone());
-    // Prepare every title's subtitle tracks inside the nightly window; idle
-    // until MEDIA_SUBTITLE_WINDOW names one.
+    // Prepare every title's subtitle tracks inside the active nightly window
+    // from media.db or the inherited MEDIA_SUBTITLE_WINDOW default (idle when off).
     let _subtitle_prep = spawn_subtitle_prep(state.clone());
     // Read existing subtitle text against TMDB's episode overviews: place
     // unnumbered files, flag wrong ones. Opt-in (MEDIA_TEXT_GATE=on).

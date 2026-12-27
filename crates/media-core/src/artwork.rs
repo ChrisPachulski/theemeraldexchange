@@ -802,7 +802,7 @@ async fn fetch(http: &emerald_fetch::InternalFetcher, url: &str) -> Result<Vec<u
 }
 
 /// Fetch the poster of every movie and show that has no `images` row yet, in
-/// batches of [`PREFETCH_BATCH`], one fetch at a time: the fetch slots are
+/// batches of `PREFETCH_BATCH`, one fetch at a time: the fetch slots are
 /// shared with on-screen requests, which must never queue behind a batch
 /// (the gateway gives media-core 15 s to first byte). Runs after
 /// each scan; posters outside the library are fetched on first request.
@@ -854,7 +854,7 @@ pub async fn prefetch_library(state: &crate::AppState) {
 const BACKFILL_BATCH: i64 = 200;
 
 /// Describe (blurhash, width, height) every album cover, audiobook cover and
-/// photo that has no `images` row yet, in batches of [`BACKFILL_BATCH`], one
+/// photo that has no `images` row yet, in batches of `BACKFILL_BATCH`, one
 /// decode at a time so a pool permit is always left for on-screen requests.
 /// Runs after each scan, after the poster
 /// prefetch (TMDB posters are described right after their fetch). A file

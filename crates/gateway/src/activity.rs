@@ -1,7 +1,7 @@
 //! "Is anyone watching?", for the self-updater, which never interrupts a film.
 //!
 //! Every playback request and every chunk of a stream marks the moment in
-//! memory; at most every [`WRITE_EVERY`] the mark is also written to
+//! memory; at most every `WRITE_EVERY` the mark is also written to
 //! `last-played` beside server.db (one line, unix seconds). The updater asks
 //! with `emerald --busy` / `eex-gateway busy`, a second process that only
 //! reads that file, so nothing about who watches what is served over HTTP.

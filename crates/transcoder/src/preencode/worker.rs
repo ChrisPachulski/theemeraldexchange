@@ -62,7 +62,7 @@
 //!
 //! **Viewers it cannot see.** A film played directly, live TV and Plex have no
 //! session here. The load average covers those that use the CPU; for the rest the
-//! source is read no faster than [`READ_BYTES_PER_SEC`]. Plex using the GPU
+//! source is read no faster than `READ_BYTES_PER_SEC`. Plex using the GPU
 //! encoder without loading the CPU is not noticed.
 //!
 //! **Failures never loop hot.** A failed title is not retried until an

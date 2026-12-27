@@ -5363,6 +5363,30 @@
     },
     {
       "access": "rated",
+      "at": "/api/media/subtitles/{title}/prepare-picture",
+      "body": {},
+      "capped": null,
+      "fresh": false,
+      "kinds": [
+        "movie",
+        "episode",
+        "video"
+      ],
+      "method": "POST",
+      "no_media_core": false,
+      "ok": 200,
+      "optional": false,
+      "or_token": null,
+      "path": "/api/media/subtitles/{kind}/{id}/prepare-picture",
+      "purpose": "explicit on-demand reading of a title's picture subtitles",
+      "rid": null,
+      "section": null,
+      "send": "POST",
+      "surface": "media-core",
+      "token": null
+    },
+    {
+      "access": "rated",
       "at": "/api/media/chapters/{title}",
       "body": null,
       "capped": null,
@@ -7100,6 +7124,58 @@
       "rid": null,
       "section": null,
       "send": "GET",
+      "surface": "media-core",
+      "token": null
+    },
+    {
+      "access": "admin",
+      "at": "/api/media/subtitles/schedule",
+      "body": null,
+      "capped": null,
+      "fresh": false,
+      "kinds": [
+        "movie",
+        "episode",
+        "video",
+        "track"
+      ],
+      "method": "GET",
+      "no_media_core": false,
+      "ok": 200,
+      "optional": false,
+      "or_token": null,
+      "path": "/api/media/subtitles/schedule",
+      "purpose": "when background subtitle preparation may run",
+      "rid": null,
+      "section": null,
+      "send": "GET",
+      "surface": "media-core",
+      "token": null
+    },
+    {
+      "access": "admin",
+      "at": "/api/media/subtitles/schedule",
+      "body": {
+        "mode": "off"
+      },
+      "capped": null,
+      "fresh": false,
+      "kinds": [
+        "movie",
+        "episode",
+        "video",
+        "track"
+      ],
+      "method": "PUT",
+      "no_media_core": false,
+      "ok": 200,
+      "optional": false,
+      "or_token": null,
+      "path": "/api/media/subtitles/schedule",
+      "purpose": "sets when background subtitle preparation may run",
+      "rid": null,
+      "section": null,
+      "send": "PUT",
       "surface": "media-core",
       "token": null
     },

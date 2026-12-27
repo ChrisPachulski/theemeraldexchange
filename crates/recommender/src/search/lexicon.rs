@@ -373,7 +373,7 @@ pub static CONCEPTS: &[Concept] = &[
     Concept { phrases: &["workplace", "office", "coworkers", "corporate", "wall street", "business", "finance"], lean: &[(Comedy, 0.4), (Drama, 0.4)], keywords: &["workplace", "office", "workplace comedy", "corporate", "wall street", "business", "finance", "stock market"], ..TH },
 ];
 
-/// "less X", "not as X", "funnier": comparative forms after a "like <title>"
+/// "less X", "not as X", "funnier": comparative forms after a `"like <title>"`
 /// anchor map to the same concepts; these are the ones whose base form is not
 /// obvious from stripping "-er".
 pub static COMPARATIVES: &[(&str, &str)] = &[

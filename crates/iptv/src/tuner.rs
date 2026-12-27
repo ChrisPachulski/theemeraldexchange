@@ -405,7 +405,7 @@ impl Tuners {
     /// host), or "discovered".
     ///
     /// A DeviceID is no secret, so another machine can claim to be a known
-    /// device. It is only believed to have moved when [`Tuners::moved`].
+    /// device. It is only believed to have moved when `Tuners::moved`.
     pub async fn add_host(
         &self,
         db: &SqlitePool,

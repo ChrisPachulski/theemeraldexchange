@@ -116,7 +116,7 @@ pub struct TrackSummary {
     pub cues: usize,
     /// Whether a viewer can choose it.
     pub offered: bool,
-    /// Whether it carries the whole dialogue ([`is_full`]).
+    /// Whether it carries the whole dialogue (`is_full`).
     pub full: bool,
     pub sync: SyncVerdict,
 }
@@ -1180,5 +1180,18 @@ mod tests {
         // Nothing in the household's language; or nothing tagged at all.
         assert_eq!(picked(&disc[..1]), [0i64; 0]);
         assert_eq!(picked(&[t(2, pgs, "und", "", false)]), [2]);
+        // Non-selected foreign picture tracks are skipped when good text exists,
+        // while common formats (VobSub/DVB) and forced tracks in our language match.
+        let foreign_with_text = [
+            t(2, "subrip", "eng", "", false),
+            t(3, "dvd_subtitle", "spa", "", false),
+            t(4, "dvb_subtitle", "fre", "", true),
+        ];
+        assert_eq!(picked(&foreign_with_text), [0i64; 0]);
+        let mixed_formats = [
+            t(2, "dvd_subtitle", "eng", "", false),
+            t(3, "dvb_subtitle", "eng", "", true),
+        ];
+        assert_eq!(picked(&mixed_formats), [3, 2]);
     }
 }

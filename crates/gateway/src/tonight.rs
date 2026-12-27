@@ -8,7 +8,7 @@
 //!   breaks. A room always contains the caller and only active members; a
 //!   member who is not an admin is alone in it unless the owner sets
 //!   TONIGHT_SHARED_PICKER. The
-//!   browser knows the other members by name and an opaque [`handle`], never
+//!   browser knows the other members by name and an opaque `handle`, never
 //!   by sub; handles are resolved here.
 //! - `POST /api/tonight/event`: a card in the row started playback. Stored in
 //!   `tonight-events.jsonl` beside the usage log, with the room the picker
@@ -968,7 +968,7 @@ fn share_of(
 }
 
 /// The live measure over the event log (the rotated file included). `tz` as
-/// in [`local`].
+/// in `local`.
 pub async fn live_share(st: &AppState, window_days: i64, tz: Option<i64>) -> LiveShare {
     let log = &st.tonight.events;
     let mut lines = log.tail(log.path().into(), usize::MAX).await;

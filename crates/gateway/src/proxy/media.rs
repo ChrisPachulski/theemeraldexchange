@@ -1,7 +1,7 @@
 //! /api/media (routes/media.ts): the playback grant and the proxy to
 //! media-core's library, metadata and direct-play bytes.
 //!
-//! Who may use each route, and why, is [`super::policy`]. The bytes at
+//! Who may use each route, and why, is `super::policy`. The bytes at
 //! `/stream/<kind>/<id>` take a `vod` media token bound to that title
 //! (`?t=`, cookieless: a cross-origin `<video>` sends no cookie), whose rating
 //! cap was applied when the grant minted it, or else the session under the

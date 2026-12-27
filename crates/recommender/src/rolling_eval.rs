@@ -19,7 +19,7 @@
 //!   interval on one side of zero, and at least ten judged titles a class);
 //! * a power report: the smallest AUC gain these class sizes can detect at
 //!   80% power, and how much more history a halving of the error needs;
-//! * the "tonight" check (see [`tonight`]) when the snapshot has plays.json:
+//! * the "tonight" check (see `tonight`) when the snapshot has plays.json:
 //!   the real recipe and "recently added" on identical plays, with a paired
 //!   verdict on their Hit@5.
 //!

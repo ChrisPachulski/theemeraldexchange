@@ -1528,6 +1528,8 @@ pub fn rows() -> Vec<Row> {
 .kinds(&["movie", "episode"]),
         m("GET", "/api/media/subtitles/{kind}/{id}/file", Rated, "a title's dialogue")
             .at("/api/media/subtitles/{title}/file?lang=en&source=opensubtitles").kinds(&["movie", "episode"]),
+        m("POST", "/api/media/subtitles/{kind}/{id}/prepare-picture", Rated, "explicit on-demand reading of a title's picture subtitles")
+            .at("/api/media/subtitles/{title}/prepare-picture").kinds(&["movie", "episode", "video"]).body(json!({})),
         m("GET", "/api/media/chapters/{kind}/{id}", Rated, "a title's chapter names").at("/api/media/chapters/{title}").kinds(&["movie", "episode", "video"]),
         // YouTube is an unrated catalog, hidden from any cap.
         m("GET", "/api/media/youtube/channels", Uncapped, "YouTube channels"),
@@ -1644,6 +1646,9 @@ pub fn rows() -> Vec<Row> {
         m("POST", "/api/media/moments/search", Internal, "lines of any title, for the gateway to put under the cap")
             .body(json!({"query": "never tell me the odds"})),
         m("GET", "/api/media/subtitles/coverage", Admin, "how much of the library has subtitles"),
+        m("GET", "/api/media/subtitles/schedule", Admin, "when background subtitle preparation may run"),
+        m("PUT", "/api/media/subtitles/schedule", Admin, "sets when background subtitle preparation may run")
+            .body(json!({"mode": "off"})),
     ]);
 
     // ---- transcoder ----------------------------------------------------------------------

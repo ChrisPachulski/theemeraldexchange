@@ -163,7 +163,7 @@ pub struct ProfileBounds {
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct SignalRow {
-    /// A fixed label: "all signals", "without <signal>", "only <signal>".
+    /// A fixed label: "all signals", `"without <signal>"`, `"only <signal>"`.
     pub signals: String,
     pub hit_rate: f64,
 }

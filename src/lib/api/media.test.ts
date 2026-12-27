@@ -523,6 +523,53 @@ describe('mediaApi playback + watch', () => {
     expect(await mediaApi.subtitleTracks('http://localhost/x?t=TOK')).toEqual({ tracks: [], pending: false, failed: true })
   })
 
+  it('preparePictureSubtitles() POSTs empty JSON body for movie/episode/video and parses 202/200', async () => {
+    const ac = new AbortController()
+    fetchMock
+      .mockResolvedValueOnce(jsonRes({ pending: true }, { status: 202 }))
+      .mockResolvedValueOnce(jsonRes({ pending: false }, { status: 200 }))
+
+    expect(await mediaApi.preparePictureSubtitles('movie', 7, { signal: ac.signal })).toEqual({ pending: true })
+    expect(await mediaApi.preparePictureSubtitles('video', 12)).toEqual({ pending: false })
+
+    const [url1, init1] = fetchMock.mock.calls[0]
+    expect(String(url1)).toMatch(/\/api\/media\/subtitles\/movie\/7\/prepare-picture$/)
+    expect(init1).toMatchObject({
+      method: 'POST',
+      credentials: 'include',
+      headers: { 'Content-Type': 'application/json' },
+      body: '{}',
+    })
+    expect(String(fetchMock.mock.calls[1][0])).toMatch(/\/api\/media\/subtitles\/video\/12\/prepare-picture$/)
+  })
+
+  it.each([
+    [409, 'picture_read_disabled'],
+    [409, 'playback_inactive'],
+    [429, 'picture_read_busy'],
+    [422, 'picture_read_unavailable'],
+    [404, 'not_found'],
+    [503, 'service_unavailable'],
+  ] as const)('preparePictureSubtitles() throws typed ApiError on %i %s', async (status, code) => {
+    fetchMock.mockResolvedValueOnce(jsonRes({ error: code }, { status }))
+    await expect(mediaApi.preparePictureSubtitles('episode', 42)).rejects.toMatchObject({
+      name: 'ApiError',
+      status,
+      code,
+    } satisfies Partial<ApiError>)
+  })
+
+  it.each([
+    {},
+    null,
+    { pending: null },
+    { pending: 'true' },
+    { pending: 'false' },
+  ])('preparePictureSubtitles() rejects malformed body %j', async (body) => {
+    fetchMock.mockResolvedValueOnce(jsonRes(body, { status: 200 }))
+    await expect(mediaApi.preparePictureSubtitles('movie', 7)).rejects.toBeInstanceOf(ApiError)
+  })
+
   it('stop() POSTs the tokenised stop url with keepalive', async () => {
     fetchMock.mockResolvedValueOnce(new Response('', { status: 200 }))
     await mediaApi.stop('http://localhost/api/transcode/session/sid/stop?t=TOK')

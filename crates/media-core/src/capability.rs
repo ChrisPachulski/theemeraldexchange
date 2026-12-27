@@ -36,7 +36,7 @@ pub struct ClientCaps {
     /// Maximum AAC channel count the client's MEDIA-SOURCE path can append.
     /// Chrome/Firefox MSE reject a >2-channel AAC SourceBuffer append even
     /// though the codec string reports as supported, so the conservative
-    /// default is 2. Native <video> direct-play is NOT gated on this — every
+    /// default is 2. Native `<video>` direct-play is NOT gated on this — every
     /// browser decodes (downmixes) 5.1 AAC progressively; it only drives the
     /// transcoder's copy-vs-downmix choice.
     #[serde(default = "default_aac_max_channels")]
@@ -145,7 +145,7 @@ fn contains_ci(haystack: &[String], needle: &str) -> bool {
 /// files — it keeps its own token and only the explicit `matroska` stored
 /// value matches `mkv`.
 /// Every token ffprobe's ISO-BMFF/QuickTime demuxer family can be stored as
-/// (see [`container_family`]). The codec-tag backfill reads it too: only these
+/// (see `container_family`). The codec-tag backfill reads it too: only these
 /// containers can direct-play, so only they need a probed sample-entry tag.
 pub const MOV_FAMILY: &[&str] = &["mov", "mp4", "m4a", "m4v", "3gp", "3g2", "mj2"];
 

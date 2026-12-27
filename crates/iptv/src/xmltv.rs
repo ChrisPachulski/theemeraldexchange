@@ -2,7 +2,7 @@
 //!
 //! A port of the sax + regex-sniffer pipeline it replaced, row for row:
 //! programmes come from an XML tokenizer driven by the same state machine the
-//! sax handlers ran (last <title>/<desc> wins, sax's trim + whitespace
+//! sax handlers ran (last `<title>`/`<desc>` wins, sax's trim + whitespace
 //! collapse, Date.UTC field overflow), and channel defs from the same regex
 //! sniffer over the raw text (why: the streamXmltv doc comment). Malformed
 //! XML (a bare '&', an unknown entity) fails the parse, as sax's error event
@@ -227,7 +227,7 @@ impl Parser {
 impl Machine {
     /// Parse `text`, split at programme boundaries across threads when it is
     /// large. Each piece starts from a clean state, which is what the serial
-    /// parse has after a </programme>; if a piece does not end clean (a
+    /// parse has after a `</programme>`; if a piece does not end clean (a
     /// malformed feed left a title open across a programme), the whole text
     /// is parsed serially instead, so the output never differs.
     /// Pieces split right after an ASCII '>', so each is decoded on its own
@@ -621,7 +621,7 @@ fn split_at_programme_ends(text: &[u8], n: usize) -> Vec<&[u8]> {
     pieces
 }
 
-/// Emit every complete <channel> block in `buf`, then drop all but a trailing
+/// Emit every complete `<channel>` block in `buf`, then drop all but a trailing
 /// partial one (or a short carry for a tag split across chunks).
 fn sniff_channels(buf: &mut Vec<u8>, out: &mut Vec<ChannelDef>) {
     let mut last_end = 0;

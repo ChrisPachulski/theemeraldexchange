@@ -2,7 +2,7 @@
 //! `/api/media/*` sits behind the internal-principal layer.
 //!
 //! The routes themselves are data ([`MEDIA_ROUTES`], which the gateway also
-//! allow-lists from): a new route needs an entry there, an arm in [`handler`]
+//! allow-lists from): a new route needs an entry there, an arm in `handler`
 //! and a gateway policy, or the build fails.
 //!
 //! This module owns the router assembly, the principal layer wiring, and the
@@ -109,10 +109,12 @@ use self::room::{
 };
 use self::scan::{scan_status, trigger_scan};
 use self::second_reading::list_second_reading;
-use self::stream::{play_grant, stream_file, stream_subtitle_track, stream_subtitles};
+use self::stream::{
+    play_grant, prepare_picture_subtitles, stream_file, stream_subtitle_track, stream_subtitles,
+};
 use self::subtitles::{
-    download_subtitle, list_subtitles, subtitle_coverage, subtitle_file, subtitle_job_status,
-    transcribe_subtitle,
+    download_subtitle, get_subtitle_schedule, list_subtitles, put_subtitle_schedule,
+    subtitle_coverage, subtitle_file, subtitle_job_status, transcribe_subtitle,
 };
 use self::themes::show_theme;
 use self::watch::{
@@ -230,10 +232,17 @@ fn handler(id: MediaRoute, m: MethodFilter) -> MethodRouter<AppState> {
         MediaRoute::ListPodcastEpisodes => on(m, list_podcast_episodes),
         MediaRoute::SubtitleJobStatus => on(m, subtitle_job_status),
         MediaRoute::SubtitleCoverage => on(m, subtitle_coverage),
+        MediaRoute::GetSubtitleSchedule => on(m, get_subtitle_schedule),
+        MediaRoute::PutSubtitleSchedule => on(m, put_subtitle_schedule).layer(
+            axum::extract::DefaultBodyLimit::max(crate::subtitle_prep::schedule::MAX_BODY_BYTES),
+        ),
         MediaRoute::ListSubtitles => on(m, list_subtitles),
         MediaRoute::SubtitleFile => on(m, subtitle_file),
         MediaRoute::DownloadSubtitle => on(m, download_subtitle),
         MediaRoute::TranscribeSubtitle => on(m, transcribe_subtitle),
+        MediaRoute::PreparePictureSubtitles => on(m, prepare_picture_subtitles).layer(
+            axum::extract::DefaultBodyLimit::max(stream::MAX_PREPARE_PICTURE_BODY_BYTES),
+        ),
         MediaRoute::GetMarkers => on(m, get_markers),
         MediaRoute::PutMarker => on(m, put_marker),
         MediaRoute::DeleteMarker => on(m, delete_marker),
@@ -394,7 +403,7 @@ fn acting_sub(
     }
 }
 
-/// Admin gate for marker writes. Mirrors [`authorize_scan`]: `Off` mode (local
+/// Admin gate for marker writes. Mirrors `authorize_scan`: `Off` mode (local
 /// dev, no auth boundary) allows; otherwise only a verified `admin` principal.
 fn require_admin(claims: &Option<InternalClaims>, mode: &PrincipalMode) -> AppResult<()> {
     if *mode == PrincipalMode::Off {

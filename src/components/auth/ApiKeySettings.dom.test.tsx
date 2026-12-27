@@ -209,13 +209,16 @@ describe('ApiKeySettings — no key', () => {
     expect(defaultView.container.firstChild).toBeNull()
   })
 
-  it('discloses Anthropic as recipient along with data categories and cost in external mode', () => {
+  it('discloses Anthropic recipient, public candidates, aggregate genres, local filtering, encryption, and cost in external mode', () => {
     mount(undefined, 'external')
-    const notice = screen.getByText(/household library and rejected titles/i)
+    const notice = screen.getByText(/public candidate titles/i)
     expect(notice).toHaveTextContent(/Anthropic/)
-    expect(notice).toHaveTextContent(/titles you liked/i)
-    expect(notice).toHaveTextContent(/recent suggestions/i)
+    expect(notice).toHaveTextContent(/aggregate genre preferences/i)
     expect(notice).toHaveTextContent(/paid API key/i)
+    expect(notice).toHaveTextContent(/household library, rejected titles, liked titles and recent suggestions locally/i)
+    expect(notice).toHaveTextContent(/no private title lists/i)
+    expect(notice).toHaveTextContent(/stored encrypted/i)
+    expect(notice).not.toHaveTextContent(/sends Anthropic the household library/i)
   })
 
   it('shows the entry form and saves a pasted key', async () => {

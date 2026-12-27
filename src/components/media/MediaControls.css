@@ -407,8 +407,14 @@
 .subtitle-menu__pending:not(:empty) {
   padding: var(--s-2) var(--s-3) 0;
 }
+.subtitle-menu__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s-2);
+  padding: 0 var(--s-3);
+}
 .subtitle-menu__retry {
-  margin: 0 var(--s-3);
+  margin: 0;
   min-height: 2.75rem;
   padding: var(--s-2) var(--s-4);
   font-family: var(--font-display);
@@ -423,8 +429,15 @@
   border-radius: var(--r-pod);
   transition: background-color var(--dur-fast) var(--ease);
 }
+.subtitle-menu__retry--primary {
+  border-color: var(--emerald);
+}
 .subtitle-menu__retry:hover:not(:disabled, [aria-disabled='true']) {
   background: var(--border);
+}
+.subtitle-menu__retry--primary:hover:not(:disabled, [aria-disabled='true']) {
+  color: var(--emerald-hover);
+  background: var(--emerald-ghost);
 }
 .subtitle-menu__retry:focus-visible {
   outline: 2px solid var(--emerald);

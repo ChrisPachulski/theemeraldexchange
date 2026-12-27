@@ -319,7 +319,7 @@ fn first_value(v: Option<&str>) -> &str {
 }
 
 /// A host is echoed into minted URLs only when it is one of ALLOWED_ORIGINS'
-/// hosts or a subdomain of one (the API lives at api.<spa-domain>).
+/// hosts or a subdomain of one (the API lives at `api.<spa-domain>`).
 pub fn is_allowed_public_host(host: &str, allowed_origins: &[String]) -> bool {
     let lower = host.to_lowercase();
     let hostname = match lower.rfind(':') {

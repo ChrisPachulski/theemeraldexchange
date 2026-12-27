@@ -553,40 +553,34 @@ pub fn spawn_moments(state: AppState) -> Option<tokio::task::JoinHandle<()>> {
     }))
 }
 
-/// Spawn the nightly subtitle preparation ([`subtitle_prep`]): one pass each
-/// time the `MEDIA_SUBTITLE_WINDOW` opens, ended when it closes. The work
-/// happens in the transcoder; media-core picks the files and keeps the record.
-/// Returns `None` without a window or a transcoder URL.
+/// Spawn the nightly subtitle preparation ([`subtitle_prep`]): runs while the
+/// effective schedule window is open, ended when it closes or changes. The
+/// work happens in the transcoder; media-core picks the files and keeps the
+/// record. Keeps the scheduler alive whenever a transcoder URL is configured,
+/// even if the window is currently disabled, so an admin can enable it without
+/// restarting. Returns `None` without a transcoder URL.
 pub fn spawn_subtitle_prep(state: AppState) -> Option<tokio::task::JoinHandle<()>> {
-    let Some(window) = subtitle_prep::Window::from_env() else {
-        tracing::info!("subtitle preparation off (no MEDIA_SUBTITLE_WINDOW)");
-        return None;
-    };
     let Some(transcoder) = subtitle_prep::Transcoder::from_config(&state.config) else {
         tracing::info!("subtitle preparation idle: no MEDIA_TRANSCODER_URL");
         return None;
     };
+    let env_window = subtitle_prep::Window::from_env();
     tracing::info!(
-        ?window,
+        ?env_window,
         local_time = %chrono::Local::now().format("%H:%M %:z"),
-        "subtitle preparation on"
+        "subtitle preparation scheduler started"
     );
     Some(tokio::spawn(async move {
-        loop {
-            let Some(left) = window.remaining(chrono::Local::now().time()) else {
-                tokio::time::sleep(subtitle_prep::WINDOW_POLL).await;
-                continue;
-            };
-            subtitle_prep::run_pass(
-                &state.db,
-                &transcoder,
-                &state.scanning,
-                tokio::time::Instant::now() + left,
-                subtitle_prep::SCAN_POLL,
-            )
-            .await;
-            tokio::time::sleep(subtitle_prep::IDLE).await;
-        }
+        subtitle_prep::schedule::run_scheduler(
+            &state.db,
+            &transcoder,
+            &state.scanning,
+            env_window,
+            subtitle_prep::WINDOW_POLL,
+            subtitle_prep::IDLE,
+            subtitle_prep::SCAN_POLL,
+        )
+        .await;
     }))
 }
 
@@ -799,5 +793,38 @@ mod tests {
         // Clean up the still-running task so it doesn't leak into other tests.
         handle.abort();
         // The guard release path is covered by the run_guarded_scan tests.
+    }
+
+    #[tokio::test]
+    async fn spawn_subtitle_prep_stays_alive_when_transcoder_configured_without_window() {
+        let state = test_state(false, 0).await;
+        let mut no_tc = (*state.config).clone();
+        no_tc.transcoder_url = None;
+        let state_no_tc = AppState {
+            config: Arc::new(no_tc),
+            ..state.clone()
+        };
+        assert!(spawn_subtitle_prep(state_no_tc).is_none());
+
+        let mut with_tc = (*state.config).clone();
+        with_tc.transcoder_url = Some("http://127.0.0.1:4101".into());
+        subtitle_prep::schedule::save_setting(
+            &state.db,
+            subtitle_prep::schedule::ScheduleSetting::Off {},
+        )
+        .await
+        .unwrap();
+        let state_with_tc = AppState {
+            config: Arc::new(with_tc),
+            ..state
+        };
+        let mut handle =
+            spawn_subtitle_prep(state_with_tc).expect("scheduler stays alive when transcoder set");
+        let res = tokio::time::timeout(std::time::Duration::from_millis(50), &mut handle).await;
+        assert!(
+            res.is_err(),
+            "subtitle scheduler must stay alive when disabled"
+        );
+        handle.abort();
     }
 }

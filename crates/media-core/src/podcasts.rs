@@ -219,7 +219,7 @@ const MAX_FEED_BYTES: usize = 25 * 1024 * 1024;
 /// Fetch and parse a feed URL. The URL is household-supplied, so it goes
 /// through a [`PublicFetcher`]: the original URL and every redirect target
 /// must be a public address, and the connection goes to the address checked.
-/// The body is streamed against [`MAX_FEED_BYTES`], never buffered whole
+/// The body is streamed against `MAX_FEED_BYTES`, never buffered whole
 /// first.
 pub async fn fetch_feed(url: &str) -> Result<Feed, String> {
     let url = Url::parse(url.trim()).map_err(|_| "feed_url must be http(s)".to_string())?;

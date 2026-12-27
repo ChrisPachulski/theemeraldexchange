@@ -27,7 +27,6 @@ from __future__ import annotations
 import argparse
 import json
 import re
-import subprocess
 import sys
 import urllib.error
 import urllib.request
@@ -165,14 +164,32 @@ def verify_ref(ref: str, platforms: list[str], require_digest: bool) -> list[str
     return problems
 
 
+def _load_compose(path: Path) -> dict:
+    if __package__:
+        from . import gate_checks
+    else:
+        import gate_checks
+    return gate_checks.load_compose(path)
+
+
 def compose_images(path: Path) -> dict[str, str]:
-    r = subprocess.run(["docker", "compose", "-f", str(path), "--profile", "*", "config", "--no-interpolate", "--format", "json"], capture_output=True, text=True, cwd=path.parent)
-    if r.returncode != 0:
-        raise SystemExit(f"images.py: cannot read {path}: {r.stderr.strip()}")
-    return {n: s["image"] for n, s in json.loads(r.stdout).get("services", {}).items() if s.get("image")}
+    compose_path = Path(path)
+    try:
+        compose_path = compose_path.resolve()
+        model = _load_compose(compose_path)
+        services = model.get("services") or {}
+        if not isinstance(services, dict):
+            raise ValueError("compose services is not a mapping")
+    except (AttributeError, ImportError, OSError, RuntimeError, ValueError) as e:
+        raise SystemExit(f"images.py: cannot read {compose_path}: {e}")
+    return {
+        name: svc["image"]
+        for name, svc in services.items()
+        if isinstance(svc, dict) and svc.get("image")
+    }
 
 
-def main() -> int:
+def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
     r = sub.add_parser("resolve")
@@ -183,7 +200,7 @@ def main() -> int:
     v.add_argument("--platform", action="append")
     v.add_argument("--require-digest", action="store_true")
     v.add_argument("--json", action="store_true")
-    args = ap.parse_args()
+    args = ap.parse_args(argv)
 
     if args.cmd == "resolve":
         out = {}
@@ -201,7 +218,7 @@ def main() -> int:
 
     targets: dict[str, str] = {}
     if args.compose:
-        targets.update(compose_images(Path(args.compose).resolve()))
+        targets.update(compose_images(Path(args.compose)))
     for ref in args.refs:
         targets[ref] = ref
     if not targets:

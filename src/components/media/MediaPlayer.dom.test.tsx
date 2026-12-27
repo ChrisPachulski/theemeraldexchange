@@ -12,19 +12,23 @@
 
 import '@testing-library/jest-dom/vitest'
 import { act, fireEvent, render, screen, cleanup } from '@testing-library/react'
-import { useState } from 'react'
+import { StrictMode, useState, type ReactElement } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { MediaPlayer } from './MediaPlayer'
 import { HEARTBEAT_INTERVAL_MS } from './playbackSession'
-import { setPlaybackPrefs, showTrackMemory } from '../../lib/playbackPrefs'
+import { PICTURE_SUBTITLE_WAIT_CAP_MS } from './usePictureSubtitleWait'
+import { rememberShowSubtitle, setPictureSubtitleWait, setPlaybackPrefs, showTrackMemory } from '../../lib/playbackPrefs'
 import { MAX_SUBTITLE_POLLS, subtitlePollDelayMs } from '../../lib/subtitleTracks'
 import type { MediaEpisode, PlaybackGrant, PlaybackSubtitleTrack } from '../../lib/api/media'
 
-const { playbackMock, heartbeatMock, stopMock, flushWatchMock, markersMock, chaptersMock, subtitleTracksMock, reportMock, engineProps } = vi.hoisted(() => ({
+const { auth, engineMounts, playbackMock, heartbeatMock, stopMock, flushWatchMock, markersMock, chaptersMock, subtitleTracksMock, preparePictureSubtitlesMock, reportMock, engineProps } = vi.hoisted(() => ({
+  auth: { isAdmin: false, user: null as { sub?: string } | null },
+  engineMounts: { count: 0 },
   playbackMock: vi.fn(),
   markersMock: vi.fn(),
   chaptersMock: vi.fn(),
   subtitleTracksMock: vi.fn(),
+  preparePictureSubtitlesMock: vi.fn(),
   heartbeatMock: vi.fn(),
   stopMock: vi.fn(),
   flushWatchMock: vi.fn(),
@@ -56,6 +60,7 @@ vi.mock('../../lib/api/media', () => ({
     markers: markersMock,
     chapters: chaptersMock,
     subtitleTracks: subtitleTracksMock,
+    preparePictureSubtitles: preparePictureSubtitlesMock,
   },
 }))
 vi.mock('../../lib/hooks/useMediaLibrary', () => ({
@@ -63,7 +68,7 @@ vi.mock('../../lib/hooks/useMediaLibrary', () => ({
 }))
 // No family filter on: the filtered player has its own mounted suite
 // (MediaPlayer.filters.dom.test.tsx).
-vi.mock('../../lib/auth', () => ({ useAuth: () => ({ isAdmin: false }) }))
+vi.mock('../../lib/auth', () => ({ useAuth: () => auth }))
 vi.mock('../../lib/hooks/usePolicy', () => ({
   useFamilyFilters: () => null,
 }))
@@ -73,6 +78,7 @@ vi.mock('../player/IptvPlayer', () => ({
     onPositionUpdate?: (positionSecs: number, durationSecs: number | null) => void
     onDeliveryStruggling?: () => void
   }) => {
+    engineMounts.count += 1
     engineProps.current = props
     return (
       <div data-testid="player-engine" data-delivery={props.grant.delivery} data-url={props.grant.url} />
@@ -110,6 +116,9 @@ async function flush() {
 }
 
 beforeEach(() => {
+  auth.isAdmin = false
+  auth.user = null
+  engineMounts.count = 0
   playbackMock.mockReset()
   heartbeatMock.mockReset()
   stopMock.mockReset()
@@ -119,6 +128,7 @@ beforeEach(() => {
   chaptersMock.mockReset()
   chaptersMock.mockResolvedValue([])
   subtitleTracksMock.mockReset()
+  preparePictureSubtitlesMock.mockReset()
   reportMock.mockReset()
   engineProps.current = null
 })
@@ -316,6 +326,171 @@ describe('MediaPlayer (mounted) — damaged copied HLS', () => {
     expect(playbackMock).toHaveBeenLastCalledWith('episode', 2, undefined, undefined, false)
     mediaError(3, 30)
     expect(repairButton()).toBeInTheDocument()
+  })
+
+  function activeVideo(seconds: number) {
+    const video = document.createElement('video')
+    video.currentTime = seconds
+    Object.defineProperty(video, 'textTracks', { value: Object.assign(new EventTarget(), { length: 0 }) })
+    act(() => engineProps.current?.onVideoElement?.(video))
+    fireEvent.playing(video)
+    return video
+  }
+  const decodeFail = (video: HTMLVideoElement, withErrorPause = false) => {
+    Object.defineProperty(video, 'error', { value: { code: 3 } })
+    if (withErrorPause) fireEvent.pause(video)
+    fireEvent.error(video)
+  }
+
+  it('auto-recovers once during active playback after stop settles, keeps subtitles and focus, and stops on a second error', async () => {
+    const spa = (url: string): PlaybackSubtitleTrack => ({
+      key: 'emb-4', url, language: 'spa', title: null, forced: false, sdh: false, source: 'embedded', shifted: false,
+    })
+    const copied = hlsGrant({ startSecs: 92.7, videoCopied: true, subtitles: [spa('https://api.example/subs/spa-1.vtt')] })
+    let resolveStop: () => void = () => {}
+    let resolveReencode: (g: PlaybackGrant) => void = () => {}
+    stopMock.mockReturnValueOnce(new Promise<void>((resolve) => { resolveStop = resolve }))
+    playbackMock
+      .mockResolvedValueOnce(copied)
+      .mockImplementationOnce(() => new Promise<PlaybackGrant>((resolve) => { resolveReencode = resolve }))
+    render(<MediaPlayer kind="movie" id={9} title="Film" startPositionSecs={95} autoResume onClose={() => {}} />)
+    await flush()
+    const video = activeVideo(3.65)
+    fireEvent.click(screen.getByRole('radio', { name: 'Spanish', hidden: true }))
+    screen.getByRole('button', { name: 'Subtitles: Spanish' }).focus()
+    decodeFail(video, true)
+    fireEvent.error(video)
+    expect(stopMock).toHaveBeenCalledExactlyOnceWith(copied.stopUrl)
+    expect(playbackMock).toHaveBeenCalledTimes(1)
+    expect(repairButton()).toBeNull()
+    expect(screen.getByRole('status')).toHaveTextContent(/video conversion/i)
+    expect(screen.getByRole('dialog')).toHaveFocus()
+    await act(async () => { resolveStop(); await Promise.resolve() })
+    expect(playbackMock).toHaveBeenLastCalledWith('movie', 9, undefined, 96, 'reencode')
+    expect(screen.getByRole('status')).toHaveTextContent(/video conversion/i)
+    resolveReencode(hlsGrant({ startSecs: 96, subtitles: [spa('https://api.example/subs/spa-2.vtt')] }))
+    await flush()
+    expect(engineProps.current?.subtitle?.url).toBe('https://api.example/subs/spa-2.vtt')
+    expect(screen.queryByRole('status')).toBeNull()
+    decodeFail(activeVideo(4.2))
+    expect(screen.getByRole('alert')).toHaveTextContent(/decode/i)
+    expect(repairButton()).toBeNull()
+    expect(playbackMock).toHaveBeenCalledTimes(2)
+  })
+
+  it('keeps manual conversion when intentionally paused, hidden, or reviewing', async () => {
+    playbackMock.mockResolvedValue(hlsGrant({ videoCopied: true }))
+    const paused = render(<MediaPlayer kind="movie" id={9} title="Film" onClose={() => {}} />)
+    await flush()
+    const v1 = activeVideo(5)
+    fireEvent.pause(v1)
+    decodeFail(v1)
+    expect(repairButton()).toBeInTheDocument()
+    paused.unmount()
+
+    Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'hidden' })
+    try {
+      const hidden = render(<MediaPlayer kind="movie" id={9} title="Film" onClose={() => {}} />)
+      await flush()
+      decodeFail(activeVideo(5))
+      expect(repairButton()).toBeInTheDocument()
+      hidden.unmount()
+    } finally {
+      Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'visible' })
+    }
+
+    render(<MediaPlayer kind="movie" id={9} title="Film" reviewBar={<div>Review</div>} onClose={() => {}} />)
+    await flush()
+    decodeFail(activeVideo(5))
+    expect(repairButton()).toBeInTheDocument()
+    expect(playbackMock).toHaveBeenCalledTimes(3)
+  })
+
+  it('skips stale conversion grants after episode swap, unmount, or session loss', async () => {
+    vi.useFakeTimers()
+    const setTimeoutSpy = vi.spyOn(globalThis, 'setTimeout')
+    const clearTimeoutSpy = vi.spyOn(globalThis, 'clearTimeout')
+    const repairTimer = () => {
+      const idx = setTimeoutSpy.mock.calls.findIndex(([, ms]) => ms === 3_000)
+      return idx >= 0 ? setTimeoutSpy.mock.results[idx]?.value : undefined
+    }
+    try {
+      let resolveStop1: () => void = () => {}
+      let resolveStop2: () => void = () => {}
+      stopMock
+        .mockReturnValueOnce(new Promise<void>((resolve) => { resolveStop1 = resolve }))
+        .mockReturnValueOnce(new Promise<void>((resolve) => { resolveStop2 = resolve }))
+      playbackMock
+        .mockResolvedValueOnce(hlsGrant({ videoCopied: true, stopUrl: 'https://api.example/stop/1' }))
+        .mockResolvedValueOnce(hlsGrant({ videoCopied: true, stopUrl: 'https://api.example/stop/2' }))
+      const ep = (id: number) => <MediaPlayer kind="episode" id={id} title={`Ep ${id}`} onClose={() => {}} />
+      const { rerender, unmount } = render(ep(1))
+      await flush()
+      const v1 = activeVideo(5)
+      setTimeoutSpy.mockClear()
+      clearTimeoutSpy.mockClear()
+      decodeFail(v1)
+      const firstTimer = repairTimer()
+      expect(firstTimer).toBeDefined()
+      rerender(ep(2))
+      expect(clearTimeoutSpy).toHaveBeenCalledWith(firstTimer)
+      await flush()
+      await act(() => vi.advanceTimersByTimeAsync(3_000))
+      await act(async () => { resolveStop1(); await Promise.resolve() })
+      expect(playbackMock).toHaveBeenLastCalledWith('episode', 2, undefined, undefined, false)
+      expect(repairButton()).toBeNull()
+
+      const v2 = activeVideo(6)
+      setTimeoutSpy.mockClear()
+      clearTimeoutSpy.mockClear()
+      decodeFail(v2)
+      const secondTimer = repairTimer()
+      expect(secondTimer).toBeDefined()
+      unmount()
+      expect(clearTimeoutSpy).toHaveBeenCalledWith(secondTimer)
+      await act(() => vi.advanceTimersByTimeAsync(3_000))
+      await act(async () => { resolveStop2(); await Promise.resolve() })
+      expect(playbackMock).toHaveBeenCalledTimes(2)
+
+      heartbeatMock.mockResolvedValue(404)
+      playbackMock.mockResolvedValueOnce(hlsGrant({ videoCopied: true }))
+      render(<MediaPlayer kind="movie" id={9} title="Film" onClose={() => {}} />)
+      await flush()
+      const v3 = activeVideo(7)
+      await act(() => vi.advanceTimersByTimeAsync(HEARTBEAT_INTERVAL_MS))
+      decodeFail(v3)
+      expect(playbackMock).toHaveBeenCalledTimes(3)
+    } finally {
+      setTimeoutSpy.mockRestore()
+      clearTimeoutSpy.mockRestore()
+    }
+  })
+
+  it('falls back to manual conversion if stop stalls for 3 seconds and ignores late stop settlement', async () => {
+    vi.useFakeTimers()
+    let resolveStop: () => void = () => {}
+    stopMock.mockReturnValueOnce(new Promise<void>((resolve) => { resolveStop = resolve }))
+    playbackMock
+      .mockResolvedValueOnce(hlsGrant({ startSecs: 10, videoCopied: true }))
+      .mockResolvedValueOnce(hlsGrant({ startSecs: 15 }))
+    render(<MediaPlayer kind="movie" id={9} title="Film" startPositionSecs={12} autoResume onClose={() => {}} />)
+    await flush()
+    decodeFail(activeVideo(5.4))
+    expect(screen.getByRole('status')).toHaveTextContent(/video conversion/i)
+    await act(() => vi.advanceTimersByTimeAsync(2_999))
+    expect(repairButton()).toBeNull()
+    expect(playbackMock).toHaveBeenCalledTimes(1)
+    await act(() => vi.advanceTimersByTimeAsync(1))
+    expect(screen.getByRole('alert')).toHaveTextContent(/too long to stop/i)
+    expect(repairButton()).toHaveFocus()
+    expect(playbackMock).toHaveBeenCalledTimes(1)
+    await act(async () => { resolveStop(); await Promise.resolve() })
+    expect(playbackMock).toHaveBeenCalledTimes(1)
+    fireEvent.click(screen.getByRole('button', { name: 'Try video conversion' }))
+    await flush()
+    expect(playbackMock).toHaveBeenCalledTimes(2)
+    expect(playbackMock).toHaveBeenLastCalledWith('movie', 9, undefined, 15, 'reencode')
+    expect(screen.getByTestId('player-engine')).toBeInTheDocument()
   })
 })
 
@@ -1142,5 +1317,733 @@ describe('MediaPlayer (mounted) — subtitles', () => {
     expect(shown()).toBeNull()
     fireEvent.click(radio('Off'))
     expect(own.mode).toBe('disabled')
+  })
+
+  it('never starts picture preparation without a click, and hides the button when ineligible, pending, or already read', async () => {
+    playbackMock.mockResolvedValue(hlsGrant({ subtitles: [], pictureSubtitleCount: 1, subtitlesUrl: LIST_URL }))
+    subtitleTracksMock.mockResolvedValueOnce({ tracks: [], pending: true })
+    const first = render(<MediaPlayer kind="movie" id={9} title="Film" onClose={() => {}} />)
+    await tick(0)
+    attachVideo()
+    await tick(0)
+    expect(screen.getByText(/Preparing more subtitles/)).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Prepare picture subtitles', hidden: true })).toBeNull()
+    expect(preparePictureSubtitlesMock).not.toHaveBeenCalled()
+    first.unmount()
+
+    playbackMock.mockResolvedValue(hlsGrant({ subtitles: [], pictureSubtitleCount: 1, subtitlesUrl: null }))
+    const noUrl = render(<MediaPlayer kind="movie" id={9} title="Film" onClose={() => {}} />)
+    await tick(0)
+    attachVideo()
+    expect(screen.queryByRole('button', { name: 'Prepare picture subtitles', hidden: true })).toBeNull()
+    noUrl.unmount()
+
+    playbackMock.mockResolvedValue(hlsGrant({ subtitles: [], pictureSubtitleCount: 1, subtitlesUrl: LIST_URL }))
+    subtitleTracksMock.mockResolvedValueOnce({ tracks: [], pending: false })
+    const music = render(<MediaPlayer kind="track" id={3} title="Song" onClose={() => {}} />)
+    await tick(0)
+    attachVideo()
+    await tick(0)
+    expect(screen.queryByRole('button', { name: 'Prepare picture subtitles', hidden: true })).toBeNull()
+    music.unmount()
+
+    // Already-read OCR track with remaining non-primary image tracks must not show an endless prepare button.
+    playbackMock.mockResolvedValue(hlsGrant({
+      subtitles: [track('ocr-1', { source: 'ocr' })],
+      pictureSubtitleCount: 3,
+      subtitlesUrl: LIST_URL,
+    }))
+    subtitleTracksMock.mockResolvedValueOnce({ tracks: [track('ocr-1', { source: 'ocr' })], pending: false })
+    render(<MediaPlayer kind="movie" id={9} title="Film" onClose={() => {}} />)
+    await tick(0)
+    attachVideo()
+    await tick(0)
+    fireEvent.click(radio('Off'))
+    expect(screen.queryByRole('button', { name: 'Prepare picture subtitles', hidden: true })).toBeNull()
+    expect(preparePictureSubtitlesMock).not.toHaveBeenCalled()
+  })
+
+  it('starts on-demand picture preparation on click, suppresses duplicates, polls same grant, and stops showing the button once read', async () => {
+    heartbeatMock.mockResolvedValue(200)
+    const forced = track('ocr-2', { source: 'ocr', forced: true })
+    playbackMock.mockResolvedValue(hlsGrant({ subtitles: [], pictureSubtitleCount: 3, subtitlesUrl: LIST_URL }))
+    subtitleTracksMock
+      .mockResolvedValueOnce({ tracks: [], pending: false })
+      .mockResolvedValueOnce({ tracks: [], pending: true })
+      .mockResolvedValueOnce({ tracks: [forced], pending: false })
+
+    let resolvePrepare: (v: { pending: boolean }) => void = () => undefined
+    preparePictureSubtitlesMock.mockImplementationOnce(
+      () => new Promise<{ pending: boolean }>((resolve) => { resolvePrepare = resolve }),
+    )
+
+    render(<MediaPlayer kind="movie" id={9} title="Film" onClose={() => {}} />)
+    await tick(0)
+    const props = engineProps.current as unknown as { onVideoElement: (v: HTMLVideoElement) => void }
+    const video = document.createElement('video')
+    const pauseSpy = vi.spyOn(video, 'pause').mockImplementation(() => undefined)
+    const playSpy = vi.spyOn(video, 'play').mockResolvedValue(undefined)
+    Object.defineProperty(video, 'textTracks', { value: Object.assign(new EventTarget(), { length: 0 }) })
+    act(() => props.onVideoElement(video))
+    await tick(0)
+    const grantBefore = engineProps.current?.grant
+
+    const prepareBtn = screen.getByRole('button', { name: 'Prepare picture subtitles', hidden: true })
+    fireEvent.click(prepareBtn)
+    fireEvent.click(screen.getByRole('button', { name: 'Preparing…', hidden: true }))
+    expect(preparePictureSubtitlesMock).toHaveBeenCalledTimes(1)
+    expect(preparePictureSubtitlesMock).toHaveBeenCalledWith('movie', 9, expect.objectContaining({ signal: expect.any(AbortSignal) }))
+    expect(screen.getByRole('status', { hidden: true })).toHaveTextContent(/Starting subtitle preparation/)
+
+    resolvePrepare({ pending: true })
+    await tick(0)
+    await tick(0)
+    expect(subtitleTracksMock).toHaveBeenCalledTimes(2)
+    expect(screen.getByRole('status', { hidden: true })).toHaveTextContent(
+      'Preparing picture subtitles… This can take a few minutes when the server is busy.',
+    )
+    expect(shown()).toBeNull()
+
+    await tick(1000)
+    expect(subtitleTracksMock).toHaveBeenCalledTimes(3)
+    expect(shown()).toBe(forced.url)
+    expect(screen.getByRole('button', { name: 'Subtitles: English · Forced' })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Prepare picture subtitles', hidden: true })).toBeNull()
+    expect(playbackMock).toHaveBeenCalledTimes(1)
+    expect(engineProps.current?.grant).toBe(grantBefore)
+    expect(pauseSpy).not.toHaveBeenCalled()
+    expect(playSpy).not.toHaveBeenCalled()
+  })
+
+  it('handles 200 ready by rechecking the same grant and preserving explicit Off when a forced track arrives', async () => {
+    const forced = track('ocr-2', { source: 'ocr', forced: true })
+    playbackMock.mockResolvedValue(hlsGrant({ subtitles: [ES], pictureSubtitleCount: 1, subtitlesUrl: LIST_URL }))
+    subtitleTracksMock
+      .mockResolvedValueOnce({ tracks: [ES], pending: false })
+      .mockResolvedValueOnce({ tracks: [ES, forced], pending: false })
+    preparePictureSubtitlesMock.mockResolvedValueOnce({ pending: false })
+
+    mount()
+    await tick(0)
+    attachVideo()
+    await tick(0)
+    const grantBefore = engineProps.current?.grant
+
+    fireEvent.click(radio('Spanish'))
+    fireEvent.click(radio('Off'))
+    expect(showTrackMemory(5)).toEqual({ subtitleOff: true })
+
+    fireEvent.click(screen.getByRole('button', { name: 'Prepare picture subtitles', hidden: true }))
+    await tick(0)
+    await tick(0)
+
+    expect(preparePictureSubtitlesMock).toHaveBeenCalledTimes(1)
+    expect(subtitleTracksMock).toHaveBeenCalledTimes(2)
+    expect(radio('English · Forced Read from images')).toBeInTheDocument()
+    expect(radio('Off')).toBeChecked()
+    expect(shown()).toBeNull()
+    expect(playbackMock).toHaveBeenCalledTimes(1)
+    expect(engineProps.current?.grant).toBe(grantBefore)
+  })
+
+  it('shows precise busy/disabled/unavailable feedback and lets the viewer retry after busy', async () => {
+    playbackMock.mockResolvedValue(hlsGrant({ subtitles: [], pictureSubtitleCount: 1, subtitlesUrl: LIST_URL }))
+    subtitleTracksMock.mockResolvedValue({ tracks: [], pending: false })
+    preparePictureSubtitlesMock
+      .mockRejectedValueOnce({ status: 429, code: 'picture_read_busy' })
+      .mockRejectedValueOnce({ status: 409, code: 'picture_read_disabled' })
+
+    const first = render(<MediaPlayer kind="movie" id={9} title="Film" onClose={() => {}} />)
+    await tick(0)
+    attachVideo()
+    await tick(0)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Prepare picture subtitles', hidden: true }))
+    await tick(0)
+    expect(screen.getByRole('status', { hidden: true })).toHaveTextContent(/busy/i)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Prepare picture subtitles', hidden: true }))
+    await tick(0)
+    expect(screen.getByRole('status', { hidden: true })).toHaveTextContent(/turned off/i)
+    expect(screen.queryByRole('button', { name: 'Prepare picture subtitles', hidden: true })).toBeNull()
+    expect(screen.getByRole('button', { name: 'Check again', hidden: true })).toBeInTheDocument()
+    first.unmount()
+
+    preparePictureSubtitlesMock.mockRejectedValueOnce({ status: 422, code: 'picture_read_unavailable' })
+    const unavail = render(<MediaPlayer kind="video" id={12} title="Clip" onClose={() => {}} />)
+    await tick(0)
+    attachVideo()
+    await tick(0)
+    fireEvent.click(screen.getByRole('button', { name: 'Prepare picture subtitles', hidden: true }))
+    await tick(0)
+    expect(screen.getByRole('status', { hidden: true })).toHaveTextContent(/unavailable for this title or server/i)
+    expect(screen.queryByRole('button', { name: 'Prepare picture subtitles', hidden: true })).toBeNull()
+    expect(screen.getByRole('button', { name: 'Check again', hidden: true })).toBeInTheDocument()
+    unavail.unmount()
+
+    // Legacy 404 route stops retrying prepare and keeps Check again.
+    preparePictureSubtitlesMock.mockRejectedValueOnce({ status: 404, code: 'not_found' })
+    const legacy = render(<MediaPlayer kind="movie" id={15} title="Old" onClose={() => {}} />)
+    await tick(0)
+    attachVideo()
+    await tick(0)
+    fireEvent.click(screen.getByRole('button', { name: 'Prepare picture subtitles', hidden: true }))
+    await tick(0)
+    expect(screen.getByRole('status', { hidden: true })).toHaveTextContent(/unavailable for this title or server/i)
+    expect(screen.queryByRole('button', { name: 'Prepare picture subtitles', hidden: true })).toBeNull()
+    expect(screen.getByRole('button', { name: 'Check again', hidden: true })).toBeInTheDocument()
+    legacy.unmount()
+
+    // A 202 run that settles with no OCR tracks does not re-offer Prepare; Check again still picks up late tracks and keeps Off.
+    const lateForced = track('ocr-9', { source: 'ocr', forced: true })
+    playbackMock.mockResolvedValue(hlsGrant({ subtitles: [ES], pictureSubtitleCount: 1, subtitlesUrl: LIST_URL }))
+    subtitleTracksMock
+      .mockResolvedValueOnce({ tracks: [ES], pending: false })
+      .mockResolvedValueOnce({ tracks: [ES], pending: true })
+      .mockResolvedValueOnce({ tracks: [ES], pending: false })
+      .mockResolvedValueOnce({ tracks: [ES, lateForced], pending: false })
+    preparePictureSubtitlesMock.mockResolvedValueOnce({ pending: true })
+    mount()
+    await tick(0)
+    attachVideo()
+    await tick(0)
+    fireEvent.click(radio('Spanish'))
+    fireEvent.click(radio('Off'))
+    fireEvent.click(screen.getByRole('button', { name: 'Prepare picture subtitles', hidden: true }))
+    await tick(0)
+    await tick(0)
+    await tick(1000)
+    expect(screen.getByRole('status', { hidden: true })).toHaveTextContent(/No readable picture subtitles/i)
+    expect(screen.queryByRole('button', { name: 'Prepare picture subtitles', hidden: true })).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Check again', hidden: true }))
+    await tick(0)
+    expect(radio('English · Forced Read from images')).toBeInTheDocument()
+    expect(screen.queryByText(/No readable picture subtitles/i)).toBeNull()
+    expect(radio('Off')).toBeChecked()
+    expect(shown()).toBeNull()
+  })
+
+  it('aborts and ignores stale prepare-picture responses across episode switch and unmount', async () => {
+    const listUrl1 = 'https://api.example/subtitles/1?t=tok'
+    const listUrl2 = 'https://api.example/subtitles/2?t=tok'
+    playbackMock
+      .mockResolvedValueOnce(hlsGrant({ subtitles: [], pictureSubtitleCount: 1, subtitlesUrl: listUrl1 }))
+      .mockResolvedValueOnce(hlsGrant({ subtitles: [ES], pictureSubtitleCount: 1, subtitlesUrl: listUrl2 }))
+    subtitleTracksMock
+      .mockResolvedValueOnce({ tracks: [], pending: false })
+      .mockResolvedValueOnce({ tracks: [ES], pending: false })
+
+    let resolveStale1: (v: { pending: boolean }) => void = () => undefined
+    let resolveStale2: (v: { pending: boolean }) => void = () => undefined
+    let signal1: AbortSignal | undefined
+    let signal2: AbortSignal | undefined
+    preparePictureSubtitlesMock
+      .mockImplementationOnce((_k: string, _id: number, opts?: { signal?: AbortSignal }) => {
+        signal1 = opts?.signal
+        return new Promise<{ pending: boolean }>((resolve) => { resolveStale1 = resolve })
+      })
+      .mockImplementationOnce((_k: string, _id: number, opts?: { signal?: AbortSignal }) => {
+        signal2 = opts?.signal
+        return new Promise<{ pending: boolean }>((resolve) => { resolveStale2 = resolve })
+      })
+
+    const { rerender, unmount } = render(
+      <MediaPlayer kind="episode" id={1} title="E1" episodes={[ep(1), ep(2)]} onPlayEpisode={() => {}} onClose={() => {}} />,
+    )
+    await tick(0)
+    attachVideo()
+    await tick(0)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Prepare picture subtitles', hidden: true }))
+    expect(signal1?.aborted).toBe(false)
+
+    rerender(
+      <MediaPlayer kind="episode" id={2} title="E2" episodes={[ep(1), ep(2)]} onPlayEpisode={() => {}} onClose={() => {}} />,
+    )
+    await tick(0)
+    await tick(0)
+    expect(signal1?.aborted).toBe(true)
+
+    resolveStale1({ pending: true })
+    await tick(0)
+    await tick(0)
+    expect(subtitleTracksMock).toHaveBeenCalledTimes(2)
+    expect(radio('Spanish')).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Prepare picture subtitles', hidden: true }))
+    expect(signal2?.aborted).toBe(false)
+    unmount()
+    expect(signal2?.aborted).toBe(true)
+    resolveStale2({ pending: false })
+    await tick(0)
+    expect(subtitleTracksMock).toHaveBeenCalledTimes(2)
+  })
+})
+
+describe('MediaPlayer (mounted) — wait for picture subtitles', () => {
+  const LIST_URL = 'https://api.example/subtitles?t=tok'
+  const track = (key: string, over: Partial<PlaybackSubtitleTrack> = {}): PlaybackSubtitleTrack => ({
+    key,
+    url: `https://api.example/subs/${key}.vtt?t=tok`,
+    language: 'eng',
+    title: null,
+    forced: false,
+    sdh: false,
+    source: 'embedded',
+    shifted: false,
+    ...over,
+  })
+  const EN = track('emb-2')
+  const ES = track('emb-4', { language: 'spa' })
+  const FORCED = track('ocr-2', { source: 'ocr', forced: true })
+  const ep = (id: number): MediaEpisode => ({
+    id, showId: 5, season: 1, episode: id, title: `Episode ${id}`, airDate: null, fileId: id,
+  })
+  const tick = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms))
+  const shown = () => engineProps.current?.subtitle?.url ?? null
+
+  beforeEach(() => {
+    vi.useFakeTimers()
+    localStorage.clear()
+    heartbeatMock.mockResolvedValue(200)
+  })
+  afterEach(() => localStorage.clear())
+
+  it('does not wait by default or when only another user opted in', async () => {
+    auth.user = { sub: 'plex:1001' }
+    setPictureSubtitleWait('plex:2002', true)
+    playbackMock.mockResolvedValue(hlsGrant({ subtitles: [], pictureSubtitleCount: 1, subtitlesUrl: LIST_URL }))
+    subtitleTracksMock.mockResolvedValue({ tracks: [], pending: false })
+
+    render(<MediaPlayer kind="movie" id={9} title="Film" onClose={() => {}} />)
+    await flush()
+
+    expect(screen.getByTestId('player-engine')).toBeInTheDocument()
+    expect(engineMounts.count).toBe(1)
+    await tick(0)
+    expect(preparePictureSubtitlesMock).not.toHaveBeenCalled()
+  })
+
+  it('holds mounting the engine with zero watch saves until forced captions are ready on the same grant', async () => {
+    auth.user = { sub: 'plex:1001' }
+    setPictureSubtitleWait('plex:1001', true)
+    playbackMock.mockResolvedValue(
+      hlsGrant({ watchEpoch: 44, subtitles: [], pictureSubtitleCount: 2, subtitlesUrl: LIST_URL }),
+    )
+    subtitleTracksMock
+      .mockResolvedValueOnce({ tracks: [], pending: false })
+      .mockResolvedValueOnce({ tracks: [], pending: true })
+      .mockResolvedValueOnce({ tracks: [FORCED], pending: false })
+
+    let resolvePrepare: (v: { pending: boolean }) => void = () => undefined
+    preparePictureSubtitlesMock.mockImplementationOnce(
+      () => new Promise<{ pending: boolean }>((resolve) => { resolvePrepare = resolve }),
+    )
+
+    render(<MediaPlayer kind="movie" id={9} title="Film" onClose={() => {}} />)
+    await flush()
+
+    // Synchronously held before initial GET: zero engine renders, zero watch saves, accessible Play now outside aria-busy.
+    expect(screen.queryByTestId('player-engine')).not.toBeInTheDocument()
+    expect(engineMounts.count).toBe(0)
+    expect(reportMock).not.toHaveBeenCalled()
+    expect(flushWatchMock).not.toHaveBeenCalled()
+    expect(screen.getByRole('dialog')).toHaveClass('iptv-player-modal--subtitle-wait')
+    expect(screen.getByRole('status')).toHaveAttribute('aria-busy', 'true')
+    const playNowBtn = screen.getByRole('button', { name: 'Play now' })
+    expect(playNowBtn).toHaveFocus()
+    expect(playNowBtn.closest('[aria-busy]')).toBeNull()
+
+    // Initial GET settles idle -> exactly one on-demand POST on the same grant.
+    await tick(0)
+    expect(preparePictureSubtitlesMock).toHaveBeenCalledTimes(1)
+    expect(preparePictureSubtitlesMock).toHaveBeenCalledWith('movie', 9, expect.objectContaining({ signal: expect.any(AbortSignal) }))
+    expect(engineMounts.count).toBe(0)
+
+    // Heartbeats keep the transcode grant alive while preparing.
+    await tick(HEARTBEAT_INTERVAL_MS)
+    expect(heartbeatMock).toHaveBeenCalledTimes(1)
+    expect(engineMounts.count).toBe(0)
+
+    resolvePrepare({ pending: true })
+    await tick(0)
+    await tick(0)
+    expect(screen.getByRole('status')).toHaveTextContent(/Preparing picture subtitles/i)
+    expect(engineMounts.count).toBe(0)
+
+    // Forced track arrives -> mounts engine on the same grant with forced captions active.
+    await tick(1000)
+    expect(screen.getByTestId('player-engine')).toBeInTheDocument()
+    expect(screen.getByRole('dialog')).not.toHaveClass('iptv-player-modal--subtitle-wait')
+    expect(engineMounts.count).toBe(1)
+    expect(shown()).toBe(FORCED.url)
+    expect(playbackMock).toHaveBeenCalledTimes(1)
+    expect(preparePictureSubtitlesMock).toHaveBeenCalledTimes(1)
+    expect(screen.getByRole('dialog')).toHaveFocus()
+
+    // Normal watch order stays intact once playback begins.
+    act(() => engineProps.current?.onPositionUpdate?.(30, null))
+    fireEvent(window, new Event('pagehide'))
+    expect(flushWatchMock).toHaveBeenCalledWith(expect.objectContaining({ order: { epoch: 44, sequence: 1 } }))
+  })
+
+  it('starts immediately on quick text ready and waits on already-pending extraction without duplicating POST', async () => {
+    auth.user = { sub: 'plex:1001' }
+    setPictureSubtitleWait('plex:1001', true)
+
+    // Quick text ready on first GET -> starts with default Off preserved and zero prepare POST.
+    playbackMock.mockResolvedValueOnce(hlsGrant({ subtitles: [], pictureSubtitleCount: 1, subtitlesUrl: LIST_URL }))
+    subtitleTracksMock.mockResolvedValueOnce({ tracks: [EN], pending: false })
+    const quick = render(<MediaPlayer kind="movie" id={9} title="Film" onClose={() => {}} />)
+    await flush()
+    expect(engineMounts.count).toBe(0)
+    await tick(0)
+    expect(screen.getByTestId('player-engine')).toBeInTheDocument()
+    expect(shown()).toBeNull()
+    expect(preparePictureSubtitlesMock).not.toHaveBeenCalled()
+    expect(playbackMock).toHaveBeenCalledTimes(1)
+    quick.unmount()
+
+    // Server extraction already pending -> waits on existing poll without calling prepare-picture.
+    engineMounts.count = 0
+    playbackMock.mockResolvedValueOnce(hlsGrant({ subtitles: [], pictureSubtitleCount: 1, subtitlesUrl: LIST_URL }))
+    subtitleTracksMock
+      .mockResolvedValueOnce({ tracks: [], pending: true })
+      .mockResolvedValueOnce({ tracks: [FORCED], pending: false })
+    render(<MediaPlayer kind="video" id={12} title="Clip" onClose={() => {}} />)
+    await flush()
+    await tick(0)
+    expect(engineMounts.count).toBe(0)
+    expect(preparePictureSubtitlesMock).not.toHaveBeenCalled()
+    await tick(1000)
+    expect(screen.getByTestId('player-engine')).toBeInTheDocument()
+    expect(shown()).toBe(FORCED.url)
+    expect(preparePictureSubtitlesMock).not.toHaveBeenCalled()
+  })
+
+  it('never stalls excluded cases and preserves previously chosen show language', async () => {
+    auth.user = { sub: 'plex:1001' }
+    setPictureSubtitleWait('plex:1001', true)
+    subtitleTracksMock.mockResolvedValue({ tracks: [], pending: false })
+
+    // Already served tracks, invalid/absent subtitlesUrl, music, review, and explicit show Off.
+    const checkNoHold = async (grant: PlaybackGrant, el: ReactElement) => {
+      engineMounts.count = 0
+      playbackMock.mockResolvedValueOnce(grant)
+      const view = render(el)
+      await flush()
+      expect(screen.getByTestId('player-engine')).toBeInTheDocument()
+      expect(engineMounts.count).toBeGreaterThan(0)
+      await tick(0)
+      view.unmount()
+    }
+
+    await checkNoHold(
+      hlsGrant({ subtitles: [EN], pictureSubtitleCount: 1, subtitlesUrl: LIST_URL }),
+      <MediaPlayer kind="movie" id={9} title="Served" onClose={() => {}} />,
+    )
+    await checkNoHold(
+      hlsGrant({ subtitles: [], pictureSubtitleCount: 1, subtitlesUrl: null }),
+      <MediaPlayer kind="movie" id={9} title="NoUrl" onClose={() => {}} />,
+    )
+    await checkNoHold(
+      hlsGrant({ subtitles: [], pictureSubtitleCount: 1, subtitlesUrl: 'javascript:alert(1)' }),
+      <MediaPlayer kind="movie" id={9} title="BadUrl" onClose={() => {}} />,
+    )
+    await checkNoHold(
+      hlsGrant({ subtitles: [], pictureSubtitleCount: 1, subtitlesUrl: LIST_URL }),
+      <MediaPlayer kind="track" id={3} title="Song" onClose={() => {}} />,
+    )
+    await checkNoHold(
+      hlsGrant({ subtitles: [], pictureSubtitleCount: 1, subtitlesUrl: LIST_URL }),
+      <MediaPlayer kind="movie" id={9} title="Review" reviewBar={<div>Review</div>} onClose={() => {}} />,
+    )
+    rememberShowSubtitle(5, null)
+    await checkNoHold(
+      hlsGrant({ subtitles: [], pictureSubtitleCount: 1, subtitlesUrl: LIST_URL }),
+      <MediaPlayer kind="episode" id={1} title="Ep1" episodes={[ep(1), ep(2)]} onPlayEpisode={() => {}} onClose={() => {}} />,
+    )
+    expect(preparePictureSubtitlesMock).not.toHaveBeenCalled()
+
+    // Previously chosen show language is preserved when ready tracks arrive.
+    rememberShowSubtitle(5, 'spa')
+    engineMounts.count = 0
+    playbackMock.mockResolvedValueOnce(hlsGrant({ subtitles: [], pictureSubtitleCount: 1, subtitlesUrl: LIST_URL }))
+    subtitleTracksMock
+      .mockResolvedValueOnce({ tracks: [], pending: false })
+      .mockResolvedValueOnce({ tracks: [EN, ES], pending: false })
+    preparePictureSubtitlesMock.mockResolvedValueOnce({ pending: false })
+    render(<MediaPlayer kind="episode" id={1} title="Ep1" episodes={[ep(1), ep(2)]} onPlayEpisode={() => {}} onClose={() => {}} />)
+    await flush()
+    expect(engineMounts.count).toBe(0)
+    await tick(0)
+    await tick(0)
+    await tick(0)
+    expect(screen.getByTestId('player-engine')).toBeInTheDocument()
+    expect(shown()).toBe(ES.url)
+  })
+
+  it('asks resume choice first and never holds quality changes, retries, or in-place episode swaps', async () => {
+    auth.user = { sub: 'plex:1001' }
+    setPictureSubtitleWait('plex:1001', true)
+    playbackMock.mockResolvedValue(hlsGrant({ subtitles: [], pictureSubtitleCount: 1, subtitlesUrl: LIST_URL }))
+    subtitleTracksMock
+      .mockResolvedValueOnce({ tracks: [], pending: false })
+      .mockResolvedValueOnce({ tracks: [FORCED], pending: false })
+      .mockResolvedValue({ tracks: [], pending: false })
+    preparePictureSubtitlesMock.mockResolvedValue({ pending: false })
+
+    const { rerender } = render(
+      <MediaPlayer kind="episode" id={1} title="Ep 1" startPositionSecs={300} episodes={[ep(1), ep(2)]} onPlayEpisode={() => {}} onClose={() => {}} />,
+    )
+    await flush()
+    expect(screen.getByRole('button', { name: 'Resume from 5:00' })).toBeInTheDocument()
+    expect(playbackMock).not.toHaveBeenCalled()
+    expect(preparePictureSubtitlesMock).not.toHaveBeenCalled()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Resume from 5:00' }))
+    await flush()
+    expect(engineMounts.count).toBe(0)
+    await tick(0)
+    await tick(0)
+    await tick(0)
+    expect(screen.getByTestId('player-engine')).toBeInTheDocument()
+    expect(shown()).toBe(FORCED.url)
+    expect(engineProps.current?.subtitle?.offsetSecs).toBe(300)
+    expect(preparePictureSubtitlesMock).toHaveBeenCalledTimes(1)
+
+    // Quality change re-grant does not hold or call prepare again.
+    act(() => setPlaybackPrefs({ maxBitrate: 4_000_000 }))
+    await flush()
+    expect(screen.getByTestId('player-engine')).toBeInTheDocument()
+    await tick(0)
+    expect(preparePictureSubtitlesMock).toHaveBeenCalledTimes(1)
+
+    // In-place episode swap (e.g. autoplay-next) does not hold or call prepare again.
+    rerender(
+      <MediaPlayer kind="episode" id={2} title="Ep 2" episodes={[ep(1), ep(2)]} onPlayEpisode={() => {}} onClose={() => {}} />,
+    )
+    await flush()
+    expect(screen.getByTestId('player-engine')).toBeInTheDocument()
+    await tick(0)
+    expect(preparePictureSubtitlesMock).toHaveBeenCalledTimes(1)
+  })
+
+  it('lets the viewer click Play now immediately while keeping background subtitle selection intact', async () => {
+    auth.user = { sub: 'plex:1001' }
+    setPictureSubtitleWait('plex:1001', true)
+    playbackMock.mockResolvedValue(hlsGrant({ subtitles: [], pictureSubtitleCount: 1, subtitlesUrl: LIST_URL }))
+    subtitleTracksMock
+      .mockResolvedValueOnce({ tracks: [], pending: false })
+      .mockResolvedValueOnce({ tracks: [], pending: true })
+      .mockResolvedValueOnce({ tracks: [FORCED], pending: false })
+    preparePictureSubtitlesMock.mockResolvedValueOnce({ pending: true })
+
+    render(<MediaPlayer kind="movie" id={9} title="Film" onClose={() => {}} />)
+    await flush()
+    await tick(0)
+    await tick(0)
+    await tick(0)
+    expect(engineMounts.count).toBe(0)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Play now' }))
+    expect(screen.getByTestId('player-engine')).toBeInTheDocument()
+    expect(playbackMock).toHaveBeenCalledTimes(1)
+    expect(shown()).toBeNull()
+
+    // Background poll finishes and applies the forced track on the same grant.
+    await tick(1000)
+    expect(shown()).toBe(FORCED.url)
+    expect(playbackMock).toHaveBeenCalledTimes(1)
+  })
+
+  it('shows non-claiming terminal state with explicit Play now on errors, empty result, and wait cap timeout', async () => {
+    auth.user = { sub: 'plex:1001' }
+    setPictureSubtitleWait('plex:1001', true)
+
+    for (const err of [
+      { status: 429, code: 'picture_read_busy', match: /busy/i },
+      { status: 409, code: 'picture_read_disabled', match: /turned off/i },
+      { status: 422, code: 'picture_read_unavailable', match: /unavailable/i },
+    ]) {
+      engineMounts.count = 0
+      playbackMock.mockResolvedValueOnce(hlsGrant({ subtitles: [], pictureSubtitleCount: 1, subtitlesUrl: LIST_URL }))
+      subtitleTracksMock.mockResolvedValueOnce({ tracks: [], pending: false })
+      preparePictureSubtitlesMock.mockRejectedValueOnce({ status: err.status, code: err.code })
+
+      const view = render(<MediaPlayer kind="movie" id={9} title="Film" onClose={() => {}} />)
+      await flush()
+      await tick(0)
+      await flush()
+      const status = screen.getByRole('status')
+      expect(status).toHaveTextContent(err.match)
+      expect(status).not.toHaveAttribute('aria-busy')
+      expect(engineMounts.count).toBe(0)
+
+      fireEvent.click(screen.getByRole('button', { name: 'Play now' }))
+      expect(screen.getByTestId('player-engine')).toBeInTheDocument()
+      view.unmount()
+    }
+    expect(preparePictureSubtitlesMock).toHaveBeenCalledTimes(3)
+
+    // Empty settled result after POST does not spin or loop.
+    engineMounts.count = 0
+    playbackMock.mockResolvedValueOnce(hlsGrant({ subtitles: [], pictureSubtitleCount: 1, subtitlesUrl: LIST_URL }))
+    subtitleTracksMock
+      .mockResolvedValueOnce({ tracks: [], pending: false })
+      .mockResolvedValueOnce({ tracks: [], pending: false })
+    preparePictureSubtitlesMock.mockResolvedValueOnce({ pending: false })
+    const emptyView = render(<MediaPlayer kind="movie" id={10} title="Empty" onClose={() => {}} />)
+    await flush()
+    await tick(0)
+    await tick(0)
+    await tick(0)
+    expect(screen.getByRole('status')).toHaveTextContent(/No readable picture subtitles/i)
+    expect(screen.getByRole('status')).not.toHaveAttribute('aria-busy')
+    expect(engineMounts.count).toBe(0)
+    emptyView.unmount()
+
+    // Wait cap timeout ends busy wait and offers explicit Play now.
+    engineMounts.count = 0
+    playbackMock.mockResolvedValueOnce(hlsGrant({ subtitles: [], pictureSubtitleCount: 1, subtitlesUrl: LIST_URL, heartbeatUrl: null }))
+    subtitleTracksMock.mockResolvedValue({ tracks: [], pending: true })
+    render(<MediaPlayer kind="movie" id={11} title="Slow" onClose={() => {}} />)
+    await flush()
+    await tick(0)
+    expect(screen.getByRole('status')).toHaveAttribute('aria-busy', 'true')
+    await tick(PICTURE_SUBTITLE_WAIT_CAP_MS)
+    expect(screen.getByRole('status')).toHaveTextContent(/taking longer than expected/i)
+    expect(screen.getByRole('status')).not.toHaveAttribute('aria-busy')
+    expect(engineMounts.count).toBe(0)
+    fireEvent.click(screen.getByRole('button', { name: 'Play now' }))
+    expect(screen.getByTestId('player-engine')).toBeInTheDocument()
+  })
+
+  it('cleans up on unmount and account change, drops stale replies, and avoids duplicate POST under StrictMode', async () => {
+    auth.user = { sub: 'plex:1001' }
+    setPictureSubtitleWait('plex:1001', true)
+
+    // Unmount during in-flight POST aborts signal, frees slot, and writes zero watch progress.
+    const grant1 = hlsGrant({ subtitles: [], pictureSubtitleCount: 1, subtitlesUrl: LIST_URL })
+    let signal1: AbortSignal | undefined
+    let resolve1: (v: { pending: boolean }) => void = () => undefined
+    playbackMock.mockResolvedValueOnce(grant1)
+    subtitleTracksMock.mockResolvedValueOnce({ tracks: [], pending: false })
+    preparePictureSubtitlesMock.mockImplementationOnce((_k: string, _id: number, opts?: { signal?: AbortSignal }) => {
+      signal1 = opts?.signal
+      return new Promise((resolve) => { resolve1 = resolve })
+    })
+    const first = render(<MediaPlayer kind="movie" id={9} title="Film" onClose={() => {}} />)
+    await flush()
+    await tick(0)
+    expect(signal1?.aborted).toBe(false)
+    first.unmount()
+    expect(signal1?.aborted).toBe(true)
+    expect(stopMock).toHaveBeenCalledWith(grant1.stopUrl)
+    expect(reportMock).not.toHaveBeenCalled()
+    expect(flushWatchMock).not.toHaveBeenCalled()
+    resolve1({ pending: true })
+    await tick(0)
+
+    // Account change mid-wait fails closed: unmounts before engine can mount, aborts stale work,
+    // releases slot, writes no watch progress, requests no new grant, and calls onClose once.
+    const grant2 = hlsGrant({
+      subtitles: [],
+      pictureSubtitleCount: 1,
+      subtitlesUrl: LIST_URL,
+      stopUrl: 'https://api.example/stop/switch-wait',
+    })
+    let signal2: AbortSignal | undefined
+    let resolve2: (v: { pending: boolean }) => void = () => undefined
+    engineMounts.count = 0
+    playbackMock.mockClear()
+    stopMock.mockClear()
+    reportMock.mockClear()
+    flushWatchMock.mockClear()
+    playbackMock.mockResolvedValueOnce(grant2)
+    subtitleTracksMock.mockResolvedValueOnce({ tracks: [], pending: false })
+    preparePictureSubtitlesMock.mockImplementationOnce((_k: string, _id: number, opts?: { signal?: AbortSignal }) => {
+      signal2 = opts?.signal
+      return new Promise((resolve) => { resolve2 = resolve })
+    })
+    const onCloseWait = vi.fn()
+    const switched = render(<MediaPlayer kind="movie" id={9} title="Film" onClose={onCloseWait} />)
+    await flush()
+    await tick(0)
+    expect(signal2?.aborted).toBe(false)
+    expect(engineMounts.count).toBe(0)
+
+    auth.user = { sub: 'plex:2002' }
+    switched.rerender(<MediaPlayer kind="movie" id={9} title="Film" onClose={onCloseWait} />)
+    expect(signal2?.aborted).toBe(true)
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('player-engine')).not.toBeInTheDocument()
+    expect(engineMounts.count).toBe(0)
+    expect(stopMock).toHaveBeenCalledExactlyOnceWith(grant2.stopUrl)
+    expect(onCloseWait).toHaveBeenCalledTimes(1)
+    expect(playbackMock).toHaveBeenCalledTimes(1)
+    expect(reportMock).not.toHaveBeenCalled()
+    expect(flushWatchMock).not.toHaveBeenCalled()
+
+    // Stale prepare reply and re-renders cannot remount or grant under the new user.
+    resolve2({ pending: true })
+    await tick(0)
+    switched.rerender(<MediaPlayer kind="movie" id={9} title="Film" onClose={onCloseWait} />)
+    expect(engineMounts.count).toBe(0)
+    expect(playbackMock).toHaveBeenCalledTimes(1)
+    expect(onCloseWait).toHaveBeenCalledTimes(1)
+    switched.unmount()
+
+    // Account change during active playback fails closed: releases slot, writes no watch progress, no new grant.
+    auth.user = { sub: 'plex:1001' }
+    setPictureSubtitleWait('plex:1001', false)
+    const activeGrant = hlsGrant({ stopUrl: 'https://api.example/stop/switch-active' })
+    playbackMock.mockClear()
+    stopMock.mockClear()
+    reportMock.mockClear()
+    flushWatchMock.mockClear()
+    playbackMock.mockResolvedValueOnce(activeGrant)
+    const onCloseActive = vi.fn()
+    const active = render(<MediaPlayer kind="movie" id={9} title="Film" onClose={onCloseActive} />)
+    await flush()
+    expect(screen.getByTestId('player-engine')).toBeInTheDocument()
+    act(() => engineProps.current?.onPositionUpdate?.(120, null))
+    reportMock.mockClear()
+    flushWatchMock.mockClear()
+
+    auth.user = { sub: 'plex:2002' }
+    active.rerender(<MediaPlayer kind="movie" id={9} title="Film" onClose={onCloseActive} />)
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('player-engine')).not.toBeInTheDocument()
+    expect(stopMock).toHaveBeenCalledExactlyOnceWith(activeGrant.stopUrl)
+    expect(onCloseActive).toHaveBeenCalledTimes(1)
+    expect(playbackMock).toHaveBeenCalledTimes(1)
+    expect(reportMock).not.toHaveBeenCalled()
+    expect(flushWatchMock).not.toHaveBeenCalled()
+    active.unmount()
+
+    // StrictMode mount sends at most one prepare-picture POST for the active grant.
+    auth.user = { sub: 'plex:1001' }
+    setPictureSubtitleWait('plex:1001', true)
+    preparePictureSubtitlesMock.mockClear()
+    playbackMock.mockImplementation(() =>
+      Promise.resolve(hlsGrant({ subtitles: [], pictureSubtitleCount: 1, subtitlesUrl: LIST_URL })),
+    )
+    subtitleTracksMock
+      .mockResolvedValueOnce({ tracks: [], pending: false })
+      .mockResolvedValueOnce({ tracks: [FORCED], pending: false })
+    preparePictureSubtitlesMock.mockResolvedValue({ pending: false })
+    render(
+      <StrictMode>
+        <MediaPlayer kind="movie" id={9} title="StrictFilm" onClose={() => {}} />
+      </StrictMode>,
+    )
+    await flush()
+    await tick(0)
+    await tick(0)
+    await tick(0)
+    expect(preparePictureSubtitlesMock).toHaveBeenCalledTimes(1)
+    expect(screen.getByTestId('player-engine')).toBeInTheDocument()
+    expect(shown()).toBe(FORCED.url)
   })
 })

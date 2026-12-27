@@ -253,9 +253,13 @@ async fn the_candidate_pool_is_shuffled_per_request() {
     .await;
     let mut orders = HashSet::new();
     for _ in 0..5 {
+        // Clear recently-shown so refresh screening does not empty the 5-item pool.
+        t.st.suggestions.recently_shown.lock().unwrap().clear();
         assert_eq!(t.get("/api/suggestions/movie", &[]).await.0, 200);
         for c in t.calls("/anthropic").await {
-            orders.insert(pool_order(&c.body).join("|"));
+            let order = pool_order(&c.body);
+            assert_eq!(order.len(), 5);
+            orders.insert(order.join("|"));
         }
     }
     assert!(
@@ -1177,4 +1181,217 @@ async fn external_ranking_local_precedence_and_explicit_opt_in() {
     let (status, body) = t.get("/api/suggestions/movie?force=trending", &[]).await;
     assert_eq!((status, body["source"].as_str()), (200, Some("trending")));
     assert!(t.calls("/anthropic").await.is_empty());
+}
+
+#[tokio::test]
+async fn paid_provider_outbound_privacy_canary_initial_and_retry() {
+    let mut rows: Vec<Value> = (0..10)
+        .map(|i| {
+            json!({
+                "title": format!("CANARY_OWNED_LIB_{i}"),
+                "year": 2010 + i,
+                "tmdbId": 7100 + i,
+                "genres": ["Drama", "Sci-Fi", "CANARY_RAW_TAG_SECRET"],
+                "path": format!("/mnt/CANARY_FILENAME_{i}.mkv"),
+                "notes": "CANARY_CUSTOM_FREE_TEXT",
+                "added": "2026-01-01T00:00:00Z",
+            })
+        })
+        .collect();
+    rows.push(json!({
+        "title": "The Canary Owned Film",
+        "year": 2019,
+        "tmdbId": 7199,
+        "genres": ["Drama", "My Custom Folder"],
+    }));
+
+    let pool = json!({
+        "results": [
+            { "id": 99001, "title": "Canary Owned Film", "release_date": "2019-01-01" },
+            { "id": 99002, "title": "CANARY_REJECTED_TITLE", "release_date": "2020-01-01" },
+            { "id": 99003, "title": "CANARY_REJECTED_OVER_500", "release_date": "2020-01-01" },
+            { "id": 99004, "title": "Canary Liked Title", "release_date": "2021-01-01" },
+            { "id": 99005, "title": "Canary Recent Title", "release_date": "2022-01-01" },
+            { "id": 8201, "title": "CANARY_DISLIKED_BY_ID", "release_date": "2022-01-01" },
+            { "id": 99006, "title": "Canary Disliked Title", "release_date": "2022-01-01" },
+            { "id": 99100, "title": "Public Clean Candidate A", "release_date": "2023-01-01" },
+            { "id": 99101, "title": "Public Clean Candidate B", "release_date": "2024-01-01" },
+        ]
+    });
+    let r1_body = json!({
+        "id": "msg1", "type": "message", "role": "assistant", "model": "m",
+        "content": [{
+            "type": "tool_use",
+            "id": "toolu_CANARY_ARBITRARY_ID",
+            "name": "submit_recommendations",
+            "input": {
+                "extra": "CANARY_EXTRA_INPUT",
+                "picks": [
+                    { "title": "CANARY_REJECTED_OVER_500", "year": 2020, "reason": "MODEL_SECRET_REASON" },
+                    { "title": "The Canary Owned Film", "year": 2019, "reason": "MODEL_SECRET_REASON" },
+                    { "title": "CANARY_OUTSIDE_GUESS", "year": 2021, "reason": "MODEL_SECRET_REASON" },
+                    { "title": "Public Clean Candidate A", "year": 2023, "reason": "MODEL_SECRET_REASON" },
+                ],
+            },
+        }],
+        "stop_reason": "tool_use", "usage": { "input_tokens": 1, "output_tokens": 1 },
+    });
+    let r1 = Route::json("POST", "/anthropic/v1/messages", 200, &r1_body).times(1);
+    let r2 = Route::json(
+        "POST",
+        "/anthropic/v1/messages",
+        200,
+        &message(json!([
+            { "title": "Public Clean Candidate B", "year": 2024, "reason": "acclaimed drama" },
+        ])),
+    )
+    .times(1);
+
+    let t = setup(
+        vec![
+            Route::json("GET", "/radarr/api/v3/movie", 200, &Value::Array(rows)),
+            Route::json("GET", "/tmdb/3/discover/movie", 200, &pool),
+            r1,
+            r2,
+        ],
+        &[("ALLOW_EXTERNAL_RANKING", "1")],
+        fast(),
+        true,
+    )
+    .await;
+
+    // Seed >500 permanent rejections so post-500 local exclusion is proven.
+    let mut rejections: Vec<Value> = vec![json!({ "id": 8001, "title": "CANARY_REJECTED_TITLE" })];
+    for i in 1..=503u64 {
+        rejections.push(json!({ "id": 8001 + i, "title": format!("CANARY_REJ_BULK_{i}") }));
+    }
+    rejections.push(json!({ "id": 8505, "title": "CANARY_REJECTED_OVER_500" }));
+    let rej_path = t._dir.path().join("rejections.json");
+    std::fs::write(
+        &rej_path,
+        json!({ "movie": rejections, "tv": [] }).to_string(),
+    )
+    .unwrap();
+
+    // Seed caller likes/dislikes (including renamed-id title match), isolated user, and recent items.
+    let fb_path = t._dir.path().join("feedback.json");
+    let fb = json!({
+        ALICE: {
+            "movie": {
+                "liked": [{ "id": 8101, "title": "The Canary Liked Title" }],
+                "disliked": [
+                    { "id": 8201, "title": "CANARY_DISLIKED_BY_ID" },
+                    { "id": 8202, "title": "The Canary Disliked Title" },
+                ],
+            },
+            "tv": { "liked": [], "disliked": [] },
+        },
+        "bob-isolated-sub": {
+            "movie": {
+                "liked": [{ "id": 8301, "title": "CANARY_BOB_PRIVATE_LIKE" }],
+                "disliked": [],
+            },
+            "tv": { "liked": [], "disliked": [] },
+        },
+    });
+    std::fs::write(&fb_path, fb.to_string()).unwrap();
+    t.st.suggestions.record_shown(
+        ALICE,
+        Kind::Movie,
+        &[item(8401, "The Canary Recent Title", Some(2022), None)],
+    );
+
+    let (status, body) = t.get("/api/suggestions/movie", &[]).await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["source"], "personalized_filled");
+    assert_eq!(body["_diag"]["callCount"], 2);
+    assert_eq!(body["_diag"]["retryAttempted"], true);
+    assert_eq!(body["_diag"]["accepted"], 2);
+    assert_eq!(body["_diag"]["rejectionCount"], 505);
+    assert_eq!(body["_diag"]["libraryCount"], 11);
+    assert_eq!(body["_diag"]["lastCounters"]["droppedAsRejected"], 1);
+    assert_eq!(body["_diag"]["lastCounters"]["droppedAsLibrary"], 1);
+    let returned_ids: Vec<i64> = body["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| i["id"].as_i64().unwrap())
+        .collect();
+    assert_eq!(&returned_ids[..2], &[99100, 99101]);
+    for forbidden_id in [7199, 8001, 8505, 99001, 99002, 99003] {
+        assert!(
+            !returned_ids.contains(&forbidden_id),
+            "leaked id {forbidden_id}"
+        );
+    }
+
+    let calls = t.calls("/anthropic").await;
+    assert_eq!(calls.len(), 2, "expected initial plus retry");
+    for (label, call) in [("initial", &calls[0]), ("retry", &calls[1])] {
+        let wire = call.body.to_string();
+        assert!(wire.contains("TARGET GENRE MIX"), "{label}");
+        assert!(wire.contains("Drama"), "{label}");
+        assert!(wire.contains("Science Fiction"), "{label}");
+        assert!(wire.contains("Public Clean Candidate A"), "{label}");
+        assert!(wire.contains("Public Clean Candidate B"), "{label}");
+        for secret in [
+            "CANARY_",
+            "Canary Owned",
+            "Canary Liked",
+            "Canary Recent",
+            "Canary Disliked",
+            "My Custom Folder",
+            "MODEL_SECRET_REASON",
+            "HOUSEHOLD",
+            "NEVER SUGGEST",
+            "RECENTLY SHOWN",
+            "PRIORITY TASTE",
+            "USER LIKES",
+            "already in the household",
+        ] {
+            assert!(!wire.contains(secret), "{label} leaked {secret:?}: {wire}");
+        }
+    }
+    assert_eq!(
+        calls[1].body["messages"][1]["content"][0]["id"],
+        "toolu_retry_1"
+    );
+    assert_eq!(
+        calls[1].body["messages"][1]["content"][0]["input"],
+        json!({ "picks": [{ "title": "Public Clean Candidate A", "year": 2023 }] })
+    );
+    assert_eq!(
+        calls[1].body["messages"][2]["content"][0]["tool_use_id"],
+        "toolu_retry_1"
+    );
+    let retry_result = calls[1].body["messages"][2]["content"][0]["content"]
+        .as_str()
+        .unwrap()
+        .to_lowercase();
+    for bad in ["library", "owned", "rejected", "canary"] {
+        assert!(
+            !retry_result.contains(bad),
+            "retry tool_result leaked {bad:?}"
+        );
+    }
+
+    // Stored rejections (>500) and feedback stay intact on disk.
+    let stored_rej: Value =
+        serde_json::from_str(&std::fs::read_to_string(&rej_path).unwrap()).unwrap();
+    assert_eq!(stored_rej["movie"].as_array().unwrap().len(), 505);
+    assert_eq!(stored_rej["movie"][504]["id"], 8505);
+    let stored_fb: Value =
+        serde_json::from_str(&std::fs::read_to_string(&fb_path).unwrap()).unwrap();
+    assert_eq!(stored_fb[ALICE]["movie"]["liked"][0]["id"], 8101);
+    assert_eq!(
+        stored_fb[ALICE]["movie"]["disliked"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    assert_eq!(
+        stored_fb["bob-isolated-sub"]["movie"]["liked"][0]["id"],
+        8301
+    );
 }

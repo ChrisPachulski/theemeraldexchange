@@ -4,7 +4,7 @@
 //! unchanged (a gzipped guide stays gzipped, Content-Encoding and all); the
 //! gateway only decides who may reach them.
 //!
-//! Who may use each route, and why, is [`super::policy`]. The tokens it asks
+//! Who may use each route, and why, is `super::policy`. The tokens it asks
 //! for are checked here:
 //!
 //! - stream bytes: a `?t=` (or `?u=` for segments) stream token's signature,

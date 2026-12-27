@@ -79,6 +79,7 @@ export const PICKER_LANGUAGES = [
 
 const PREFS_KEY = 'eex.playback'
 const MEMORY_KEY = 'eex.playback.trackMemory'
+const PICTURE_WAIT_KEY = 'eex.playback.pictureSubtitleWait'
 
 function readRaw(key: string): string | null {
   try {
@@ -151,6 +152,35 @@ function subscribe(listener: () => void): () => void {
  *  a setting (the player's settings popover and the account panel share it). */
 export function usePlaybackPrefs(): PlaybackPrefs {
   return useSyncExternalStore(subscribe, getPlaybackPrefs, () => DEFAULT_PLAYBACK_PREFS)
+}
+
+// ── Per-account picture-subtitle wait opt-in ─────────────────────────
+const pictureWaitListeners = new Set<() => void>()
+const scopeKey = (sub: string | null | undefined) => (typeof sub === 'string' ? sub.trim() : '')
+
+export function getPictureSubtitleWait(accountScope: string | null | undefined): boolean {
+  const scope = scopeKey(accountScope)
+  return scope.length > 0 && parseJson(readRaw(PICTURE_WAIT_KEY))[scope] === true
+}
+
+export function setPictureSubtitleWait(accountScope: string | null | undefined, wait: boolean): void {
+  const scope = scopeKey(accountScope)
+  if (!scope) return
+  const all = parseJson(readRaw(PICTURE_WAIT_KEY))
+  if (wait) all[scope] = true
+  else delete all[scope]
+  writeRaw(PICTURE_WAIT_KEY, JSON.stringify(all))
+  pictureWaitListeners.forEach((l) => l())
+}
+
+const subscribePictureWait = (l: () => void) => {
+  pictureWaitListeners.add(l)
+  return () => pictureWaitListeners.delete(l)
+}
+
+export function usePictureSubtitleWaitPref(accountScope: string | null | undefined): boolean {
+  const scope = scopeKey(accountScope)
+  return useSyncExternalStore(subscribePictureWait, () => getPictureSubtitleWait(scope), () => false)
 }
 
 // ── Per-show subtitle memory ─────────────────────────────────────────

@@ -2,10 +2,12 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   DEFAULT_PLAYBACK_PREFS,
   canonicalLanguage,
+  getPictureSubtitleWait,
   getPlaybackPrefs,
   parsePlaybackPrefs,
   preferredTrackIndex,
   rememberShowSubtitle,
+  setPictureSubtitleWait,
   setPlaybackPrefs,
   showTrackMemory,
   startupSubtitleIndex,
@@ -73,6 +75,31 @@ describe('playback prefs storage', () => {
     expect(showTrackMemory(7)).toEqual({ subtitleLanguage: 'es', subtitleSdh: true })
     rememberShowSubtitle(7, null)
     expect(showTrackMemory(7)).toEqual({ subtitleOff: true })
+  })
+
+  it('persists picture-subtitle wait separately per user sub without changing global prefs', () => {
+    expect(getPictureSubtitleWait('plex:1001')).toBe(false)
+    expect(getPictureSubtitleWait('')).toBe(false)
+    expect(getPictureSubtitleWait(null)).toBe(false)
+
+    setPictureSubtitleWait('plex:1001', true)
+    expect(getPictureSubtitleWait('plex:1001')).toBe(true)
+    expect(getPictureSubtitleWait('plex:2002')).toBe(false)
+    expect(getPlaybackPrefs()).toEqual(DEFAULT_PLAYBACK_PREFS)
+    expect(localStorage.getItem('eex.playback')).toBeNull()
+
+    setPictureSubtitleWait('plex:1001', false)
+    expect(getPictureSubtitleWait('plex:1001')).toBe(false)
+
+    // Blank sub is ignored, and disabled/missing storage degrades safely to false.
+    setPictureSubtitleWait('   ', true)
+    expect(getPictureSubtitleWait('   ')).toBe(false)
+    vi.stubGlobal('localStorage', {
+      getItem: () => { throw new Error('denied') },
+      setItem: () => { throw new Error('denied') },
+    })
+    expect(() => setPictureSubtitleWait('plex:1001', true)).not.toThrow()
+    expect(getPictureSubtitleWait('plex:1001')).toBe(false)
   })
 })
 

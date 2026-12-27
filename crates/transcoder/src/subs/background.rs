@@ -36,7 +36,7 @@ impl Background {
         self.paused.store(paused, Ordering::Release);
     }
 
-    /// Run `cmd` to its end, as [`crate::keyframes::output_within`] does.
+    /// Run `cmd` to its end, as `crate::keyframes::output_within` does.
     /// `limit` counts only the time it was not paused. Dropping the future
     /// kills the child, stopped or not.
     pub async fn output_within(&self, cmd: &mut Command, limit: Duration) -> Option<Output> {

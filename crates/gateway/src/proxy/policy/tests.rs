@@ -163,6 +163,8 @@ const MEDIA: &[(&str, &str, For)] = &[
     ("GET", "/api/media/podcasts/{id}/episodes", For::Members),
     ("GET", "/api/media/subtitles/status", For::Members),
     ("GET", "/api/media/subtitles/coverage", For::Admins),
+    ("GET", "/api/media/subtitles/schedule", For::Admins),
+    ("PUT", "/api/media/subtitles/schedule", For::Admins),
     (
         "GET",
         "/api/media/stream/{kind}/{id}/subtitles",
@@ -188,6 +190,11 @@ const MEDIA: &[(&str, &str, For)] = &[
         "POST",
         "/api/media/subtitles/{kind}/{id}/transcribe",
         For::Admins,
+    ),
+    (
+        "POST",
+        "/api/media/subtitles/{kind}/{id}/prepare-picture",
+        For::RatedTitle,
     ),
     ("GET", "/api/media/markers", For::Members),
     ("PUT", "/api/media/markers", For::Admins),

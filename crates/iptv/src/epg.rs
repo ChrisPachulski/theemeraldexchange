@@ -377,7 +377,7 @@ pub struct WestFeeds {
     pub ids: Vec<String>,
 }
 
-/// Give every catalog "<x>west.us" guide id the East schedule three hours
+/// Give every catalog `"<x>west.us"` guide id the East schedule three hours
 /// later when the provider feed did not deliver it (US West feeds replay East
 /// on Pacific time all year). 2026-10-14 "US: Showtime" carried Showtime West
 /// and the guide had none to compare it against. Copies are `derived = 1` and

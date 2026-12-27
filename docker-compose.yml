@@ -176,10 +176,13 @@ services:
       # recommender container is healthy and its DB has been bootstrapped.
       USE_LOCAL_RECOMMENDER: "${USE_LOCAL_RECOMMENDER:-0}"
       # Operator opt-in for external suggestion ranking. Off by default (0,
-      # empty, or malformed). Setting ALLOW_EXTERNAL_RANKING=1 lets members
-      # save a personal API key and sends household library titles, rejected
-      # titles, member likes, and recently shown suggestions to the external
-      # ranking provider. Local ranking always wins when USE_LOCAL_RECOMMENDER=1.
+      # empty, or malformed). In this source version, ALLOW_EXTERNAL_RANKING=1
+      # lets members save a personal API key while filtering the household
+      # library, rejections, likes, dislikes, and recent titles locally and
+      # sending Anthropic only public candidates with release years and
+      # approximate genre preferences. Configured TMDB and other external
+      # lookups stay separate. Local ranking always wins when
+      # USE_LOCAL_RECOMMENDER=1.
       ALLOW_EXTERNAL_RANKING: "${ALLOW_EXTERNAL_RANKING:-0}"
       RECOMMENDER_URL: "${RECOMMENDER_URL:-http://recommender:8000}"
       RECOMMENDER_EVENT_SECRET: "${RECOMMENDER_EVENT_SECRET:-}"
@@ -701,11 +704,11 @@ services:
       TRANSCODER_WHISPER_THREADS: "${TRANSCODER_WHISPER_THREADS:-2}"
       # Subtitle menu order, the same setting media-core reads.
       TRANSCODER_SUBTITLE_LANGUAGES: "${SUBTITLE_LANGUAGES:-eng}"
-      # A title nobody prepared: read its picture subtitles (forced, and the
-      # first language) while it plays, at this many MB/s, only while the box is
-      # not loaded. 50 is a third of a hard disk. "off" (the default) leaves them
-      # to the nightly pass.
-      TRANSCODER_PLAY_OCR_MBPS: "${TRANSCODER_PLAY_OCR_MBPS:-off}"
+      # First-play picture subtitle OCR for an unprepared title (forced and
+      # first language), paused while the box is loaded. "quick" (the default)
+      # reads small files only (<=32 MiB). Set "off" to disable, or a MB/s
+      # limit (for example 50) for full files.
+      TRANSCODER_PLAY_OCR_MBPS: "${TRANSCODER_PLAY_OCR_MBPS:-quick}"
       # Server-side errors go to the same Glitchtip project as the backend's.
       GLITCHTIP_DSN: "${EEX_TELEMETRY_DSN_INTERNAL:-}"
       RUST_LOG: "${TRANSCODER_LOG:-transcoder=info,tower_http=info}"

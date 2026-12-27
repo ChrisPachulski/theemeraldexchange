@@ -4,7 +4,7 @@
 //! that row is live and its jti is not in `device_token_revocations`.
 //!
 //! The row's `expires_at` is the expiry. It starts 180 days out and slides
-//! forward each time the device is used ([`Renewal`]), so a device is signed
+//! forward each time the device is used (`Renewal`), so a device is signed
 //! out by 180 days of silence or by a revoke, never in the middle of use. The
 //! JWE's own `exp` is only the first deadline: shipped apps cannot swap the
 //! token they hold, so enforcing it would sign out a TV that is used every day.

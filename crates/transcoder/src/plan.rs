@@ -2,7 +2,7 @@
 //! metadata + a client's advertised capabilities that produces the SMALLEST
 //! re-encode satisfying the client.
 //!
-//! The gate is media-core's [`capability::decide`]: when a file direct-plays,
+//! The gate is media-core's `capability::decide`: when a file direct-plays,
 //! the plan is [`TranscodePlan::DirectPlay`] and no ffmpeg ever runs. Only when
 //! `decide()` denies do we compute per-stream operations:
 //!
@@ -18,7 +18,7 @@
 //!   playlist), so it is disabled; image formats were already dropped (libass
 //!   can't render bitmaps). A title transcodes without in-player subs rather
 //!   than not playing at all; selectable subs return via a sidecar `<track>`.
-//!   See [`plan_subtitle`].
+//!   See `plan_subtitle`.
 //!
 //! This is deliberately deterministic: every branch is exercised by a unit
 //! test, and `ffmpeg_args` (in [`crate::args`]) turns a plan into a concrete
@@ -324,7 +324,7 @@ pub enum SubtitleOp {
 /// COMPLETE `subtitles.vtt` beside the session, loaded by the player as a
 /// `<track>`. Decoupled from the segment stream, it reintroduces selectable
 /// subs without the first-segment stall that killed inline extraction (see
-/// [`plan_subtitle`]).
+/// `plan_subtitle`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct SidecarSubtitle {
     /// Absolute source stream index to extract (`-map 0:<index>`).
@@ -603,12 +603,12 @@ fn plan_subtitle(file: &MediaFileRow) -> (SubtitleOp, Option<i64>) {
 /// Choose the best TEXT subtitle track to pre-extract to a sidecar WebVTT, or
 /// `None` when the file carries no text subtitle.
 ///
-/// Selection mirrors the (now dormant) inline picker in [`plan_subtitle`]: a
+/// Selection mirrors the (now dormant) inline picker in `plan_subtitle`: a
 /// FORCED text track wins (foreign-dialogue subs the viewer almost always wants
 /// burned on), else the FIRST text track in probe order. Image subtitles
 /// (PGS/VOBSUB/DVD) are never eligible — WebVTT is text-only, and a bitmap
 /// track can only be shown by compositing onto the video (the dropped burn-in
-/// path) — so they are skipped here exactly as in [`plan_subtitle`].
+/// path) — so they are skipped here exactly as in `plan_subtitle`.
 ///
 /// Pure over the file's probe metadata. The actual extraction command is
 /// [`crate::args::sidecar_vtt_args`]; the one-shot run is wired into the session

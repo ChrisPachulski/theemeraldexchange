@@ -5,9 +5,10 @@
 //! rejections, the caller's likes), builds the household-safety filters, then
 //! serves one of: an explicit `?force=trending`; the local recommender
 //! (USE_LOCAL_RECOMMENDER=1, free); or the BYO-key Claude pipeline (the
-//! caller's stored Anthropic key ranks a TMDB candidate pool, a validator
-//! checks every pick, one retry with the rejections, then a discover/trending
-//! fill). Items are TrendingItem-shaped, tagged with where they can already be
+//! caller's stored Anthropic key ranks a locally pre-screened TMDB candidate
+//! pool using an allowlisted coarse genre profile, a validator checks every
+//! pick locally, one privacy-bounded retry without disclosing rejections or
+//! ownership, then a discover/trending fill). Items are TrendingItem-shaped, tagged with where they can already be
 //! watched (`available_on`), and every response carries a `_diag` and a
 //! Server-Timing header.
 //!
@@ -928,7 +929,7 @@ impl Counters {
 
 pub struct Validated {
     pub accepted: Vec<Item>,
-    /// (title, why), fed back to Claude on the retry.
+    /// Picks dropped during local validation (kept local; never sent to the provider).
     pub rejected: Vec<(String, String)>,
     pub counters: Counters,
 }
@@ -1146,7 +1147,9 @@ async fn nonlocal_path(mut ctx: Ctx<'_>) -> Result<Response, Response> {
         .user(ctx.sub())
         .await
         .map_err(IntoResponse::into_response)?;
-    let liked_raw = feedback.kind(kind).liked.clone();
+    let lists = feedback.kind(kind);
+    let liked_raw = lists.liked.clone();
+    let disliked_raw = lists.disliked.clone();
 
     // Top-5 genres seed the pool; it is fetched alongside the backfills.
     let top_genre_ids = tmdb::genre_ids(kind, &tmdb::top_genre_names(&ctx.library, 5));
@@ -1167,12 +1170,8 @@ async fn nonlocal_path(mut ctx: Ctx<'_>) -> Result<Response, Response> {
     } else {
         ((safe_pool.len() as f64 * 0.8).floor() as usize).max(30)
     };
-    let recent: Vec<IdTitle> = st
-        .suggestions
-        .recently_shown(ctx.sub(), kind)
-        .into_iter()
-        .take(recent_cap)
-        .collect();
+    let recent_all = st.suggestions.recently_shown(ctx.sub(), kind);
+    let recent_count = recent_all.len().min(recent_cap);
     let mut pool_by_title: HashMap<String, Vec<Item>> = HashMap::new();
     for it in &safe_pool {
         pool_by_title
@@ -1185,31 +1184,52 @@ async fn nonlocal_path(mut ctx: Ctx<'_>) -> Result<Response, Response> {
             .get(&normalize_title(&item.title))
             .is_some_and(|v| v.iter().any(|p| p.id == item.id))
     };
-    let blocks = Blocks {
-        library: prompt::build_library_block(kind, &ctx.library, &rejections_titled),
-        priority: prompt::build_priority_taste_block(&ctx.library),
-        likes: prompt::build_user_likes_block(&liked),
-        recently_shown: prompt::build_recently_shown_block(&recent),
-        pool: prompt::build_candidate_pool_block(&safe_pool),
+    let outward_pool: Vec<Item> = {
+        let backfilled_rejected_titles =
+            title_set(rejections_titled.iter().map(|r| r.title.as_str()), false);
+        let liked_ids: HashSet<i64> = liked
+            .iter()
+            .filter_map(|e| i64::try_from(e.id).ok())
+            .collect();
+        let liked_titles = title_set(liked.iter().map(|e| e.title.as_str()), false);
+        let disliked_ids: HashSet<i64> = disliked_raw
+            .iter()
+            .filter_map(|e| i64::try_from(e.id).ok())
+            .collect();
+        let disliked_titles = title_set(disliked_raw.iter().map(|e| e.title.as_str()), false);
+        let recent_ids: HashSet<i64> = recent_all
+            .iter()
+            .filter_map(|e| i64::try_from(e.id).ok())
+            .collect();
+        let recent_titles = title_set(recent_all.iter().map(|e| e.title.as_str()), false);
+        safe_pool
+            .iter()
+            .filter(|it| {
+                !title_matches(&it.title, &backfilled_rejected_titles)
+                    && !liked_ids.contains(&it.id)
+                    && !title_matches(&it.title, &liked_titles)
+                    && !disliked_ids.contains(&it.id)
+                    && !title_matches(&it.title, &disliked_titles)
+                    && !recent_ids.contains(&it.id)
+                    && !title_matches(&it.title, &recent_titles)
+            })
+            .cloned()
+            .collect()
     };
+    let blocks = Blocks::new(
+        prompt::build_coarse_genre_profile(kind, &ctx.library),
+        &outward_pool,
+    );
 
     let model = st.config.suggestions_model.as_str();
     let username = ctx.p.session.username.clone();
     let mut usage_failed = false;
     let salt = prompt::refresh_salt();
-    let hint = (!ctx.library_genres.is_empty()).then(|| {
-        ctx.library_genres
-            .iter()
-            .take(2)
-            .cloned()
-            .collect::<Vec<_>>()
-            .join(" and ")
-    });
     let start = Instant::now();
     let r1: ClaudeResponse = match prompt::call(
         st,
         &key,
-        &prompt::initial_body(model, kind, &blocks, &salt, hint.as_deref()),
+        &prompt::initial_body(model, kind, &blocks, &salt),
     )
     .await
     {
@@ -1246,24 +1266,14 @@ async fn nonlocal_path(mut ctx: Ctx<'_>) -> Result<Response, Response> {
     let mut counters = v1.counters;
     let mut retried = false;
 
-    // Retry once when Claude can act on it: rejections to replace, or an
-    // empty list (truncation, constraints read as unsatisfiable).
-    if let Some(prior) = &r1.tool_use
+    // Retry once when picks were dropped or empty, without disclosing why.
+    if r1.tool_use.is_some()
         && accepted.len() < TARGET_COUNT
         && (!v1.rejected.is_empty() || r1.picks.is_empty())
     {
         retried = true;
         let n_needed = CLAUDE_OVERFETCH.min(TARGET_COUNT - accepted.len() + 4);
-        let body = prompt::retry_body(
-            model,
-            kind,
-            &blocks,
-            prior,
-            &v1.rejected,
-            n_needed,
-            &salt,
-            hint.as_deref(),
-        );
+        let body = prompt::retry_body(model, kind, &blocks, &r1.picks, n_needed, &salt);
         let start = Instant::now();
         match prompt::call(st, &key, &body).await {
             Ok(r2) => {
@@ -1303,7 +1313,6 @@ async fn nonlocal_path(mut ctx: Ctx<'_>) -> Result<Response, Response> {
     let ev = usage::Event::call(ctx.sub(), &username, model, kind, call_count, &total, cost);
     record_usage(&st.usage, &ev, &mut usage_failed).await;
     let dropped = counters.dropped();
-    let recent_count = recent.len();
     let tail = |mut m: Value| {
         if truncated {
             m["claudeTruncated"] = true.into();

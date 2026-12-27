@@ -178,7 +178,7 @@ pub struct Report {
     pub notes: Vec<String>,
 }
 
-/// One user's metrics: [method][metric], None where undefined.
+/// One user's metrics: `[method][metric]`, None where undefined.
 type UserMetrics = [[Option<f64>; 3]; 3];
 
 /// Score one household (None: nothing folded in, the day-one prior) on what

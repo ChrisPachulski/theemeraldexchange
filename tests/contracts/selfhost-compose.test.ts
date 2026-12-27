@@ -22,17 +22,22 @@ function render(file: string, settings: Record<string, string>) {
 
 describe.skipIf(!compose && !process.env.CI)('self-host settings reach the services that read them', () => {
   for (const file of ['docker-compose.one.yml', 'docker-compose.yml']) {
-    it(`${file} keeps picture subtitle work opt-in and metadata corrections in preview`, () => {
+    it(`${file} defaults first-play picture OCR to quick, keeps nightly prep opt-in and metadata corrections in preview`, () => {
       const service = render(file, {})
       expect(service('media-core')).toMatchObject({
         MEDIA_SECOND_READING: 'dry-run', MEDIA_IMAGE_CACHE_MB: '2048', MEDIA_SUBTITLE_WINDOW: '', TZ: 'UTC',
       })
       expect(service('transcoder')).toMatchObject({
-        TRANSCODER_PLAY_OCR_MBPS: 'off', TRANSCODER_HDR_MASTER: '1', TRANSCODER_DV_PASSTHROUGH: '1',
+        TRANSCODER_PLAY_OCR_MBPS: 'quick', TRANSCODER_HDR_MASTER: '1', TRANSCODER_DV_PASSTHROUGH: '1',
       })
       for (const name of ['backend', 'iptv']) {
         expect(service(name)).toMatchObject({ DB_BACKUP_KEEP: '7', DB_BACKUP_CRON: '30 3 * * *' })
       }
+    })
+
+    it(`${file} allows opting out of quick first-play picture OCR with off`, () => {
+      const service = render(file, { TRANSCODER_PLAY_OCR_MBPS: 'off' })
+      expect(service('transcoder').TRANSCODER_PLAY_OCR_MBPS).toBe('off')
     })
 
     it(`${file} routes shared preferences and keeps the model and hardware options services-only`, () => {

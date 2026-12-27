@@ -2,7 +2,7 @@
 //!
 //! At start we run `ffmpeg -hide_banner -encoders` once and parse the output to
 //! learn which H.264 hardware encoders the binary was actually built with. The
-//! configured [`HwEncoder`](crate::args::HwEncoder) is only honored if the
+//! configured [`HwEncoder`] is only honored if the
 //! corresponding encoder is present; otherwise we fall back to `libx264` and
 //! log a warning. The parsing is pure (operates on the captured stdout string)
 //! so it is tested against a fixture, never a live ffmpeg.
@@ -323,7 +323,7 @@ pub(crate) fn reencode_smoke_args(family: HwEncoder, codec: VideoCodec) -> Vec<S
 
 /// Resolve the operator's requested re-encode codecs
 /// (`TRANSCODER_REENCODE_CODECS`, in preference order) against what actually
-/// encodes on `family`, by running [`reencode_smoke_args`] once per codec.
+/// encodes on `family`, by running `reencode_smoke_args` once per codec.
 ///
 /// A codec that fails is dropped with ONE warning here at boot, and every
 /// re-encode that would have used it is H.264 exactly as before the flag.

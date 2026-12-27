@@ -13,8 +13,10 @@
 //!    transcoder keeps partial progress, so a film cut
 //!    off at the end of one night continues the next.
 //!
-//! Off until `MEDIA_SUBTITLE_WINDOW` (`HH:MM-HH:MM`, local time) names the
-//! hours the server may be busy. Never moves or writes a library file.
+//! Off until an admin saves a live window in `media.db` or the inherited
+//! `MEDIA_SUBTITLE_WINDOW` (`HH:MM-HH:MM`, local time) default names the hours
+//! the server may be busy, checked within 60 s and between files. Never moves
+//! or writes a library file.
 
 use std::collections::HashSet;
 use std::path::Path;
@@ -29,6 +31,8 @@ use crate::config::Config;
 use crate::db::Db;
 use crate::lang_gate::whisper_code;
 use crate::models::{AudioTrack, SubtitleTrack};
+
+pub(crate) mod schedule;
 
 /// Bump to prepare every file once more (a better reader or sync check).
 pub const PREP_RULE: i64 = 1;
@@ -74,6 +78,29 @@ fn same(a: &str, b: &str) -> bool {
     matches!((whisper_code(a), whisper_code(b)), (Some(a), Some(b)) if a == b)
 }
 
+/// Whether a transcoder URL is configured for background subtitle scheduling.
+pub(crate) fn transcoder_configured(config: &Config) -> bool {
+    config
+        .transcoder_url
+        .as_deref()
+        .is_some_and(|u| !u.trim().is_empty())
+}
+
+fn parse_hhmm_strict(b: &[u8]) -> Option<NaiveTime> {
+    if b.len() != 5
+        || b[2] != b':'
+        || !b[0].is_ascii_digit()
+        || !b[1].is_ascii_digit()
+        || !b[3].is_ascii_digit()
+        || !b[4].is_ascii_digit()
+    {
+        return None;
+    }
+    let hour = u32::from(b[0] - b'0') * 10 + u32::from(b[1] - b'0');
+    let minute = u32::from(b[3] - b'0') * 10 + u32::from(b[4] - b'0');
+    NaiveTime::from_hms_opt(hour, minute, 0)
+}
+
 /// The hours preparation may run, in local time. May cross midnight.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Window {
@@ -81,13 +108,48 @@ pub struct Window {
     end: NaiveTime,
 }
 
+impl std::fmt::Display for Window {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        use chrono::Timelike;
+        write!(
+            f,
+            "{:02}:{:02}-{:02}:{:02}",
+            self.start.hour(),
+            self.start.minute(),
+            self.end.hour(),
+            self.end.minute()
+        )
+    }
+}
+
 impl Window {
+    /// Strict `HH:MM-HH:MM` (24-hour, two-digit hour and minute, no whitespace,
+    /// distinct endpoints) for API JSON and persisted rows.
+    pub(crate) fn parse_strict(s: &str) -> Option<Self> {
+        let b = s.as_bytes();
+        if b.len() != 11 || b[5] != b'-' {
+            return None;
+        }
+        let start = parse_hhmm_strict(&b[..5])?;
+        let end = parse_hhmm_strict(&b[6..])?;
+        (start != end).then_some(Window { start, end })
+    }
+
     /// `HH:MM-HH:MM`; `None` for anything else, or for an empty window.
     pub fn parse(s: &str) -> Option<Self> {
         let (a, b) = s.trim().split_once('-')?;
-        let time = |t: &str| NaiveTime::parse_from_str(t.trim(), "%H:%M").ok();
-        let (start, end) = (time(a)?, time(b)?);
+        let start = NaiveTime::parse_from_str(a.trim(), "%H:%M").ok()?;
+        let end = NaiveTime::parse_from_str(b.trim(), "%H:%M").ok()?;
         (start != end).then_some(Window { start, end })
+    }
+
+    /// Read `MEDIA_SUBTITLE_WINDOW` without logging on malformed values.
+    pub(crate) fn from_env_silent() -> Option<Self> {
+        let raw = std::env::var("MEDIA_SUBTITLE_WINDOW").unwrap_or_default();
+        if raw.trim().is_empty() {
+            return None;
+        }
+        Self::parse(&raw)
     }
 
     /// The window named by `MEDIA_SUBTITLE_WINDOW`. A value that does not
@@ -106,11 +168,17 @@ impl Window {
 
     /// Time left in the window at `now`, or `None` outside it.
     pub fn remaining(&self, now: NaiveTime) -> Option<Duration> {
-        const DAY: i64 = 24 * 60 * 60;
-        let since = |t: NaiveTime| (now - t).num_seconds().rem_euclid(DAY);
-        let length = (self.end - self.start).num_seconds().rem_euclid(DAY);
-        let into = since(self.start);
-        (into < length).then(|| Duration::from_secs((length - into) as u64))
+        let day = chrono::TimeDelta::days(1);
+        let left = if self.start < self.end {
+            (now >= self.start && now < self.end).then(|| self.end - now)
+        } else if now >= self.start {
+            Some(self.end - now + day)
+        } else if now < self.end {
+            Some(self.end - now)
+        } else {
+            None
+        };
+        left.and_then(|d| d.to_std().ok()).filter(|d| !d.is_zero())
     }
 }
 
@@ -194,7 +262,7 @@ pub enum PrepareFailure {
     /// About this file; recorded and not retried until the file changes.
     File(String),
     /// The transcoder took the file and did not finish: an error of its own, or
-    /// it died. Counted against the file; [`MAX_BROKEN`] in a row end the pass.
+    /// it died. Counted against the file; `MAX_BROKEN` in a row end the pass.
     Broken(String),
     /// The file was replaced meanwhile: the scanner's to index first.
     Changed,
@@ -216,7 +284,14 @@ struct PrepareBody<'a> {
 impl Transcoder {
     /// `None` when no `MEDIA_TRANSCODER_URL` is configured.
     pub fn from_config(config: &Config) -> Option<Self> {
-        let url = config.transcoder_url.as_deref()?.trim_end_matches('/');
+        let url = config
+            .transcoder_url
+            .as_deref()?
+            .trim()
+            .trim_end_matches('/');
+        if url.is_empty() {
+            return None;
+        }
         Some(Transcoder {
             url: format!("{url}/api/transcode/subtitles/prepare"),
             secret: config.internal_principal_secret.clone(),
@@ -517,11 +592,17 @@ async fn store_failure(
 /// Forget the record of every file whose finished tracks the transcoder no
 /// longer holds: its cache is on scratch and can be lost or pruned, and nothing
 /// else would bring the tracks back.
-async fn forget_lost_tracks(
+async fn forget_lost_tracks<F, Fut>(
     db: &Db,
     transcoder: &Transcoder,
     deadline: Instant,
-) -> Result<u64, sqlx::Error> {
+    should_stop: &F,
+    report: &mut PassReport,
+) -> Result<u64, sqlx::Error>
+where
+    F: Fn() -> Fut,
+    Fut: std::future::Future<Output = Option<String>>,
+{
     let rows: Vec<(i64, String)> = sqlx::query_as(
         "SELECT mf.id, mf.path FROM media_subtitle_prep sp \
          JOIN media_files mf ON mf.id = sp.file_id \
@@ -533,8 +614,15 @@ async fn forget_lost_tracks(
     .await?;
     let mut lost = 0;
     for (id, path) in rows {
+        if let Some(reason) = should_stop().await {
+            report.stopped = Some(reason);
+            break;
+        }
         // An absent video says nothing about the cache.
-        if Instant::now() >= deadline || !tokio::fs::try_exists(&path).await.unwrap_or(false) {
+        if Instant::now() >= deadline {
+            break;
+        }
+        if !tokio::fs::try_exists(&path).await.unwrap_or(false) {
             continue;
         }
         match transcoder.holds(&path).await {
@@ -554,7 +642,16 @@ async fn forget_lost_tracks(
 
 /// Forget the record of every file whose neighbouring subtitle files changed,
 /// so this pass prepares it again. Returns how many.
-async fn forget_changed_sidecars(db: &Db) -> Result<u64, sqlx::Error> {
+async fn forget_changed_sidecars<F, Fut>(
+    db: &Db,
+    deadline: Instant,
+    should_stop: &F,
+    report: &mut PassReport,
+) -> Result<u64, sqlx::Error>
+where
+    F: Fn() -> Fut,
+    Fut: std::future::Future<Output = Option<String>>,
+{
     let rows: Vec<(i64, String, String)> = sqlx::query_as(
         "SELECT mf.id, mf.path, sp.sidecars FROM media_subtitle_prep sp \
          JOIN media_files mf ON mf.id = sp.file_id WHERE sp.rule = ?",
@@ -562,25 +659,43 @@ async fn forget_changed_sidecars(db: &Db) -> Result<u64, sqlx::Error> {
     .bind(PREP_RULE)
     .fetch_all(&db.pool)
     .await?;
-    let changed = tokio::task::spawn_blocking(move || {
-        rows.into_iter()
-            // An absent video (an unmounted share) says nothing about them.
-            .filter(|(_, path, was)| {
-                let path = Path::new(path);
-                path.is_file() && sidecar_fingerprint(path) != *was
-            })
-            .map(|(id, _, _)| id)
-            .collect::<Vec<_>>()
-    })
-    .await
-    .unwrap_or_default();
-    for id in &changed {
-        sqlx::query("DELETE FROM media_subtitle_prep WHERE file_id = ?")
-            .bind(id)
-            .execute(&db.pool)
-            .await?;
+    let mut total = 0;
+    let mut iter = rows.into_iter();
+    loop {
+        let batch: Vec<_> = iter.by_ref().take(BATCH as usize).collect();
+        if batch.is_empty() {
+            break;
+        }
+        if let Some(reason) = should_stop().await {
+            report.stopped = Some(reason);
+            break;
+        }
+        if Instant::now() >= deadline {
+            report.stopped = Some("window closed".into());
+            break;
+        }
+        let changed = tokio::task::spawn_blocking(move || {
+            batch
+                .into_iter()
+                // An absent video (an unmounted share) says nothing about them.
+                .filter(|(_, path, was)| {
+                    let path = Path::new(path);
+                    path.is_file() && sidecar_fingerprint(path) != *was
+                })
+                .map(|(id, _, _)| id)
+                .collect::<Vec<_>>()
+        })
+        .await
+        .unwrap_or_default();
+        for id in changed {
+            sqlx::query("DELETE FROM media_subtitle_prep WHERE file_id = ?")
+                .bind(id)
+                .execute(&db.pool)
+                .await?;
+            total += 1;
+        }
     }
-    Ok(changed.len() as u64)
+    Ok(total)
 }
 
 /// What one pass did.
@@ -606,18 +721,46 @@ pub async fn run_pass(
     deadline: Instant,
     scan_poll: Duration,
 ) -> PassReport {
+    run_pass_checked(db, transcoder, scanning, deadline, scan_poll, || async {
+        None
+    })
+    .await
+}
+
+pub(crate) async fn run_pass_checked<F, Fut>(
+    db: &Db,
+    transcoder: &Transcoder,
+    scanning: &AtomicBool,
+    deadline: Instant,
+    scan_poll: Duration,
+    should_stop: F,
+) -> PassReport
+where
+    F: Fn() -> Fut,
+    Fut: std::future::Future<Output = Option<String>>,
+{
     let mut report = PassReport::default();
     let outcome = async {
-        let changed = forget_changed_sidecars(db).await?;
+        if let Some(reason) = should_stop().await {
+            report.stopped = Some(reason);
+            return Ok(());
+        }
+        let changed = forget_changed_sidecars(db, deadline, &should_stop, &mut report).await?;
         if changed > 0 {
             tracing::info!(changed, "subtitle files beside these videos changed");
         }
-        let lost = forget_lost_tracks(db, transcoder, deadline).await?;
+        if report.stopped.is_some() {
+            return Ok(());
+        }
+        let lost = forget_lost_tracks(db, transcoder, deadline, &should_stop, &mut report).await?;
         if lost > 0 {
             tracing::warn!(
                 lost,
                 "prepared subtitles are gone from the transcoder; preparing them again"
             );
+        }
+        if report.stopped.is_some() {
+            return Ok(());
         }
         let unprepared = format!("NOT {CURRENT}");
         let pending = format!("{CURRENT} AND sp.generation = 'pending'");
@@ -630,6 +773,7 @@ pub async fn run_pass(
                 scan_poll,
                 filter,
                 generate,
+                &should_stop,
                 &mut report,
             )
             .await?;
@@ -651,7 +795,7 @@ pub async fn run_pass(
 }
 
 #[allow(clippy::too_many_arguments)]
-async fn run_phase(
+async fn run_phase<F, Fut>(
     db: &Db,
     transcoder: &Transcoder,
     scanning: &AtomicBool,
@@ -659,13 +803,22 @@ async fn run_phase(
     scan_poll: Duration,
     filter: &str,
     generate: bool,
+    should_stop: &F,
     report: &mut PassReport,
-) -> Result<(), sqlx::Error> {
+) -> Result<(), sqlx::Error>
+where
+    F: Fn() -> Fut,
+    Fut: std::future::Future<Output = Option<String>>,
+{
     // Asked for once per pass, whatever the answer: a file that stays a
     // candidate (skipped, or cut off part-way) must not be asked for again.
     let mut seen: HashSet<i64> = HashSet::new();
     let mut broken = 0;
     loop {
+        if let Some(reason) = should_stop().await {
+            report.stopped = Some(reason);
+            return Ok(());
+        }
         let batch: Vec<Candidate> = candidates(db, filter, BATCH + seen.len() as i64)
             .await?
             .into_iter()
@@ -677,7 +830,20 @@ async fn run_phase(
         for file in batch {
             seen.insert(file.id);
             while scanning.load(Ordering::SeqCst) {
+                if let Some(reason) = should_stop().await {
+                    report.stopped = Some(reason);
+                    return Ok(());
+                }
+                let left = deadline.saturating_duration_since(Instant::now());
+                if left.is_zero() || (generate && left < MIN_GENERATE) {
+                    report.stopped = Some("window closed".into());
+                    return Ok(());
+                }
                 tokio::time::sleep(scan_poll).await;
+            }
+            if let Some(reason) = should_stop().await {
+                report.stopped = Some(reason);
+                return Ok(());
             }
             let left = deadline.saturating_duration_since(Instant::now());
             if left.is_zero() || (generate && left < MIN_GENERATE) {
@@ -894,6 +1060,21 @@ mod tests {
         let early = Window::parse(" 01:00 - 07:00 ").unwrap();
         assert_eq!(early.remaining(at(0, 59)), None);
         assert_eq!(early.remaining(at(6, 59)), Some(Duration::from_secs(60)));
+        assert_eq!(
+            early.remaining(NaiveTime::from_hms_milli_opt(6, 59, 59, 500).unwrap()),
+            Some(Duration::from_millis(500))
+        );
+        // Env parsing keeps chrono's unpadded compatibility; Display pads to HH:MM.
+        assert_eq!(
+            Window::parse("1:00-7:00").unwrap().to_string(),
+            "01:00-07:00"
+        );
+        let midnight = Window::parse("23:59-00:00").unwrap();
+        assert_eq!(
+            midnight.remaining(at(23, 59)),
+            Some(Duration::from_secs(60))
+        );
+        assert_eq!(midnight.remaining(at(0, 0)), None);
         for bad in ["", "on", "1-7", "25:00-07:00", "02:00-02:00"] {
             assert_eq!(Window::parse(bad), None, "{bad}");
         }
@@ -922,6 +1103,11 @@ mod tests {
 
     type Answers = HashMap<String, Vec<(u16, Value)>>;
 
+    type Gate = (
+        tokio::sync::oneshot::Sender<String>,
+        tokio::sync::oneshot::Receiver<()>,
+    );
+
     /// Answers per path; records `(file name, generate)`. A status of 0 drops
     /// the connection without an answer.
     #[derive(Clone, Default)]
@@ -929,6 +1115,7 @@ mod tests {
         lost: Arc<Mutex<HashSet<String>>>,
         answers: Arc<Mutex<Answers>>,
         asked: Arc<Mutex<Vec<(String, bool)>>>,
+        gate: Arc<Mutex<Option<Gate>>>,
     }
 
     impl Mock {
@@ -938,6 +1125,17 @@ mod tests {
         }
         fn take_asked(&self) -> Vec<(String, bool)> {
             std::mem::take(&mut self.asked.lock().unwrap())
+        }
+        fn arm_gate(
+            &self,
+        ) -> (
+            tokio::sync::oneshot::Receiver<String>,
+            tokio::sync::oneshot::Sender<()>,
+        ) {
+            let (asked_tx, asked_rx) = tokio::sync::oneshot::channel();
+            let (resume_tx, resume_rx) = tokio::sync::oneshot::channel();
+            *self.gate.lock().unwrap() = Some((asked_tx, resume_rx));
+            (asked_rx, resume_tx)
         }
     }
 
@@ -955,6 +1153,11 @@ mod tests {
             .unwrap()
             .push((name.clone(), body["generate"].as_bool().unwrap()));
         assert!(body["budget_secs"].is_u64(), "every request ends in time");
+        let gate = mock.gate.lock().unwrap().take();
+        if let Some((asked_tx, resume_rx)) = gate {
+            let _ = asked_tx.send(name.clone());
+            let _ = resume_rx.await;
+        }
         let mut answers = mock.answers.lock().unwrap();
         let queue = answers.get_mut(&name).expect("an unexpected file");
         let (status, body) = if queue.len() > 1 {
@@ -1350,5 +1553,143 @@ mod tests {
             (4, 1, 2, 1)
         );
         assert_eq!((c.prepared, c.offset_ms_median), (0, None));
+    }
+
+    #[tokio::test]
+    async fn scheduled_pass_finishes_current_file_and_stops_between_files_on_off_or_change() {
+        let b = bench().await;
+        let first_id = b.movie("first.mkv", json!([])).await;
+        let second_id = b.movie("second.mkv", json!([])).await;
+        let full = json!({ "tracks": [track("embedded", false, true, verified(0))] });
+        b.mock.answer("first.mkv", 200, full.clone());
+        b.mock.answer("second.mkv", 200, full);
+
+        let initial_window = Window::parse_strict("23:17-06:01").unwrap();
+        let changed_window = Window::parse_strict("01:00-05:00").unwrap();
+        let inside = NaiveTime::from_hms_opt(23, 30, 0).unwrap();
+        let scanning = AtomicBool::new(false);
+
+        // Turn schedule off while the first candidate (second.mkv, newest id) is in flight.
+        schedule::save_setting(
+            &b.db,
+            schedule::ScheduleSetting::Window {
+                window: initial_window,
+            },
+        )
+        .await
+        .unwrap();
+        let (asked_rx, resume_tx) = b.mock.arm_gate();
+        let pass_fut = run_pass_checked(
+            &b.db,
+            &b.transcoder,
+            &scanning,
+            Instant::now() + NIGHT,
+            Duration::from_millis(1),
+            || schedule::check_pass_schedule(&b.db, initial_window, None, inside),
+        );
+        let flip_fut = async {
+            assert_eq!(asked_rx.await.unwrap(), "second.mkv");
+            schedule::save_setting(&b.db, schedule::ScheduleSetting::Off {})
+                .await
+                .unwrap();
+            let _ = resume_tx.send(());
+        };
+        let (report, ()) = tokio::time::timeout(Duration::from_secs(5), async {
+            tokio::join!(pass_fut, flip_fut)
+        })
+        .await
+        .expect("off-mid-pass must settle");
+        assert_eq!(report.prepared, 1);
+        assert_eq!(report.stopped.as_deref(), Some("schedule disabled"));
+        assert_eq!(b.mock.take_asked(), vec![("second.mkv".into(), false)]);
+        assert_eq!(b.generation(second_id).await.as_deref(), Some("none"));
+        assert_eq!(b.generation(first_id).await, None);
+
+        // Change window while next file is in flight.
+        let third_id = b.movie("third.mkv", json!([])).await;
+        b.mock.answer(
+            "third.mkv",
+            200,
+            json!({ "tracks": [track("embedded", false, true, verified(0))] }),
+        );
+        schedule::save_setting(
+            &b.db,
+            schedule::ScheduleSetting::Window {
+                window: initial_window,
+            },
+        )
+        .await
+        .unwrap();
+        let (asked_rx, resume_tx) = b.mock.arm_gate();
+        let pass_fut = run_pass_checked(
+            &b.db,
+            &b.transcoder,
+            &scanning,
+            Instant::now() + NIGHT,
+            Duration::from_millis(1),
+            || schedule::check_pass_schedule(&b.db, initial_window, None, inside),
+        );
+        let change_fut = async {
+            assert_eq!(asked_rx.await.unwrap(), "third.mkv");
+            schedule::save_setting(
+                &b.db,
+                schedule::ScheduleSetting::Window {
+                    window: changed_window,
+                },
+            )
+            .await
+            .unwrap();
+            let _ = resume_tx.send(());
+        };
+        let (report, ()) = tokio::time::timeout(Duration::from_secs(5), async {
+            tokio::join!(pass_fut, change_fut)
+        })
+        .await
+        .expect("change-mid-pass must settle");
+        assert_eq!(report.prepared, 1);
+        assert_eq!(report.stopped.as_deref(), Some("schedule changed"));
+        assert_eq!(b.mock.take_asked(), vec![("third.mkv".into(), false)]);
+        assert_eq!(b.generation(third_id).await.as_deref(), Some("none"));
+        assert_eq!(b.generation(first_id).await, None);
+    }
+
+    #[tokio::test]
+    async fn scheduled_pass_exits_scanning_pause_when_disabled() {
+        let b = bench().await;
+        b.movie("paused.mkv", json!([])).await;
+        b.mock.answer("paused.mkv", 200, json!({ "tracks": [] }));
+
+        let window = Window::parse_strict("23:17-06:01").unwrap();
+        let inside = NaiveTime::from_hms_opt(23, 30, 0).unwrap();
+        schedule::save_setting(&b.db, schedule::ScheduleSetting::Window { window })
+            .await
+            .unwrap();
+
+        let scanning = AtomicBool::new(true);
+        let checks = std::sync::atomic::AtomicUsize::new(0);
+        let (db, checks_ref) = (&b.db, &checks);
+        let report = tokio::time::timeout(
+            Duration::from_secs(2),
+            run_pass_checked(
+                db,
+                &b.transcoder,
+                &scanning,
+                Instant::now() + NIGHT,
+                Duration::from_millis(1),
+                move || async move {
+                    if checks_ref.fetch_add(1, Ordering::SeqCst) == 3 {
+                        schedule::save_setting(db, schedule::ScheduleSetting::Off {})
+                            .await
+                            .unwrap();
+                    }
+                    schedule::check_pass_schedule(db, window, None, inside).await
+                },
+            ),
+        )
+        .await
+        .expect("scanning pause must exit once schedule is turned off");
+        assert!(checks.load(Ordering::SeqCst) >= 4);
+        assert_eq!(report.stopped.as_deref(), Some("schedule disabled"));
+        assert!(b.mock.take_asked().is_empty());
     }
 }

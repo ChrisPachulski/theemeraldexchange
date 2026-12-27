@@ -15,7 +15,7 @@
 //! One member's judgments (whoever has judged most) are replayed with
 //! `rolling-eval`'s engine: at each cutoff a config ranks what was judged or
 //! added after it, knowing only what came before. The candidates are a fixed
-//! list of single moves from the active config ([`candidates`]):
+//! list of single moves from the active config (`candidates`):
 //!
 //! | name            | move                                              | judged by |
 //! |-----------------|---------------------------------------------------|-----------|
@@ -34,7 +34,7 @@
 //!
 //! Try enough configs on the same few dozen judgments and one will look
 //! better by luck; look again every night and it will happen sooner or later.
-//! Three things keep that rate at or below [`decide::FALSE_WIN_RATE`] (5%) for
+//! Three things keep that rate at or below `decide::FALSE_WIN_RATE` (5%) for
 //! the whole life of an active config, not per night:
 //!
 //! 1. **Search and confirmation never share a title's judgment.** The search
@@ -57,7 +57,7 @@
 //! A candidate is recommended only when the whole interval of its gain, at
 //! that level, lies above zero, the gain is at least 0.01, and the other
 //! metric did not get significantly worse. The interval is the widest of four
-//! bootstrap intervals (see [`decide`]). At these sample sizes only large
+//! bootstrap intervals (see `decide`). At these sample sizes only large
 //! gains can pass: "cannot tell" is the expected answer, not a failure.
 //!
 //! Limits: the replay inherits rolling-eval's (today's catalog; judgments the
@@ -72,7 +72,7 @@
 //! each strip in which one arm drew more engagement is a win for it. If the
 //! arms are equally good that is a fair coin, whatever came before. The report
 //! shows a 95% *confidence sequence* for the challenger's share of the decided
-//! strips ([`decide::win_share`]): an anytime-valid rule, so it may be read
+//! strips (`decide::win_share`): an anytime-valid rule, so it may be read
 //! every day and the trial stopped the day the interval leaves one half. The
 //! plain 95% intervals printed beside it are for one look only.
 //!

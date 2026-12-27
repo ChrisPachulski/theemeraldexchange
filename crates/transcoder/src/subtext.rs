@@ -8,7 +8,7 @@
 //! streams and writes each as ASS, the one text format that keeps every
 //! track's style names (they tell signs and songs from dialogue). No audio or
 //! video is decoded, but a Matroska file interleaves subtitles with the film,
-//! so the whole file is read, at most [`READ_RATE`] times playing speed. One
+//! so the whole file is read, at most `READ_RATE` times playing speed. One
 //! request at a time, and none while a session is transcoding or the box is
 //! loaded; a session that starts meanwhile stops the reading. All three
 //! answer 503 with a reason from [`media_core::moments::NOT_NOW`].

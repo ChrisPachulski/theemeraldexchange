@@ -11,8 +11,8 @@
 //! Warm holds never compete. They are [`Purpose::Warm`] leases, which the pool
 //! gives to any viewer or recording that needs a tuner, within the same call.
 //! Here they only ever take tuners nobody holds, leave one free while a
-//! recording is about to start ([`RECORDING_SOON`]), and stay away from a
-//! device for [`BACK_OFF`] after it says another app has its tuners.
+//! recording is about to start (`RECORDING_SOON`), and stay away from a
+//! device for `BACK_OFF` after it says another app has its tuners.
 
 use std::collections::HashMap;
 use std::time::Duration;

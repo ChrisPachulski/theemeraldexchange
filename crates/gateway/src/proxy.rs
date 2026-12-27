@@ -2,11 +2,11 @@
 //! /api/transcode (transcoder HLS), /api/iptv and /api/dvr (the iptv
 //! service).
 //!
-//! Every request takes the same steps. [`path::resolve`] decodes the path
+//! Every request takes the same steps. `path::resolve` decodes the path
 //! once and matches it against the service's own route table (no match is a
-//! 404 that authenticates, mints and sends nothing); [`gate`] looks up the
-//! caller; [`policy`] decides, from one policy per route; and
-//! [`Proxy::send`], the one forwarder, takes only the [`policy::Cleared`]
+//! 404 that authenticates, mints and sends nothing); `gate` looks up the
+//! caller; `policy` decides, from one policy per route; and
+//! [`Proxy::send`], the one forwarder, takes only the `policy::Cleared`
 //! that decision makes and sends the path it was made on: request headers
 //! from an allowlist plus an internal principal, a time-to-first-byte deadline only (a byte stream then runs as
 //! long as the viewer watches), redirects never followed, and the response

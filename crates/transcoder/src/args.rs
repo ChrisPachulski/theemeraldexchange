@@ -245,11 +245,11 @@ fn env_rate_ratios() -> CodecRateRatios {
 /// height, source average kbps, client cap kbps)` to `(-b:v, -maxrate,
 /// -bufsize)` in kbps.
 ///
-/// H.264 is the measured ladder ([`h264_bitrate_kbps`], capped by the source's
+/// H.264 is the measured ladder (`h264_bitrate_kbps`, capped by the source's
 /// own average). HEVC and AV1 take that same H.264 target times a named,
 /// UNMEASURED ratio (`ratios`; defaults 0.70 / 0.60) so the stream carries the
 /// quality the H.264 re-encode would have had at fewer bits. The client cap
-/// then bounds the peak identically for every codec (see [`rate_envelope`]).
+/// then bounds the peak identically for every codec (see `rate_envelope`).
 /// Offline SVT-AV1 uses the peak and buffer with a quality target instead
 /// of the first value.
 pub fn rate_control(
@@ -492,10 +492,10 @@ pub struct ArgSpec<'a> {
     pub start_secs: u64,
     /// Source time (seconds) of the keyframe a copy-remux resume must start
     /// on; `None` for everything else. When set it replaces `start_secs` as
-    /// the seek (see [`COPY_SEEK_BACKOFF_SECS`]).
+    /// the seek (see `COPY_SEEK_BACKOFF_SECS`).
     pub keyframe_secs: Option<f64>,
     /// Give copied video packets that reach the muxer without a timestamp one
-    /// (see [`FILL_MISSING_VIDEO_TS`]). Off unless a first attempt died
+    /// (see `FILL_MISSING_VIDEO_TS`). Off unless a first attempt died
     /// having written only an empty segment.
     pub fill_missing_ts: bool,
     /// Selected HW encoder family.
@@ -510,7 +510,7 @@ pub struct ArgSpec<'a> {
     pub source_codec: Option<&'a str>,
     /// The session's media kind (`movie`/`episode`/…). Drives the HLS endlist
     /// semantics: live kinds keep `omit_endlist`, finite VOD gets
-    /// `EXT-X-ENDLIST` on clean EOF (see [`is_live_media_kind`]).
+    /// `EXT-X-ENDLIST` on clean EOF (see `is_live_media_kind`).
     pub media_kind: &'a str,
     /// First segment number for this invocation (`-start_number`). 0 for a
     /// fresh session; a supervisor respawn passes the next number after the
@@ -520,16 +520,16 @@ pub struct ArgSpec<'a> {
     /// onto new media.
     pub start_number: u64,
     /// Whole-container average bitrate of the SOURCE (kbps), when known. Caps
-    /// the re-encode bitrate ladder (see [`h264_bitrate_kbps`]); `None` leaves
+    /// the re-encode bitrate ladder (see `h264_bitrate_kbps`); `None` leaves
     /// the ladder uncapped.
     pub source_avg_kbps: Option<u32>,
     /// The client's bitrate cap (kbps) from the grant, when it sent one. Caps
-    /// a video re-encode's peak (see [`h264_rate_control`]); `None` (every
+    /// a video re-encode's peak (see `h264_rate_control`); `None` (every
     /// client that sends no cap) leaves the ladder exactly as it was.
     pub client_max_kbps: Option<u32>,
     /// The source picture is KNOWN to have an odd width or height (probed at
     /// spawn for a video re-encode). Only then does an unscaled re-encode get
-    /// the even-dimension handling (see [`EVEN_CROP_FILTER`]); `false`, which
+    /// the even-dimension handling (see `EVEN_CROP_FILTER`); `false`, which
     /// includes "not probed", leaves every argv exactly as it was.
     pub source_odd_size: bool,
     /// Milliseconds added to `start_secs`. Only a damage repair sets it: the
@@ -1294,7 +1294,7 @@ pub(crate) fn push_room_filters(
 /// a second), no HLS muxer, no video or audio. The player loads the result as a
 /// `<track>`, fully decoupled from the segment stream — which is exactly why
 /// inline extraction (which held the first HLS segment open ~9s under `-re`,
-/// grey-boxing the player at 0:00) was removed. See [`crate::plan::plan_subtitle`]
+/// grey-boxing the player at 0:00) was removed. See `crate::plan::plan_subtitle`
 /// for that history and [`crate::plan::plan_sidecar_subtitle`] for the selector.
 ///
 /// * `input` — absolute source path (same file the live transcode reads).

@@ -12,7 +12,7 @@
 //! (mtime, size), and by the subtitle stream index, on the durable scratch disk.
 //!
 //! Two entry kinds share the directory. The original one holds ONE stream's
-//! cues (`<hash(path, index)>.json`, [`load`] / [`store`]); nothing writes it
+//! cues (`<hash(path, index)>.json`, [`load`] / `store`); nothing writes it
 //! any more, but entries on disk stay readable so a title cached before the
 //! multi-track work keeps its subtitle on the next play. The current one holds
 //! the file's whole [`Manifest`] (`m<hash(path)>.json`, [`load_manifest`] /
