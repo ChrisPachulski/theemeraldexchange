@@ -7,7 +7,7 @@ import { spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import { dirname, resolve, join } from 'node:path'
 import {
-  chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync,
+  chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync,
   writeFileSync,
 } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -380,6 +380,129 @@ describe('install.sh: automatic updates', () => {
     for (const f of ['docker-compose.yml', 'docker-compose.one.yml'])
       expect(readFileSync(join(repo, 'selfhost', f), 'utf8'), f).not.toContain('docker.sock')
   })
+
+  it.each(['one', 'services'])('creates a private .updater folder before starting the updater (%s)', (bundle) => {
+    const b = box()
+    b.tool('docker', `#!/bin/sh
+case "$*" in
+  *"docker-compose.updater.yml"*"up -d")
+    if [ -L .updater ] || [ ! -d .updater ]; then
+      echo "updater-dir-before-up=missing" >> "$STUB/calls"
+      exit 1
+    fi
+    mode=$(ls -ld .updater | awk '{print $1}')
+    echo "updater-dir-before-up=$mode" >> "$STUB/calls"
+    ;;
+esac
+exec "$STUB/docker" "$@"
+`)
+    const r = b.run({ ...signed(), EMERALD_BUNDLE: bundle })
+    expect(r.code).toBe(0)
+    expect(r.out).toContain('Automatic updates are on')
+    expect(b.calls()).toMatch(/^updater-dir-before-up=drwx------[@+.]?\n.*docker-compose\.updater\.yml -p emerald-updater up -d$/m)
+    expect(lstatSync(join(b.server, '.updater')).isDirectory()).toBe(true)
+    expect((statSync(join(b.server, '.updater')).mode & 0o777).toString(8)).toBe('700')
+  })
+
+  it('preserves a preexisting regular .updater folder, its contents, and its mode', () => {
+    const b = box()
+    mkdirSync(join(b.server, '.updater'))
+    writeFileSync(join(b.server, '.updater/state.json'), '{"schema":1}\n')
+    chmodSync(join(b.server, '.updater'), 0o750)
+    const r = b.run(signed())
+    expect(r.code).toBe(0)
+    expect(r.out).toContain('Automatic updates are on')
+    expect(b.calls()).toMatch(updaterUp)
+    expect(readFileSync(join(b.server, '.updater/state.json'), 'utf8')).toBe('{"schema":1}\n')
+    expect((statSync(join(b.server, '.updater')).mode & 0o777).toString(8)).toBe('750')
+  })
+
+  it.each(['symlink-dir', 'dangling-symlink', 'file'])('refuses unsafe .updater (%s) without starting the updater or touching it', (kind) => {
+    const b = box()
+    if (kind === 'symlink-dir') {
+      const target = join(b.server, 'outside-state')
+      mkdirSync(target)
+      writeFileSync(join(target, 'keep.txt'), 'kept\n')
+      symlinkSync(target, join(b.server, '.updater'))
+    } else if (kind === 'dangling-symlink') {
+      symlinkSync(join(b.server, 'does-not-exist'), join(b.server, '.updater'))
+    } else {
+      b.write('.updater', 'not-a-dir\n')
+    }
+    const r = b.run(signed())
+    expect(r.code).toBe(0)
+    expect(r.out).toContain('is running. Open:')
+    expect(r.out).not.toContain('Automatic updates are on')
+    expect(r.out).toContain('Automatic updates were not started because .updater')
+    expect(b.calls()).not.toMatch(updaterUp)
+    expect(b.calls()).not.toContain('updater selftest')
+    if (kind === 'file') {
+      expect(r.out).toContain('not a folder')
+      expect(readFileSync(join(b.server, '.updater'), 'utf8')).toBe('not-a-dir\n')
+    } else {
+      expect(r.out).toContain('symbolic link')
+      expect(lstatSync(join(b.server, '.updater')).isSymbolicLink()).toBe(true)
+      if (kind === 'symlink-dir') expect(readFileSync(join(b.server, 'outside-state/keep.txt'), 'utf8')).toBe('kept\n')
+    }
+  })
+
+  it('reports a distinct failure when .updater cannot be created and leaves the server running', () => {
+    const b = box()
+    b.tool('mkdir', `#!/bin/sh
+for a; do
+  if [ "$a" = .updater ]; then exit 1; fi
+done
+for m in /bin/mkdir /usr/bin/mkdir; do
+  [ -x "$m" ] && exec "$m" "$@"
+done
+exit 1
+`)
+    const r = b.run(signed())
+    expect(r.code).toBe(0)
+    expect(r.out).toContain('is running. Open:')
+    expect(r.out).not.toContain('Automatic updates are on')
+    expect(r.out).toContain('the .updater folder could not be created')
+    expect(b.has('.updater')).toBe(false)
+    expect(b.calls()).not.toMatch(updaterUp)
+  })
+
+  it('leaves no .updater folder when updates are off, unavailable, remote, or setup fails', () => {
+    const off = box()
+    expect(off.run({ ...signed(), EMERALD_UPDATES: 'off' }).code).toBe(0)
+    expect(off.has('.updater')).toBe(false)
+
+    const unsigned = box()
+    const src = signed().EMERALD_SOURCE
+    rmSync(join(src, 'release-signing.pub'))
+    expect(unsigned.run({ EMERALD_SOURCE: src }).code).toBe(0)
+    expect(unsigned.has('.updater')).toBe(false)
+
+    const remote = box()
+    expect(remote.run({ ...signed(), DOCKER_HOST: 'tcp://nas:2375' }).code).toBe(0)
+    expect(remote.has('.updater')).toBe(false)
+
+    const noKey = box()
+    noKey.flag('no-key')
+    expect(noKey.run(signed()).code).toBe(0)
+    expect(noKey.has('.updater')).toBe(false)
+
+    const broken = box()
+    broken.flag('broken-updater')
+    expect(broken.run(signed()).code).toBe(0)
+    expect(broken.has('.updater')).toBe(false)
+
+    const upFails = box()
+    upFails.tool('docker', `#!/bin/sh
+case "$*" in
+  *"docker-compose.updater.yml"*"up -d") exit 1 ;;
+esac
+exec "$STUB/docker" "$@"
+`)
+    const upRes = upFails.run(signed())
+    expect(upRes.code).toBe(0)
+    expect(upRes.out).not.toContain('Automatic updates are on')
+    expect(upFails.has('.updater')).toBe(false)
+  })
 })
 
 describe('install.sh: which bundle', () => {
@@ -555,6 +678,30 @@ cp "$BUNDLE/$(basename "$out" .part)" "$out"
     expect(b.has('compose.sh')).toBe(true)
     expect(r.out).toContain('sh compose.sh -f docker-compose.one.yml exec emerald')
     expect(b.calls()).toContain('docker/compose-bin')
+  })
+
+  it('passes portable bounded retry flags to curl while keeping atomic .part writes', () => {
+    const b = box()
+    b.tool('curl', `#!/bin/sh
+echo "curl $*" >> "$STUB/calls"
+p=""
+for a; do
+  case "$p" in -o) out=$a ;; esac
+  p=$a
+done
+cp "$BUNDLE/$(basename "$out" .part)" "$out" 2>/dev/null || exit 1
+printf 200
+`)
+    const r = b.run({ EMERALD_SOURCE: '' })
+    expect(r.code).toBe(0)
+    const curlCall = b.calls().split('\n').find((l) => l.startsWith('curl ')) ?? ''
+    expect(curlCall).toContain('-fsSL')
+    expect(curlCall).toContain('--connect-timeout 15')
+    expect(curlCall).toContain('--max-time 60')
+    expect(curlCall).toContain('--retry 4')
+    expect(curlCall).toContain('--retry-max-time 30')
+    expect(curlCall).toContain('-o docker-compose.one.yml.part')
+    expect(curlCall).not.toContain('--retry-all-errors')
   })
 
   it('a folder that is not there is refused, not created', () => {

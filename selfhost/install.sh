@@ -80,7 +80,7 @@ fetch() {
   if [ -n "${EMERALD_SOURCE:-}" ]; then
     cp "$EMERALD_SOURCE/$1" "$1.part"
   elif command -v curl >/dev/null 2>&1; then
-    http_code=$(curl -fsSL -w '%{http_code}' "$RAW/${1#.}" -o "$1.part") || download_failed "$1" "$http_code"
+    http_code=$(curl -fsSL --connect-timeout 15 --max-time 60 --retry 4 --retry-max-time 30 -w '%{http_code}' "$RAW/${1#.}" -o "$1.part") || download_failed "$1" "$http_code"
   elif command -v wget >/dev/null 2>&1; then
     response=$(wget -S -O "$1.part" "$RAW/${1#.}" 2>&1) || {
       case "$response" in
@@ -601,6 +601,19 @@ upd() (
 upd_later="Automatic updates could not be set up just now; the server itself is fine.
 To try again, run this installer again."
 
+check_updater_state_dir() {
+  if [ -L .updater ]; then
+    echo "Automatic updates were not started because .updater is a symbolic link. The server itself is fine.
+Move or remove .updater, then run this installer again."
+    return 1
+  fi
+  if [ -e .updater ] && [ ! -d .updater ]; then
+    echo "Automatic updates were not started because .updater exists and is not a folder. The server itself is fine.
+Move or remove .updater, then run this installer again."
+    return 1
+  fi
+}
+
 set_up_updates() { # prints what to tell the household; the last line only
   for key in EMERALD_IMAGE EMERALD_REGISTRY EMERALD_TAG; do
     if [ -n "$(env_get $key)" ]; then
@@ -625,6 +638,7 @@ set_up_updates() { # prints what to tell the household; the last line only
     unix://*) [ "$(uname -s)" = Darwin ] || env_set EMERALD_DOCKER_SOCK "${sock#unix://}" ;;
     *) echo "Automatic updates are off: Docker runs on another machine."; return ;;
   esac
+  check_updater_state_dir || return 0
   env_set EMERALD_DIR "$(pwd)"
   # For "a quiet hour": the container does not know the local time.
   env_set EMERALD_UTC_OFFSET "$(date +%z)"
@@ -635,7 +649,23 @@ set_up_updates() { # prints what to tell the household; the last line only
   fi
   rc=0; upd 90 run --rm -T updater selftest >/dev/null 2>&1 || rc=$?
   if [ "$rc" = 4 ]; then echo "Automatic updates are off: this release is not signed yet."; return; fi
-  if [ "$rc" != 0 ] || ! upd 120 up -d >/dev/null 2>&1; then echo "$upd_later"; return; fi
+  if [ "$rc" != 0 ]; then echo "$upd_later"; return; fi
+  # Pre-create .updater as the invoking user (umask 077 -> 0700) before the
+  # root updater starts, so the user owns the state folder and can maintain it.
+  check_updater_state_dir || return 0
+  created_updater_dir=0
+  if [ ! -d .updater ]; then
+    if ! mkdir .updater 2>/dev/null; then
+      echo "Automatic updates were not started because the .updater folder could not be created. The server itself is fine.
+Check folder permissions and free disk space, then run this installer again."
+      return
+    fi
+    created_updater_dir=1
+  fi
+  if ! upd 120 up -d >/dev/null 2>&1; then
+    if [ "$created_updater_dir" = 1 ]; then rmdir .updater 2>/dev/null || true; fi
+    echo "$upd_later"; return
+  fi
   echo "Automatic updates are on. Updates normally wait for quiet hours with nobody
 watching or recording. After 3 days behind, any idle hour works.
 After 7 days behind, an update during quiet hours can interrupt playback or recording.

@@ -50,10 +50,18 @@ for f in release-manifest.json release-manifest.json.sig install.sh; do
   matches "$f" "$work/$f"
 done
 
-# Same command as the README. No EMERALD_SOURCE, pre-seeded files or image
-# overrides. Keep the disposable server's claim code out of the workflow log.
-curl -fsSL https://raw.githubusercontent.com/ChrisPachulski/theemeraldexchange/main/selfhost/install.sh |
-  sh -s -- "$work/media" >"$work/install.log"
+# Same public bootstrap as the README, downloaded completely to a private file
+# before running once. No EMERALD_SOURCE, pre-seeded files or image overrides.
+# Keep the disposable server's claim code out of the workflow log.
+bootstrap=$(mktemp "$work/main-install.XXXXXX")
+curl -fsSL --retry 4 --retry-all-errors --max-time 60 \
+  https://raw.githubusercontent.com/ChrisPachulski/theemeraldexchange/main/selfhost/install.sh \
+  -o "$bootstrap"
+[[ -s "$bootstrap" ]] || {
+  echo "Public main bootstrap script download was empty" >&2
+  exit 1
+}
+sh -s -- "$work/media" <"$bootstrap" >"$work/install.log"
 matches env.example .env.example
 for f in "$file" docker-compose.updater.yml release-signing.pub; do matches "$f" "$f"; done
 if [[ "$bundle" == services ]]; then matches tailscale-serve.json tailscale-serve.json; fi
