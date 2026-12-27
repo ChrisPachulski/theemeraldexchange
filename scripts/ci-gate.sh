@@ -60,25 +60,31 @@ fi
 # again only when a check names a run it does not hold. Asking on every poll
 # doubled the calls: 52 in one full wait, so the next deploy in the same hour
 # hit the 60 req/h limit and could not get a verdict.
-wf_cache="$(mktemp)"
-trap 'rm -f "$wf_cache"' EXIT
+tmp_dir="$(mktemp -d)"
+wf_cache="$tmp_dir/wf.json"
+checks_file="$tmp_dir/checks.json"
+: > "$wf_cache"
+trap 'rm -rf -- "$tmp_dir"' EXIT
 verdict() {
-  local checks id
-  checks=$(curl -fsS -H 'Accept: application/vnd.github+json' \
-    "$api/repos/$repo/commits/$sha/check-runs?per_page=100") || return 1
-  for id in $(grep -oE '/actions/runs/[0-9]+' <<<"$checks" | grep -oE '[0-9]+' | sort -u || true); do
-    grep -Eq "\"id\": ?${id}[,}]" "$wf_cache" && continue
+  local id
+  curl -fsS -H 'Accept: application/vnd.github+json' \
+    "$api/repos/$repo/commits/$sha/check-runs?per_page=100" > "$checks_file" || return 1
+  for id in $(grep -oE '/actions/runs/[0-9]+' -- "$checks_file" | grep -oE '[0-9]+' | sort -u || true); do
+    grep -Eq "\"id\": ?${id}[,}]" -- "$wf_cache" && continue
     curl -fsS -H 'Accept: application/vnd.github+json' \
       "$api/repos/$repo/actions/runs?head_sha=$sha&per_page=100" > "$wf_cache.new" || { rm -f "$wf_cache.new"; return 1; }
     mv "$wf_cache.new" "$wf_cache"
     break
   done
-  CHECKS="$checks" WF="$(cat "$wf_cache")" python3 -c '
+  python3 -c '
 import json, os, re, sys
-runs = json.loads(os.environ["CHECKS"])["check_runs"]
+with open(sys.argv[1], encoding="utf-8") as f:
+    runs = json.load(f)["check_runs"]
+with open(sys.argv[2], encoding="utf-8") as f:
+    wf_raw = f.read().strip()
 # Workflow run id -> does a push of this sha (or a manual ci.yml run) own it?
 gating = {}
-for w in json.loads(os.environ["WF"] or "{}").get("workflow_runs", []):
+for w in json.loads(wf_raw or "{}").get("workflow_runs", []):
     gating[str(w["id"])] = w.get("event") == "push" or (
         w.get("event") == "workflow_dispatch" and str(w.get("path", "")).endswith("/ci.yml"))
 def counts(r):
@@ -103,7 +109,7 @@ elif not runs or open_:
     print("pending %d/%d" % (len(runs) - len(open_), len(runs)))
 else:
     print("pass %d" % len(runs) + (" allowed red: " + ", ".join(waived) if waived else ""))
-'
+' "$checks_file" "$wf_cache"
 }
 
 deadline=$(( $(date +%s) + wait_secs ))

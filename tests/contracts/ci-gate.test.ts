@@ -43,14 +43,14 @@ beforeAll(async () => {
 afterAll(() => server.close())
 
 function checkRuns(
-  runs: Array<{ name: string; status: string; conclusion: string | null; details_url?: string }>,
+  runs: Array<{ name: string; status: string; conclusion: string | null; details_url?: string; output?: { title: string; summary: string } }>,
 ) {
   body = JSON.stringify({ total_count: runs.length, check_runs: runs })
   wfBody = '{"workflow_runs":[]}'
   wfStatus = 200
 }
 
-function workflowRuns(runs: Array<{ id: number; event: string; path: string }>) {
+function workflowRuns(runs: Array<{ id: number; event: string; path: string; head_commit?: { message: string } }>) {
   wfBody = JSON.stringify({ total_count: runs.length, workflow_runs: runs })
 }
 
@@ -232,5 +232,38 @@ describe('scripts/ci-gate.sh', () => {
     const r = await run({ SKIP_CI_GATE: '1' })
     expect(r.status).toBe(0)
     expect(r.stderr).toContain('SKIP_CI_GATE')
+  })
+
+  it('handles >300KB check-runs and workflow-runs payloads without failing or truncating', async () => {
+    const output = { title: 'summary', summary: 'x'.repeat(5000) }
+    const head_commit = { message: 'm'.repeat(11000) }
+    const green = Array.from({ length: 65 }, (_, i) => ({ ...ok(`check-${i}`), details_url: jobUrl(101), output }))
+    const ignored = [
+      { name: 'audit', status: 'completed', conclusion: 'failure', details_url: jobUrl(102), output },
+      { name: 'release', status: 'in_progress', conclusion: null, details_url: jobUrl(999), output },
+    ]
+    const workflows = [
+      { id: 101, event: 'push', path: '.github/workflows/ci.yml', head_commit },
+      { id: 102, event: 'schedule', path: '.github/workflows/advisories.yml', head_commit },
+      { id: 999, event: 'push', path: '.github/workflows/release.yml', head_commit },
+      ...Array.from({ length: 28 }, (_, i) => ({ id: 200 + i, event: 'push', path: '.github/workflows/ci.yml', head_commit })),
+    ]
+
+    checkRuns([...green, ...ignored])
+    workflowRuns(workflows)
+    expect(body.length).toBeGreaterThan(300 * 1024)
+    expect(wfBody.length).toBeGreaterThan(300 * 1024)
+    wfCalls = 0
+    const pass = await run({ CI_GATE_IGNORE_RUN_ID: '', GITHUB_RUN_ID: '999' })
+    expect(pass.status).toBe(0)
+    expect(pass.stdout).toContain('65 checks passed')
+    expect(wfCalls).toBe(1)
+
+    checkRuns([...green, ...ignored, { name: 'late-red', status: 'completed', conclusion: 'failure', details_url: jobUrl(101), output }])
+    workflowRuns(workflows)
+    expect(body.length).toBeGreaterThan(300 * 1024)
+    const fail = await run({ CI_GATE_IGNORE_RUN_ID: '', GITHUB_RUN_ID: '999' })
+    expect(fail.status).toBe(1)
+    expect(fail.stderr).toContain('late-red (failure)')
   })
 })
