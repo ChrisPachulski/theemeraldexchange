@@ -4,26 +4,39 @@ All notable changes to The Emerald Exchange are documented in this file. The
 format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The
 project has shipped continuously from a single working branch since its first
 commit on 2026-05-08, so this history is organized by month rather than by
-per-feature release. The current package version is 0.10.0 (unreleased local
-candidate).
+per-feature release. The current package version is 0.10.0.
 
 ## [Unreleased]
 
+## [0.10.0]
+
 ### Added
 
+- Offline `scripts/verify_backup.py` backup check and staging tool for operators
+  verifying backups ahead of a restore.
+- Admin-only Subtitle preparation section under account menu → Playback showing
+  current library subtitle readiness and generating a preview of three `.env`
+  lines (`MEDIA_SUBTITLE_WINDOW`, `TRANSCODER_OCR_THREADS` and
+  `TRANSCODER_SUBCACHE_MAX_MB`). Operators set `TZ` separately, live first-play
+  OCR is unchanged, and applying the draft requires editing `.env` and rerunning
+  the installer or recreating services so existing installs stay unchanged on
+  upgrade.
 - Home's Tonight row: titles already in the library that the people watching
   have not finished, best pick first, each with its reason; a click plays it.
   Only admins can add other members to "Who's watching?" unless
   `TONIGHT_SHARED_PICKER=1`. Members' finished titles, imported Plex plays
   included, are kept for this row alone (migration 0012, `watch_history`) and
   do not change the suggestion strip.
-- Automatic updates: `install.sh` sets up a second small container that
-  installs new signed releases at a quiet hour when nobody is watching or
-  recording, and goes back by itself, databases included, when one does not
-  work. `EMERALD_UPDATES=off` in `.env` turns it off; an existing install gets
-  it with `EMERALD_UPDATES=on sh install.sh`. Off until the release key exists.
-  The administrator sees the running version and how the last update ended in
-  the account menu.
+- Automatic updates on a new install with a local Docker daemon run in a second
+  small container that installs signed releases and restores the previous
+  version, databases included, if startup fails. Updates normally wait for
+  quiet hours (`EMERALD_UPDATE_HOURS=2-6` by default) while nobody is watching
+  or recording, move to any idle hour after 3 days behind, and after 7 days
+  behind can interrupt playback or a recording during quiet hours. Set
+  `EMERALD_UPDATES=off` in `.env` to turn them off, or rerun the installer with
+  `EMERALD_UPDATES=on` to opt in on an existing server. The administrator sees
+  the running version, any waiting update and how the last update ended in the
+  account menu.
 - `EMERALD_BUNDLE=one sh install.sh` in the folder of a five-container server
   (version 0.9 included) moves it into one container: databases, secrets,
   files and recordings are copied, everybody stays signed in, the old volumes
@@ -167,6 +180,14 @@ candidate).
 
 ### Changed
 
+- External suggestion ranking now requires `ALLOW_EXTERNAL_RANKING=1`, and local
+  ranking (`USE_LOCAL_RECOMMENDER=1`) takes precedence even when both flags are
+  set. Upgrades with local ranking off fall back to filtered Trending until an
+  operator enables local ranking or opts into `ALLOW_EXTERNAL_RANKING=1`.
+  Stored member records and saved keys are not deleted on upgrade, and the web
+  client no longer transfers a key automatically from the old unscoped browser
+  storage slot. Members can still inspect masked status or clear a saved key
+  after confirmation.
 - The recommender keeps its suggestion log forever; it used to drop unanswered
   suggestions after 90 days. `RECOMMENDER_REC_LOG_RETENTION_DAYS` above 0 still prunes.
 - The recommender's nightly optimizer no longer sends anything to Claude. A
@@ -222,6 +243,7 @@ candidate).
 
 ### Fixed
 
+- Missing subtitles can now be retried in place without restarting playback.
 - A DVR recording whose ffmpeg dies inside its window (killed, crashed, dropped
   by the provider) resumes while the window is open and keeps what it already
   had, in one file. Redials wait 10 s, doubling to 5 minutes, and stop after
@@ -244,8 +266,8 @@ candidate).
 
 ## 2026-09
 
-Two commits landed in September before this document was written; see
-Unreleased above for 016d97e.
+Two commits landed in September before this document was written. See 0.10.0
+above for 016d97e.
 
 ## 2026-08
 

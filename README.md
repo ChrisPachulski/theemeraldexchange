@@ -47,11 +47,87 @@ admin panels use them.
 
 ## Quick start: run your own Emerald server
 
-### Build from source
+Run these commands in a POSIX shell with `curl` and Docker 19.03 or newer. The
+installer fetches the digest-pinned Compose file from the latest signed release
+(starting with [v0.10.0](https://github.com/ChrisPachulski/theemeraldexchange/releases/tag/v0.10.0)),
+starts one container by default, and prints the one-time owner claim code at the
+end of setup. Replace `/path/to/media` with the folder containing your films and
+shows.
 
-**Use the source build for now.** The public Docker installer is unavailable until a
-[signed release](https://github.com/ChrisPachulski/theemeraldexchange/releases) includes
-the self-host bundle. Both Docker layouts need those files.
+```bash
+mkdir emerald && cd emerald
+curl -fsSL https://raw.githubusercontent.com/ChrisPachulski/theemeraldexchange/main/selfhost/install.sh | sh -s -- "/path/to/media"
+```
+
+Open [localhost:3001](http://localhost:3001) on this machine (or the host's local
+network address on port 3001).
+
+**Claim your server.** Enter the one-time code printed by the server, choose a name
+and password, and invite your household from the avatar menu. No sign-in provider
+is needed. Until it is claimed the server answers nothing but health, its version, the
+claim screen and the claim itself. (Listing a provider sub (`workos:user_…`, `plex:<id>`,
+`apple:<subject>` or `google:<subject>`) in `ADMIN_SUBS` still works and turns the claim off.)
+
+<details>
+<summary>Docker settings, remote viewing, automatic updates and five containers</summary>
+
+Use [the self-host settings](selfhost/.env.example) in the installed `.env` file.
+Both layouts can prepare picture subtitles, including forced translations, during
+`MEDIA_SUBTITLE_WINDOW`. Set `TZ` separately for local hours. Until the first
+pass, these tracks may be missing. First-play OCR (`TRANSCODER_PLAY_OCR_MBPS`) is
+off by default to avoid competing for disk reads. An optional admin-only
+**Subtitle preparation** section under account menu → Playback reads current library
+coverage and previews three `.env` lines (`MEDIA_SUBTITLE_WINDOW`,
+`TRANSCODER_OCR_THREADS` and `TRANSCODER_SUBCACHE_MAX_MB`). It leaves `TZ` and
+live first-play OCR untouched and does not change server settings on its own, so
+paste the lines into `.env` and rerun the installer to apply them.
+
+**Watch away from home.** From the Docker installation folder, run the installer
+again with `EMERALD_REMOTE=1`.
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/ChrisPachulski/theemeraldexchange/main/selfhost/install.sh | EMERALD_REMOTE=1 sh
+```
+
+It prints a link to sign in to [Tailscale](https://tailscale.com) (a free account is enough) and
+then the private `https` address to open on a phone that has the Tailscale app. There is no port to
+open and no domain to buy, and only your own devices can reach it. If your Tailscale network has
+HTTPS certificates switched off, the installer says so and where to switch them on.
+(On a new server add the media folder as above, using `... | EMERALD_REMOTE=1 sh -s -- "/path/to/media"`.)
+
+**Automatic Docker updates.** On a new install with a local Docker daemon, a second
+container installs signed releases and restores the previous version if startup fails.
+Updates normally wait until nobody is watching or recording during quiet hours
+(`EMERALD_UPDATE_HOURS=2-6` by default). After 3 days behind, any idle hour works.
+**After 7 days behind, an update during quiet hours can interrupt playback or a recording.**
+The avatar menu’s Server version panel shows what’s waiting and when that rule takes effect.
+Set `EMERALD_UPDATES=off` in `.env` to disable updates. To opt in on an existing server,
+run the installer again with `EMERALD_UPDATES=on` before `sh`.
+
+**Five containers.** Set `EMERALD_BUNDLE=services` before `sh` to run
+[`selfhost/docker-compose.yml`](selfhost/docker-compose.yml). Only that bundle has trailers,
+Whisper subtitles, the recommender's text model and Intel hardware conversion. The installer
+keeps the original layout unless you explicitly move from five containers to one. To move
+the library, people, sign-ins and live TV, run the installer in the same folder with
+`EMERALD_BUNDLE=one`. It keeps the old volumes as a backup. This is also the upgrade path
+from version 0.9.
+
+`scripts/measure-install.sh` times a fresh install from start command to the first bytes of a film.
+</details>
+
+### Native Linux archives
+
+For Linux hosts without Docker, the
+[v0.10.0 release](https://github.com/ChrisPachulski/theemeraldexchange/releases/tag/v0.10.0)
+publishes single-program archives with the embedded web app for x86_64
+(`emerald-v0.10.0-x86_64-unknown-linux-gnu.tar.gz`) and ARM64
+(`emerald-v0.10.0-aarch64-unknown-linux-gnu.tar.gz`). Extract the `emerald` binary
+and run it with `--media "/path/to/media"` on a host with FFmpeg 6 or newer and
+`ffprobe`. Verify downloads against `SHA256SUMS` and the signed
+`release-manifest.json` (`release-manifest.json.sig` with `release-signing.pub`)
+attached to the release.
+
+### Build from source
 
 Install Git, Node.js 26 with npm, Rust 1.96 or newer with Cargo, a C/C++ build
 toolchain, and FFmpeg 6 or newer with `ffprobe`. Replace `/path/to/media` with
@@ -76,62 +152,6 @@ From another terminal, check that the server responds with `{"ok":true}`.
 ```bash
 curl -fsS http://localhost:3001/api/health
 ```
-
-**Claim your server.** Enter the one-time code printed by the server, choose a name
-and password, and invite your household from the avatar menu. No sign-in provider
-is needed. Until it is claimed the server answers nothing but health, its version, the
-claim screen and the claim itself. (Listing a provider sub (`workos:user_…`, `plex:<id>`,
-`apple:<subject>` or `google:<subject>`) in `ADMIN_SUBS` still works and turns the claim off.)
-
-<details>
-<summary>Docker installation and updates (requires a published signed bundle)</summary>
-
-After a signed bundle is available, run these commands in a POSIX shell with curl
-and Docker 19.03 or newer. The installer downloads the release’s digest-pinned
-Compose file, starts one container by default, and prints the owner claim code.
-
-```bash
-mkdir emerald && cd emerald
-curl -fsSL https://raw.githubusercontent.com/ChrisPachulski/theemeraldexchange/main/selfhost/install.sh | sh -s -- /path/to/media
-```
-
-Use [the self-host settings](selfhost/.env.example) in the installed `.env` file.
-Both layouts can prepare picture subtitles, including forced translations, during
-`MEDIA_SUBTITLE_WINDOW`. Set `TZ` for local hours. Until the first pass, these tracks
-may be missing. First-play OCR is off by default to avoid competing for disk reads.
-
-**Watch away from home.** From the Docker installation folder, run the installer
-again with `EMERALD_REMOTE=1`.
-
-```bash
-curl -fsSL https://raw.githubusercontent.com/ChrisPachulski/theemeraldexchange/main/selfhost/install.sh | EMERALD_REMOTE=1 sh
-```
-
-It prints a link to sign in to [Tailscale](https://tailscale.com) (a free account is enough) and
-then the private `https` address to open on a phone that has the Tailscale app. There is no port to
-open and no domain to buy, and only your own devices can reach it. If your Tailscale network has
-HTTPS certificates switched off, the installer says so and where to switch them on.
-(On a new server add the media folder as above: `... | EMERALD_REMOTE=1 sh -s -- /path/to/media`.)
-
-**Automatic Docker updates.** On a new install with a local Docker daemon, a second
-container installs signed releases and restores the previous version if startup fails.
-Updates normally wait until nobody is watching or recording during quiet hours
-(`EMERALD_UPDATE_HOURS=2-6` by default). After 3 days behind, any idle hour works.
-**After 7 days behind, an update during quiet hours can interrupt playback or a recording.**
-The avatar menu’s Server version panel shows what’s waiting and when that rule takes effect.
-Set `EMERALD_UPDATES=off` in `.env` to disable updates. To opt in on an existing server,
-run the installer again with `EMERALD_UPDATES=on` before `sh`.
-
-**Five containers.** Set `EMERALD_BUNDLE=services` before `sh` to run
-[`selfhost/docker-compose.yml`](selfhost/docker-compose.yml). Only that bundle has trailers,
-Whisper subtitles, the recommender's text model and Intel hardware conversion. The installer
-keeps the original layout unless you explicitly move from five containers to one. To move
-the library, people, sign-ins and live TV, run the installer in the same folder with
-`EMERALD_BUNDLE=one`. It keeps the old volumes as a backup. This is also the upgrade path
-from version 0.9.
-
-`scripts/measure-install.sh` times a fresh install from start command to the first bytes of a film.
-</details>
 
 
 ### Coming from Plex: bring your watch history and collections
