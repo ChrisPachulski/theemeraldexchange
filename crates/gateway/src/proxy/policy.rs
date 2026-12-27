@@ -182,7 +182,7 @@ impl Guarded for MediaRoute {
             TriggerScan | ScanStatus | RefreshTitle => ADMIN,
             MatchCandidates | FixMatch => ADMIN,
             ListDuplicates | ListLanguageChecks | ListSecondReading | MomentsStatus
-            | SubtitleCoverage => ADMIN,
+            | SubtitleCoverage | GetSubtitleSchedule | PutSubtitleSchedule => ADMIN,
             DownloadSubtitle | TranscribeSubtitle => ADMIN,
             PutMarker | DeleteMarker | MarkerCoverage => ADMIN,
             // What is skipped or muted for everyone, and who reported what.

@@ -1644,6 +1644,9 @@ pub fn rows() -> Vec<Row> {
         m("POST", "/api/media/moments/search", Internal, "lines of any title, for the gateway to put under the cap")
             .body(json!({"query": "never tell me the odds"})),
         m("GET", "/api/media/subtitles/coverage", Admin, "how much of the library has subtitles"),
+        m("GET", "/api/media/subtitles/schedule", Admin, "when background subtitle preparation may run"),
+        m("PUT", "/api/media/subtitles/schedule", Admin, "sets when background subtitle preparation may run")
+            .body(json!({"mode": "off"})),
     ]);
 
     // ---- transcoder ----------------------------------------------------------------------

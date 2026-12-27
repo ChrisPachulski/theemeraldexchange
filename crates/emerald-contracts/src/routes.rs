@@ -184,6 +184,8 @@ route_table! {
         ListPodcastEpisodes = Get "/api/media/podcasts/{id}/episodes",
         SubtitleJobStatus = Get "/api/media/subtitles/status",
         SubtitleCoverage = Get "/api/media/subtitles/coverage",
+        GetSubtitleSchedule = Get "/api/media/subtitles/schedule",
+        PutSubtitleSchedule = Put "/api/media/subtitles/schedule",
         ListSubtitles = Get "/api/media/subtitles/{kind}/{id}",
         SubtitleFile = Get "/api/media/subtitles/{kind}/{id}/file",
         DownloadSubtitle = Post "/api/media/subtitles/{kind}/{id}/download",

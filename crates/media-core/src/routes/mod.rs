@@ -111,8 +111,8 @@ use self::scan::{scan_status, trigger_scan};
 use self::second_reading::list_second_reading;
 use self::stream::{play_grant, stream_file, stream_subtitle_track, stream_subtitles};
 use self::subtitles::{
-    download_subtitle, list_subtitles, subtitle_coverage, subtitle_file, subtitle_job_status,
-    transcribe_subtitle,
+    download_subtitle, get_subtitle_schedule, list_subtitles, put_subtitle_schedule,
+    subtitle_coverage, subtitle_file, subtitle_job_status, transcribe_subtitle,
 };
 use self::themes::show_theme;
 use self::watch::{
@@ -230,6 +230,10 @@ fn handler(id: MediaRoute, m: MethodFilter) -> MethodRouter<AppState> {
         MediaRoute::ListPodcastEpisodes => on(m, list_podcast_episodes),
         MediaRoute::SubtitleJobStatus => on(m, subtitle_job_status),
         MediaRoute::SubtitleCoverage => on(m, subtitle_coverage),
+        MediaRoute::GetSubtitleSchedule => on(m, get_subtitle_schedule),
+        MediaRoute::PutSubtitleSchedule => on(m, put_subtitle_schedule).layer(
+            axum::extract::DefaultBodyLimit::max(crate::subtitle_prep::schedule::MAX_BODY_BYTES),
+        ),
         MediaRoute::ListSubtitles => on(m, list_subtitles),
         MediaRoute::SubtitleFile => on(m, subtitle_file),
         MediaRoute::DownloadSubtitle => on(m, download_subtitle),

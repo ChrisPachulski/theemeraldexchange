@@ -348,6 +348,57 @@ pub(super) async fn subtitle_coverage(
     Ok(Json(crate::subtitle_prep::coverage(&state.db).await?))
 }
 
+fn schedule_response(
+    state: &AppState,
+    setting: crate::subtitle_prep::schedule::ScheduleSetting,
+) -> Json<crate::subtitle_prep::schedule::ScheduleResponse> {
+    Json(setting.to_response(
+        crate::subtitle_prep::Window::from_env_silent(),
+        crate::subtitle_prep::schedule::server_timezone(),
+        crate::subtitle_prep::transcoder_configured(&state.config),
+    ))
+}
+
+/// `GET /subtitles/schedule` — current background subtitle preparation schedule.
+pub(super) async fn get_subtitle_schedule(
+    State(state): State<AppState>,
+    claims: Option<Extension<InternalClaims>>,
+) -> AppResult<Json<crate::subtitle_prep::schedule::ScheduleResponse>> {
+    require_admin(&claims.map(|Extension(c)| c), &state.config.principal_mode)?;
+    let setting = crate::subtitle_prep::schedule::load_setting(&state.db)
+        .await
+        .map_err(|e| match e {
+            crate::subtitle_prep::schedule::ScheduleError::Db(e) => AppError::Db(e),
+            crate::subtitle_prep::schedule::ScheduleError::Corrupt(m) => AppError::Internal(m),
+        })?;
+    Ok(schedule_response(&state, setting))
+}
+
+/// `PUT /subtitles/schedule` — persist background subtitle preparation schedule.
+pub(super) async fn put_subtitle_schedule(
+    State(state): State<AppState>,
+    claims: Option<Extension<InternalClaims>>,
+    body: Result<
+        Json<crate::subtitle_prep::schedule::ScheduleSetting>,
+        axum::extract::rejection::JsonRejection,
+    >,
+) -> Result<Json<crate::subtitle_prep::schedule::ScheduleResponse>, axum::response::Response> {
+    require_admin(&claims.map(|Extension(c)| c), &state.config.principal_mode)
+        .map_err(IntoResponse::into_response)?;
+    let Json(setting) = match body {
+        Ok(json) => json,
+        Err(
+            rej @ (axum::extract::rejection::JsonRejection::JsonDataError(_)
+            | axum::extract::rejection::JsonRejection::JsonSyntaxError(_)),
+        ) => return Err(AppError::BadRequest(rej.to_string()).into_response()),
+        Err(rej) => return Err(rej.into_response()),
+    };
+    crate::subtitle_prep::schedule::save_setting(&state.db, setting)
+        .await
+        .map_err(|e| AppError::Db(e).into_response())?;
+    Ok(schedule_response(&state, setting))
+}
+
 pub(super) async fn transcribe_subtitle(
     State(state): State<AppState>,
     claims: Option<Extension<InternalClaims>>,
@@ -1170,5 +1221,210 @@ mod tests {
                 .unwrap();
             assert_eq!(resp.status(), status, "{role}");
         }
+    }
+
+    #[tokio::test]
+    async fn subtitle_schedule_is_admin_gated_and_allows_dev_off_mode() {
+        let secret = "test-subtitle-schedule-secret";
+        let state = test_state_enforce(secret).await;
+        let app = crate::build_router(state.clone());
+        let auth_req = |method: &str, role: Option<&str>, ct: Option<&str>, body: &'static str| {
+            let mut b = HttpRequest::builder()
+                .method(method)
+                .uri("/api/media/subtitles/schedule");
+            if let Some(r) = role {
+                b = b.header(
+                    "authorization",
+                    format!("Bearer {}", signed_principal(secret, r)),
+                );
+            }
+            if let Some(c) = ct {
+                b = b.header("content-type", c);
+            }
+            b.body(Body::from(body)).unwrap()
+        };
+
+        for (role, method, ct, body) in [
+            (None, "GET", None, ""),
+            (None, "PUT", Some("application/json"), r#"{"mode":"off"}"#),
+            (Some("user"), "GET", None, ""),
+            (
+                Some("user"),
+                "PUT",
+                Some("application/json"),
+                r#"{"mode":"off"}"#,
+            ),
+            (
+                Some("user"),
+                "PUT",
+                Some("application/json"),
+                r#"{"bad":true}"#,
+            ),
+            (Some("user"), "PUT", None, r#"{"mode":"off"}"#),
+        ] {
+            let resp = app
+                .clone()
+                .oneshot(auth_req(method, role, ct, body))
+                .await
+                .unwrap();
+            assert_eq!(resp.status(), StatusCode::UNAUTHORIZED, "{role:?} {method}");
+        }
+        // Rejected callers must not mutate state.
+        assert_eq!(
+            crate::subtitle_prep::schedule::load_setting(&state.db)
+                .await
+                .unwrap(),
+            crate::subtitle_prep::schedule::ScheduleSetting::Inherit {}
+        );
+
+        let get = app
+            .clone()
+            .oneshot(auth_req("GET", Some("admin"), None, ""))
+            .await
+            .unwrap();
+        assert_eq!(get.status(), StatusCode::OK);
+        let put = app
+            .oneshot(auth_req(
+                "PUT",
+                Some("admin"),
+                Some("application/json"),
+                r#"{"mode":"window","window":"23:17-06:01"}"#,
+            ))
+            .await
+            .unwrap();
+        assert_eq!(put.status(), StatusCode::OK);
+
+        // Standalone dev mode (PrincipalMode::Off) remains intentionally open.
+        let dev_app = crate::build_router(test_state().await);
+        assert_eq!(
+            dev_app
+                .clone()
+                .oneshot(req("GET", "/api/media/subtitles/schedule"))
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::OK
+        );
+        assert_eq!(
+            dev_app
+                .oneshot(json_req(
+                    "PUT",
+                    "/api/media/subtitles/schedule",
+                    r#"{"mode":"off"}"#,
+                ))
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::OK
+        );
+    }
+
+    #[tokio::test]
+    async fn subtitle_schedule_get_put_contract_and_validation() {
+        let base = test_state().await;
+        let mut cfg = (*base.config).clone();
+        cfg.transcoder_url = None;
+        let state = AppState {
+            config: Arc::new(cfg),
+            ..base
+        };
+        let get = crate::build_router(state.clone())
+            .oneshot(req("GET", "/api/media/subtitles/schedule"))
+            .await
+            .unwrap();
+        assert_eq!(get.status(), StatusCode::OK);
+        let body = body_json(get).await;
+        assert_eq!(body.as_object().unwrap().len(), 4, "{body}");
+        assert_eq!(body["mode"], "inherit");
+        let expected_env = crate::subtitle_prep::Window::from_env_silent().map(|w| w.to_string());
+        assert_eq!(body["window"].as_str(), expected_env.as_deref());
+        assert!(body["timezone"].as_str().unwrap().starts_with("UTC"));
+        assert_eq!(body["available"], false);
+
+        let mut cfg_tc = (*state.config).clone();
+        cfg_tc.transcoder_url = Some("http://127.0.0.1:4101".into());
+        let app = crate::build_router(AppState {
+            config: Arc::new(cfg_tc),
+            ..state
+        });
+        let put = app
+            .clone()
+            .oneshot(json_req(
+                "PUT",
+                "/api/media/subtitles/schedule",
+                r#"{"mode":"window","window":"23:17-06:01"}"#,
+            ))
+            .await
+            .unwrap();
+        assert_eq!(put.status(), StatusCode::OK);
+        let v = body_json(put).await;
+        assert_eq!(
+            (&v["mode"], &v["window"], &v["available"]),
+            (&json!("window"), &json!("23:17-06:01"), &json!(true))
+        );
+
+        let put_off = app
+            .clone()
+            .oneshot(json_req(
+                "PUT",
+                "/api/media/subtitles/schedule",
+                r#"{"mode":"off"}"#,
+            ))
+            .await
+            .unwrap();
+        assert_eq!(put_off.status(), StatusCode::OK);
+        let v = body_json(put_off).await;
+        assert_eq!(v["mode"], "off");
+        assert!(v["window"].is_null());
+
+        // Require JSON Content-Type (415) and bound body size (413).
+        let no_ct = app
+            .clone()
+            .oneshot(
+                HttpRequest::builder()
+                    .method("PUT")
+                    .uri("/api/media/subtitles/schedule")
+                    .body(Body::from(r#"{"mode":"inherit"}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(no_ct.status(), StatusCode::UNSUPPORTED_MEDIA_TYPE);
+        let huge = app
+            .clone()
+            .oneshot(json_req(
+                "PUT",
+                "/api/media/subtitles/schedule",
+                " ".repeat(crate::subtitle_prep::schedule::MAX_BODY_BYTES + 1),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(huge.status(), StatusCode::PAYLOAD_TOO_LARGE);
+
+        // Malformed, unknown, duplicate, and multibyte PUTs return 400 and leave state intact.
+        for bad in [
+            r#"{"mode":"off","window":"23:17-06:01"}"#,
+            r#"{"mode":"off","window":null}"#,
+            r#"{"mode":"off","mode":"inherit"}"#,
+            r#"{"mode":"inherit","extra":1}"#,
+            r#"{"mode":"window","window":"23:17-23:17"}"#,
+            r#"{"mode":"window","window":"1:00-06:00"}"#,
+            r#"{"mode":"window","window":"01:00-é:00"}"#,
+            r#"{"mode":"window","window":"23:17-06:01","window":"01:00-02:00"}"#,
+            r#"{"mode":"window"}"#,
+            r#"not-json"#,
+        ] {
+            let resp = app
+                .clone()
+                .oneshot(json_req("PUT", "/api/media/subtitles/schedule", bad))
+                .await
+                .unwrap();
+            assert_eq!(resp.status(), StatusCode::BAD_REQUEST, "{bad}");
+        }
+        let after = app
+            .oneshot(req("GET", "/api/media/subtitles/schedule"))
+            .await
+            .unwrap();
+        assert_eq!(body_json(after).await["mode"], "off");
     }
 }

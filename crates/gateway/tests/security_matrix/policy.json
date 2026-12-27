@@ -7104,6 +7104,58 @@
       "token": null
     },
     {
+      "access": "admin",
+      "at": "/api/media/subtitles/schedule",
+      "body": null,
+      "capped": null,
+      "fresh": false,
+      "kinds": [
+        "movie",
+        "episode",
+        "video",
+        "track"
+      ],
+      "method": "GET",
+      "no_media_core": false,
+      "ok": 200,
+      "optional": false,
+      "or_token": null,
+      "path": "/api/media/subtitles/schedule",
+      "purpose": "when background subtitle preparation may run",
+      "rid": null,
+      "section": null,
+      "send": "GET",
+      "surface": "media-core",
+      "token": null
+    },
+    {
+      "access": "admin",
+      "at": "/api/media/subtitles/schedule",
+      "body": {
+        "mode": "off"
+      },
+      "capped": null,
+      "fresh": false,
+      "kinds": [
+        "movie",
+        "episode",
+        "video",
+        "track"
+      ],
+      "method": "PUT",
+      "no_media_core": false,
+      "ok": 200,
+      "optional": false,
+      "or_token": null,
+      "path": "/api/media/subtitles/schedule",
+      "purpose": "sets when background subtitle preparation may run",
+      "rid": null,
+      "section": null,
+      "send": "PUT",
+      "surface": "media-core",
+      "token": null
+    },
+    {
       "access": "internal",
       "at": "/health",
       "body": null,
