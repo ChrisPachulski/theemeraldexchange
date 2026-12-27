@@ -44,6 +44,7 @@ mod preencode_hook;
 mod publication;
 mod sidecars;
 mod subtitles;
+pub use subtitles::PictureReadOutcome;
 mod supervisor;
 
 /// 30s with no heartbeat → reap (mirrors `IDLE_MS` in iptvRemux.ts).
@@ -180,6 +181,9 @@ const QUICK_OCR_BYTES_PER_SEC: u64 = 20_000_000;
 /// Finite wall-clock bound for one quick first-play OCR task, including any
 /// wait for the single slot or for load to fall.
 const QUICK_OCR_TIMEOUT: Duration = Duration::from_secs(60);
+/// Finite wall-clock bound for an explicit on-demand picture-subtitle read,
+/// independent of file size.
+const ON_DEMAND_OCR_TIMEOUT: Duration = Duration::from_secs(60 * 60);
 /// Startup quiet period applied to other playback (and to own playback in
 /// numeric MB/s mode).
 const PLAY_OCR_QUIET: Duration = Duration::from_secs(20);
@@ -238,6 +242,24 @@ impl PlayOcrPolicy {
             timeout: None,
             skip_own_quiet: false,
         }
+    }
+
+    /// Bounded explicit on-demand policy derived from an enabled first-play
+    /// setting: caps read rate at 20 MB/s, skips quiet only for own title,
+    /// lifts the 32 MiB auto-quick limit, and enforces a 60-minute wall limit.
+    fn on_demand(self) -> Option<Self> {
+        if self.rules.bytes_per_sec == 0 {
+            return None;
+        }
+        Some(PlayOcrPolicy {
+            rules: PlayOcr {
+                bytes_per_sec: self.rules.bytes_per_sec.min(QUICK_OCR_BYTES_PER_SEC),
+                ..self.rules
+            },
+            max_file_bytes: None,
+            timeout: Some(ON_DEMAND_OCR_TIMEOUT),
+            skip_own_quiet: true,
+        })
     }
 
     /// `TRANSCODER_PLAY_OCR_MBPS`: unset or `quick` enables bounded small-file
@@ -1444,6 +1466,9 @@ fn off_default_hls_secs(hls_secs: f64) -> Option<f64> {
     (hls_secs != f64::from(crate::args::HLS_SEGMENT_SECS)).then_some(hls_secs)
 }
 
+/// Last direct-play subtitle poll time keyed by `(source_path, principal_sub)`.
+type DirectViewerTimes = HashMap<(String, Option<String>), std::time::Instant>;
+
 /// Shared, cheap-to-clone manager (Arc'd map + config).
 #[derive(Clone)]
 pub struct SessionManager {
@@ -1526,8 +1551,9 @@ pub struct SessionManager {
     /// files running or waiting (see [`Self::spawn_image_subtitles`]).
     image_slot: Arc<tokio::sync::Semaphore>,
     image_reads: Arc<std::sync::Mutex<std::collections::HashSet<String>>>,
-    /// When a viewer without a session last asked for a file's tracks.
-    image_asked: Arc<std::sync::Mutex<HashMap<String, std::time::Instant>>>,
+    /// When a viewer without a session last asked for a file's tracks, keyed
+    /// per `(path, principal_sub)` (`None` in unverified dev mode).
+    image_asked: Arc<std::sync::Mutex<DirectViewerTimes>>,
     /// When a first-play image read last timed out or failed transiently, so
     /// direct-play polling does not spin on a stuck or unreadable file.
     image_retry: Arc<std::sync::Mutex<HashMap<String, std::time::Instant>>>,

@@ -190,6 +190,7 @@ route_table! {
         SubtitleFile = Get "/api/media/subtitles/{kind}/{id}/file",
         DownloadSubtitle = Post "/api/media/subtitles/{kind}/{id}/download",
         TranscribeSubtitle = Post "/api/media/subtitles/{kind}/{id}/transcribe",
+        PreparePictureSubtitles = Post "/api/media/subtitles/{kind}/{id}/prepare-picture",
         GetMarkers = Get "/api/media/markers",
         PutMarker = Put "/api/media/markers",
         DeleteMarker = Delete "/api/media/markers",

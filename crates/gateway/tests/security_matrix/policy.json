@@ -5363,6 +5363,30 @@
     },
     {
       "access": "rated",
+      "at": "/api/media/subtitles/{title}/prepare-picture",
+      "body": {},
+      "capped": null,
+      "fresh": false,
+      "kinds": [
+        "movie",
+        "episode",
+        "video"
+      ],
+      "method": "POST",
+      "no_media_core": false,
+      "ok": 200,
+      "optional": false,
+      "or_token": null,
+      "path": "/api/media/subtitles/{kind}/{id}/prepare-picture",
+      "purpose": "explicit on-demand reading of a title's picture subtitles",
+      "rid": null,
+      "section": null,
+      "send": "POST",
+      "surface": "media-core",
+      "token": null
+    },
+    {
+      "access": "rated",
       "at": "/api/media/chapters/{title}",
       "body": null,
       "capped": null,

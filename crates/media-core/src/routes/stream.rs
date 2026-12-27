@@ -552,6 +552,127 @@ fn is_subtitle_key(key: &str) -> bool {
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
 }
 
+/// Body size bound for `POST /api/media/subtitles/{kind}/{id}/prepare-picture`.
+pub(super) const MAX_PREPARE_PICTURE_BODY_BYTES: usize = 1024;
+
+fn is_json_content_type(headers: &axum::http::HeaderMap) -> bool {
+    headers
+        .get(axum::http::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.split(';').next())
+        .is_some_and(|mime| mime.trim().eq_ignore_ascii_case("application/json"))
+}
+
+fn picture_read_json(status: StatusCode, body: Value) -> axum::response::Response {
+    (
+        status,
+        [(axum::http::header::CACHE_CONTROL, "no-store")],
+        Json(body),
+    )
+        .into_response()
+}
+
+fn picture_read_error(status: StatusCode, code: &'static str) -> axum::response::Response {
+    picture_read_json(status, json!({ "error": code }))
+}
+
+fn map_picture_read_reply(status: StatusCode, payload: &Value) -> axum::response::Response {
+    match (status, payload.get("error").and_then(Value::as_str)) {
+        (StatusCode::ACCEPTED, None)
+            if payload.get("pending").and_then(Value::as_bool) == Some(true) =>
+        {
+            picture_read_json(StatusCode::ACCEPTED, json!({ "pending": true }))
+        }
+        (StatusCode::OK, None)
+            if payload.get("picture_read").and_then(Value::as_str) == Some("ready")
+                && payload.get("pending").and_then(Value::as_bool) == Some(false) =>
+        {
+            picture_read_json(StatusCode::OK, json!({ "pending": false }))
+        }
+        (StatusCode::CONFLICT, Some("picture_read_disabled")) => {
+            picture_read_error(StatusCode::CONFLICT, "picture_read_disabled")
+        }
+        (StatusCode::CONFLICT, Some("playback_inactive")) => {
+            picture_read_error(StatusCode::CONFLICT, "playback_inactive")
+        }
+        (StatusCode::TOO_MANY_REQUESTS, Some("picture_read_busy")) => {
+            picture_read_error(StatusCode::TOO_MANY_REQUESTS, "picture_read_busy")
+        }
+        (StatusCode::UNPROCESSABLE_ENTITY, Some("picture_read_unavailable")) => {
+            picture_read_error(StatusCode::UNPROCESSABLE_ENTITY, "picture_read_unavailable")
+        }
+        _ => picture_read_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "picture_read_worker_unavailable",
+        ),
+    }
+}
+
+/// `POST /api/media/subtitles/{kind}/{id}/prepare-picture` — explicit member
+/// request to read eligible picture subtitles for their active playback.
+/// Accepts `{}` only; path and subtitle tracks come exclusively from the
+/// resolved database row.
+pub(super) async fn prepare_picture_subtitles(
+    State(state): State<AppState>,
+    Path((kind, id)): Path<(String, i64)>,
+    claims: Option<Extension<InternalClaims>>,
+    headers: axum::http::HeaderMap,
+    body: axum::body::Bytes,
+) -> AppResult<axum::response::Response> {
+    if !is_json_content_type(&headers) {
+        return Err(AppError::BadRequest(
+            "content-type must be application/json".into(),
+        ));
+    }
+    let Ok(Value::Object(map)) = serde_json::from_slice::<Value>(&body) else {
+        return Err(AppError::BadRequest("request body must be {}".into()));
+    };
+    if !map.is_empty() {
+        return Err(AppError::BadRequest("request body must be {}".into()));
+    }
+    let file = subtitle_source(&state, &kind, id).await?;
+    let Some(transcoder_url) = state.config.transcoder_url.as_deref() else {
+        return Ok(picture_read_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "picture_read_worker_unavailable",
+        ));
+    };
+    let claims = claims.map(|Extension(c)| c);
+    let mut request = transcoder_http(transcoder_url)
+        .post(format!(
+            "{}/api/transcode/subtitles/tracks",
+            transcoder_url.trim_end_matches('/')
+        ))
+        .json(&json!({
+            "path": file.path,
+            "subtitle_tracks": file.subtitle_tracks(),
+            "extract": false,
+            "request_ocr": true,
+        }));
+    if let Some(bearer) = mint_transcoder_principal(&state, &claims) {
+        request = request.bearer_auth(bearer);
+    }
+    let resp = match request.send().await {
+        Ok(resp) => resp,
+        Err(e) => {
+            tracing::warn!(error = %e, "transcoder unreachable for picture subtitle read");
+            return Ok(picture_read_error(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "picture_read_worker_unavailable",
+            ));
+        }
+    };
+    let status = resp.status();
+    let Ok(payload) = resp.json::<Value>().await else {
+        tracing::warn!(status = %status, "invalid json from transcoder picture subtitle read");
+        return Ok(picture_read_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "picture_read_worker_unavailable",
+        ));
+    };
+    Ok(map_picture_read_reply(status, &payload))
+}
+
 /// `GET /stream/{kind}/{id}/subtitles` — the prepared subtitle tracks of a
 /// title that DIRECT-PLAYS. Such a title has no transcoder session to list its
 /// tracks, so they come from the transcoder's subtitle cache, and are served
@@ -1911,5 +2032,209 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test]
+    async fn prepare_picture_subtitles_validates_body_kinds_and_maps_status_contract() {
+        let seen = Arc::new(tokio::sync::Mutex::new(Vec::<Value>::new()));
+        let next = Arc::new(tokio::sync::Mutex::new((
+            StatusCode::ACCEPTED,
+            json!({ "pending": true, "picture_read": "pending" }),
+        )));
+        let seen_c = seen.clone();
+        let next_c = next.clone();
+        let app_mock = Router::new().route(
+            "/api/transcode/subtitles/tracks",
+            post(move |Json(body): Json<Value>| {
+                let seen = seen_c.clone();
+                let next = next_c.clone();
+                async move {
+                    seen.lock().await.push(body);
+                    let (st, val) = next.lock().await.clone();
+                    (st, Json(val))
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let handle = tokio::spawn(async move { axum::serve(listener, app_mock).await.unwrap() });
+
+        let state = test_state_with_transcoder(&base).await;
+        let file_id = seed_media_file(&state, "/lib/film.mkv").await;
+        sqlx::query("UPDATE media_files SET subtitle_tracks_json = ? WHERE id = ?")
+            .bind(r#"[{"index":2,"codec":"hdmv_pgs_subtitle","language":"eng","forced":true}]"#)
+            .bind(file_id)
+            .execute(&state.db.pool)
+            .await
+            .unwrap();
+        let movie_id = seed_movie_for_file(&state, file_id).await;
+        let app = crate::build_router(state);
+        let uri = format!("/api/media/subtitles/movie/{movie_id}/prepare-picture");
+
+        // Reject missing/wrong content-type, empty body, extra fields, non-objects,
+        // and oversized payloads without calling the transcoder.
+        let resp = app.clone().oneshot(req("POST", &uri)).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+        for ct in [None, Some("text/plain")] {
+            let mut builder = axum::http::Request::builder().method("POST").uri(&uri);
+            if let Some(ct) = ct {
+                builder = builder.header("content-type", ct);
+            }
+            let resp = app
+                .clone()
+                .oneshot(builder.body(axum::body::Body::from("{}")).unwrap())
+                .await
+                .unwrap();
+            assert_eq!(resp.status(), StatusCode::BAD_REQUEST, "{ct:?}");
+        }
+        for bad in [
+            "",
+            "   ",
+            r#"{"path":"/etc/passwd"}"#,
+            r#"{"track":2}"#,
+            "[]",
+            "not-json",
+        ] {
+            let resp = app
+                .clone()
+                .oneshot(json_req("POST", &uri, bad))
+                .await
+                .unwrap();
+            assert_eq!(resp.status(), StatusCode::BAD_REQUEST, "{bad}");
+        }
+        let oversized = format!(
+            "{{\"a\":\"{}\"}}",
+            "x".repeat(MAX_PREPARE_PICTURE_BODY_BYTES)
+        );
+        let resp = app
+            .clone()
+            .oneshot(json_req("POST", &uri, oversized))
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::PAYLOAD_TOO_LARGE);
+        for bad_uri in [
+            "/api/media/subtitles/track/1/prepare-picture",
+            "/api/media/subtitles/movie/999999/prepare-picture",
+        ] {
+            let resp = app
+                .clone()
+                .oneshot(json_req("POST", bad_uri, "{}"))
+                .await
+                .unwrap();
+            assert_eq!(resp.status(), StatusCode::NOT_FOUND, "{bad_uri}");
+        }
+        assert!(seen.lock().await.is_empty());
+
+        // Accept application/json with charset parameter.
+        let resp = app
+            .clone()
+            .oneshot(
+                axum::http::Request::builder()
+                    .method("POST")
+                    .uri(&uri)
+                    .header("content-type", "application/json; charset=utf-8")
+                    .body(axum::body::Body::from("{}"))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::ACCEPTED);
+        assert_eq!(body_json(resp).await, json!({ "pending": true }));
+
+        let cases = [
+            (
+                StatusCode::ACCEPTED,
+                json!({ "pending": true, "picture_read": "pending" }),
+                StatusCode::ACCEPTED,
+                json!({ "pending": true }),
+            ),
+            (
+                StatusCode::OK,
+                json!({ "pending": false, "picture_read": "ready" }),
+                StatusCode::OK,
+                json!({ "pending": false }),
+            ),
+            (
+                StatusCode::CONFLICT,
+                json!({ "error": "picture_read_disabled", "detail": "/private" }),
+                StatusCode::CONFLICT,
+                json!({ "error": "picture_read_disabled" }),
+            ),
+            (
+                StatusCode::CONFLICT,
+                json!({ "error": "playback_inactive" }),
+                StatusCode::CONFLICT,
+                json!({ "error": "playback_inactive" }),
+            ),
+            (
+                StatusCode::TOO_MANY_REQUESTS,
+                json!({ "error": "picture_read_busy" }),
+                StatusCode::TOO_MANY_REQUESTS,
+                json!({ "error": "picture_read_busy" }),
+            ),
+            (
+                StatusCode::UNPROCESSABLE_ENTITY,
+                json!({ "error": "picture_read_unavailable" }),
+                StatusCode::UNPROCESSABLE_ENTITY,
+                json!({ "error": "picture_read_unavailable" }),
+            ),
+            (
+                StatusCode::SERVICE_UNAVAILABLE,
+                json!({ "error": "upstream /secret/path" }),
+                StatusCode::SERVICE_UNAVAILABLE,
+                json!({ "error": "picture_read_worker_unavailable" }),
+            ),
+        ];
+        for (up_st, up_body, want_st, want_body) in cases {
+            *next.lock().await = (up_st, up_body);
+            let resp = app
+                .clone()
+                .oneshot(json_req("POST", &uri, "{}"))
+                .await
+                .unwrap();
+            assert_eq!(resp.status(), want_st);
+            assert_eq!(body_json(resp).await, want_body);
+        }
+        let sent = seen.lock().await;
+        assert_eq!(sent[0]["path"], "/lib/film.mkv");
+        assert_eq!(sent[0]["extract"], false);
+        assert_eq!(sent[0]["request_ocr"], true);
+        assert_eq!(sent[0]["subtitle_tracks"][0]["index"], 2);
+        handle.abort();
+    }
+
+    #[tokio::test]
+    async fn prepare_picture_subtitles_fails_safely_for_older_or_unreachable_transcoder() {
+        // An older transcoder ignores request_ocr and answers 200 with a track list.
+        let app_mock = Router::new().route(
+            "/api/transcode/subtitles/tracks",
+            post(|| async { Json(json!({ "tracks": [], "complete": false, "pending": false })) }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let handle = tokio::spawn(async move { axum::serve(listener, app_mock).await.unwrap() });
+
+        for url in [Some(base.as_str()), Some("http://127.0.0.1:1"), None] {
+            let state = match url {
+                Some(u) => test_state_with_transcoder(u).await,
+                None => test_state().await,
+            };
+            let file_id = seed_media_file(&state, "/lib/film.mkv").await;
+            let movie_id = seed_movie_for_file(&state, file_id).await;
+            let resp = crate::build_router(state)
+                .oneshot(json_req(
+                    "POST",
+                    format!("/api/media/subtitles/movie/{movie_id}/prepare-picture"),
+                    "{}",
+                ))
+                .await
+                .unwrap();
+            assert_eq!(resp.status(), StatusCode::SERVICE_UNAVAILABLE, "{url:?}");
+            assert_eq!(
+                body_json(resp).await,
+                json!({ "error": "picture_read_worker_unavailable" })
+            );
+        }
+        handle.abort();
     }
 }

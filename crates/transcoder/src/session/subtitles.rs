@@ -2,6 +2,19 @@
 
 use super::*;
 
+/// Outcome of an explicit on-demand picture-subtitle request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PictureReadOutcome {
+    Started,
+    AlreadyRunning,
+    Ready,
+    Disabled,
+    PlaybackInactive,
+    Busy,
+    Unavailable,
+    WorkerUnavailable,
+}
+
 impl SessionManager {
     /// Build the subtitle MEDIA playlist (`subs.m3u8`) for `id`, or `None` when
     /// the session is unknown, has no sidecar subtitle, or no known duration.
@@ -63,6 +76,14 @@ impl SessionManager {
         self
     }
 
+    #[cfg(test)]
+    pub(crate) fn with_quick_play_ocr_for_test(mut self) -> Self {
+        let mut quick = PlayOcrPolicy::quick();
+        quick.rules.max_load = f64::INFINITY;
+        self.play_ocr = Some(quick);
+        self
+    }
+
     pub(super) fn note_image_retry(&self, path: &str) {
         let mut retry = self.image_retry.lock().unwrap_or_else(|e| e.into_inner());
         retry.retain(|_, at| at.elapsed() < IMAGE_OCR_RETRY);
@@ -78,16 +99,17 @@ impl SessionManager {
         retry.insert(path.to_string(), std::time::Instant::now());
     }
 
-    /// Quick-mode file gate: regular non-symlink file within `max_bytes`, and
-    /// canonical path within a canonical configured media root, bounded in time
-    /// so slow shares fail closed without stalling first-play grants.
-    async fn is_safe_quick_file(&self, path: &std::path::Path, max_bytes: u64) -> bool {
+    /// File gate for picture OCR: regular non-symlink file, optional size cap
+    /// (`Some` in quick mode, `None` for explicit on-demand), and canonical
+    /// path within a canonical configured media root, bounded in time so slow
+    /// shares fail closed without stalling requests.
+    async fn is_safe_ocr_file(&self, path: &std::path::Path, max_bytes: Option<u64>) -> bool {
         let roots = &self.media_roots;
         let check = async {
             let Ok(meta) = tokio::fs::symlink_metadata(path).await else {
                 return false;
             };
-            if !meta.file_type().is_file() || meta.len() > max_bytes {
+            if !meta.file_type().is_file() || max_bytes.is_some_and(|limit| meta.len() > limit) {
                 return false;
             }
             if roots.is_empty() {
@@ -110,22 +132,55 @@ impl SessionManager {
             .unwrap_or(false)
     }
 
-    /// Note that a viewer without a session (direct play) asked for `path`'s
-    /// tracks: they are still there.
-    pub fn direct_viewer_asked(&self, path: &str) {
+    /// Whether `path` has a real active watcher for this exact caller right
+    /// now: an active session owned by the caller's principal (`None` in
+    /// unverified dev mode) or a recent direct-play subtitle poll by the same
+    /// principal. Never records a fake direct viewer and never lets a caller
+    /// piggyback on another member's playback (even as an admin).
+    async fn has_active_watcher(
+        &self,
+        path: &str,
+        caller: Option<&emerald_contracts::internal_principal::InternalClaims>,
+    ) -> bool {
+        let caller_sub = caller.map(|c| c.sub.as_str());
+        let session_watched = {
+            let sessions = self.sessions.lock().await;
+            sessions
+                .values()
+                .any(|s| s.input_path == path && s.owner.as_deref() == caller_sub)
+        };
+        if session_watched {
+            return true;
+        }
         let mut asked = self.image_asked.lock().unwrap_or_else(|e| e.into_inner());
         asked.retain(|_, at| at.elapsed() < DIRECT_VIEWER_TTL);
-        asked.insert(path.to_string(), std::time::Instant::now());
+        asked.contains_key(&(path.to_string(), caller_sub.map(str::to_string)))
+    }
+
+    /// Note that a viewer without a session (direct play) asked for `path`'s
+    /// tracks in unverified dev mode.
+    pub fn direct_viewer_asked(&self, path: &str) {
+        self.direct_viewer_asked_by(path, None);
+    }
+
+    /// Note that a direct-play viewer (`sub`, or `None` in unverified dev mode)
+    /// asked for `path`'s tracks: they are still there.
+    pub fn direct_viewer_asked_by(&self, path: &str, sub: Option<&str>) {
+        let mut asked = self.image_asked.lock().unwrap_or_else(|e| e.into_inner());
+        asked.retain(|_, at| at.elapsed() < DIRECT_VIEWER_TTL);
+        asked.insert(
+            (path.to_string(), sub.map(str::to_string)),
+            std::time::Instant::now(),
+        );
     }
 
     /// Whether the picture subtitles of `path` may be read right now.
     pub(super) async fn read_turn(&self, path: &str, policy: &PlayOcrPolicy) -> ReadTurn {
-        let direct = self
-            .image_asked
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .get(path)
-            .is_some_and(|at| at.elapsed() < DIRECT_VIEWER_TTL);
+        let direct = {
+            let mut asked = self.image_asked.lock().unwrap_or_else(|e| e.into_inner());
+            asked.retain(|_, at| at.elapsed() < DIRECT_VIEWER_TTL);
+            asked.keys().any(|(p, _)| p == path)
+        };
         let now = now_secs();
         let (watched, starting) = {
             let sessions = self.sessions.lock().await;
@@ -166,19 +221,22 @@ impl SessionManager {
         tracks: &[media_core::models::SubtitleTrack],
         tools: Option<&crate::subs::ocr::OcrTools>,
     ) -> bool {
-        let (Some(tools), Some(policy)) = (tools, self.play_ocr) else {
-            return false;
-        };
         if !self.is_source_path_allowed(path) {
             return false;
         }
+        if self.image_subtitles_running(path) {
+            return true;
+        }
+        let (Some(tools), Some(policy)) = (tools, self.play_ocr) else {
+            return false;
+        };
         let streams = crate::subs::prepare::image_streams_at_play(tracks);
         if streams.is_empty() {
             return false;
         }
         if let Some(max_bytes) = policy.max_file_bytes
             && !self
-                .is_safe_quick_file(std::path::Path::new(path), max_bytes)
+                .is_safe_ocr_file(std::path::Path::new(path), Some(max_bytes))
                 .await
         {
             return false;
@@ -197,20 +255,101 @@ impl SessionManager {
         if unread.is_empty() {
             return false;
         }
+        matches!(
+            self.launch_image_read(path, unread, tools, policy, false),
+            PictureReadOutcome::Started | PictureReadOutcome::AlreadyRunning
+        )
+    }
+
+    /// Explicit on-demand picture-subtitle request for a title with an active
+    /// watcher. Allowed only when first-play OCR is enabled (`self.play_ocr`),
+    /// caps the read rate at 20 MB/s, keeps load/quiet/queue/cooldown/cancel
+    /// bounds, and lifts only the 32 MiB auto-quick limit under a 60-minute
+    /// wall timeout.
+    pub async fn request_image_subtitles(
+        &self,
+        path: &str,
+        tracks: &[media_core::models::SubtitleTrack],
+        tools: Option<&crate::subs::ocr::OcrTools>,
+        caller: Option<&emerald_contracts::internal_principal::InternalClaims>,
+    ) -> PictureReadOutcome {
+        let Some(policy) = self.play_ocr.and_then(PlayOcrPolicy::on_demand) else {
+            return PictureReadOutcome::Disabled;
+        };
+        if !self.is_source_path_allowed(path) {
+            return PictureReadOutcome::Unavailable;
+        }
+        if !self.has_active_watcher(path, caller).await {
+            return PictureReadOutcome::PlaybackInactive;
+        }
+        let streams = crate::subs::prepare::image_streams_at_play(tracks);
+        if streams.is_empty() {
+            return PictureReadOutcome::Unavailable;
+        }
+        if !self
+            .is_safe_ocr_file(std::path::Path::new(path), None)
+            .await
+        {
+            return PictureReadOutcome::Unavailable;
+        }
+        if self.image_subtitles_running(path) {
+            return PictureReadOutcome::AlreadyRunning;
+        }
+        let manifest = self.cached_subtitles(path).await.unwrap_or_default();
+        let has_offered_image = manifest.offered().any(|t| {
+            streams
+                .iter()
+                .any(|s| t.key == crate::subs::prepare::image_key(s.index))
+        });
+        if manifest.complete {
+            return if has_offered_image {
+                PictureReadOutcome::Ready
+            } else {
+                PictureReadOutcome::Unavailable
+            };
+        }
+        let unread: Vec<_> = streams
+            .into_iter()
+            .filter(|s| {
+                let key = crate::subs::prepare::image_key(s.index);
+                !manifest.tracks.iter().any(|t| t.key == key)
+            })
+            .collect();
+        if unread.is_empty() {
+            return if has_offered_image {
+                PictureReadOutcome::Ready
+            } else {
+                PictureReadOutcome::Unavailable
+            };
+        }
+        let Some(tools) = tools else {
+            return PictureReadOutcome::WorkerUnavailable;
+        };
+        self.launch_image_read(path, unread, tools, policy, true)
+    }
+
+    fn launch_image_read(
+        &self,
+        path: &str,
+        unread: Vec<media_core::models::SubtitleTrack>,
+        tools: &crate::subs::ocr::OcrTools,
+        policy: PlayOcrPolicy,
+        verify_file: bool,
+    ) -> PictureReadOutcome {
         {
             let mut reads = self.image_reads.lock().unwrap_or_else(|e| e.into_inner());
             if reads.contains(path) {
-                return true;
+                return PictureReadOutcome::AlreadyRunning;
             }
             {
                 let mut retry = self.image_retry.lock().unwrap_or_else(|e| e.into_inner());
                 retry.retain(|_, at| at.elapsed() < IMAGE_OCR_RETRY);
                 if retry.contains_key(path) {
-                    return false;
+                    return PictureReadOutcome::Busy;
                 }
             }
             if reads.len() >= MAX_IMAGE_READS {
-                return false;
+                return PictureReadOutcome::Busy;
             }
             reads.insert(path.to_string());
         }
@@ -247,7 +386,7 @@ impl SessionManager {
             };
             // Dropping the read kills its process, wherever it was.
             tokio::select! {
-                failed = mgr.read_images(path, &unread, &tools, policy.max_file_bytes) => {
+                failed = mgr.read_images(path, &unread, &tools, policy.max_file_bytes, verify_file) => {
                     if failed {
                         mgr.note_image_retry(path);
                     }
@@ -257,11 +396,11 @@ impl SessionManager {
                 }
                 () = deadline => {
                     mgr.note_image_retry(path);
-                    tracing::debug!(path, "quick picture subtitles timed out; left for later");
+                    tracing::debug!(path, "picture subtitles timed out; left for later");
                 }
             }
         });
-        true
+        PictureReadOutcome::Started
     }
 
     async fn read_images(
@@ -270,13 +409,14 @@ impl SessionManager {
         unread: &[media_core::models::SubtitleTrack],
         tools: &crate::subs::ocr::OcrTools,
         max_file_bytes: Option<u64>,
+        verify_file: bool,
     ) -> bool {
         let source = std::path::Path::new(path);
         let Ok(_slot) = self.image_slot.clone().acquire_owned().await else {
             return false;
         };
-        if let Some(max_bytes) = max_file_bytes
-            && !self.is_safe_quick_file(source, max_bytes).await
+        if (verify_file || max_file_bytes.is_some())
+            && !self.is_safe_ocr_file(source, max_file_bytes).await
         {
             return false;
         }

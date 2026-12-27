@@ -191,6 +191,11 @@ const MEDIA: &[(&str, &str, For)] = &[
         "/api/media/subtitles/{kind}/{id}/transcribe",
         For::Admins,
     ),
+    (
+        "POST",
+        "/api/media/subtitles/{kind}/{id}/prepare-picture",
+        For::RatedTitle,
+    ),
     ("GET", "/api/media/markers", For::Members),
     ("PUT", "/api/media/markers", For::Admins),
     ("DELETE", "/api/media/markers", For::Admins),

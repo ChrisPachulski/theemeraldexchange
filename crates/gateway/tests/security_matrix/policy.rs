@@ -1528,6 +1528,8 @@ pub fn rows() -> Vec<Row> {
 .kinds(&["movie", "episode"]),
         m("GET", "/api/media/subtitles/{kind}/{id}/file", Rated, "a title's dialogue")
             .at("/api/media/subtitles/{title}/file?lang=en&source=opensubtitles").kinds(&["movie", "episode"]),
+        m("POST", "/api/media/subtitles/{kind}/{id}/prepare-picture", Rated, "explicit on-demand reading of a title's picture subtitles")
+            .at("/api/media/subtitles/{title}/prepare-picture").kinds(&["movie", "episode", "video"]).body(json!({})),
         m("GET", "/api/media/chapters/{kind}/{id}", Rated, "a title's chapter names").at("/api/media/chapters/{title}").kinds(&["movie", "episode", "video"]),
         // YouTube is an unrated catalog, hidden from any cap.
         m("GET", "/api/media/youtube/channels", Uncapped, "YouTube channels"),

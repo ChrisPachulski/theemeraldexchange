@@ -109,7 +109,9 @@ use self::room::{
 };
 use self::scan::{scan_status, trigger_scan};
 use self::second_reading::list_second_reading;
-use self::stream::{play_grant, stream_file, stream_subtitle_track, stream_subtitles};
+use self::stream::{
+    play_grant, prepare_picture_subtitles, stream_file, stream_subtitle_track, stream_subtitles,
+};
 use self::subtitles::{
     download_subtitle, get_subtitle_schedule, list_subtitles, put_subtitle_schedule,
     subtitle_coverage, subtitle_file, subtitle_job_status, transcribe_subtitle,
@@ -238,6 +240,9 @@ fn handler(id: MediaRoute, m: MethodFilter) -> MethodRouter<AppState> {
         MediaRoute::SubtitleFile => on(m, subtitle_file),
         MediaRoute::DownloadSubtitle => on(m, download_subtitle),
         MediaRoute::TranscribeSubtitle => on(m, transcribe_subtitle),
+        MediaRoute::PreparePictureSubtitles => on(m, prepare_picture_subtitles).layer(
+            axum::extract::DefaultBodyLimit::max(stream::MAX_PREPARE_PICTURE_BODY_BYTES),
+        ),
         MediaRoute::GetMarkers => on(m, get_markers),
         MediaRoute::PutMarker => on(m, put_marker),
         MediaRoute::DeleteMarker => on(m, delete_marker),

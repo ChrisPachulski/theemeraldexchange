@@ -4607,6 +4607,333 @@ async fn quick_ocr_skips_own_quiet_yields_to_other_or_load_and_times_out_cleanly
     mgr.stop(&sid1).await;
 }
 
+#[test]
+fn on_demand_ocr_policy_bounds_rate_timeout_and_honors_off() {
+    let quick = PlayOcrPolicy::from_setting(None)
+        .and_then(PlayOcrPolicy::on_demand)
+        .expect("quick enables on-demand");
+    assert_eq!(
+        (
+            quick.rules.bytes_per_sec,
+            quick.rules.quiet,
+            quick.max_file_bytes,
+            quick.timeout,
+            quick.skip_own_quiet
+        ),
+        (
+            QUICK_OCR_BYTES_PER_SEC,
+            PLAY_OCR_QUIET,
+            None,
+            Some(ON_DEMAND_OCR_TIMEOUT),
+            true
+        )
+    );
+    let capped = PlayOcrPolicy::from_setting(Some("50"))
+        .and_then(PlayOcrPolicy::on_demand)
+        .expect("numeric enables on-demand");
+    assert_eq!(capped.rules.bytes_per_sec, QUICK_OCR_BYTES_PER_SEC);
+    assert_eq!(capped.max_file_bytes, None);
+    assert_eq!(capped.timeout, Some(ON_DEMAND_OCR_TIMEOUT));
+    assert!(capped.skip_own_quiet);
+    let low = PlayOcrPolicy::from_setting(Some("10"))
+        .and_then(PlayOcrPolicy::on_demand)
+        .expect("low rate kept");
+    assert_eq!(low.rules.bytes_per_sec, 10_000_000);
+    assert!(
+        PlayOcrPolicy::from_setting(Some("off"))
+            .and_then(PlayOcrPolicy::on_demand)
+            .is_none()
+    );
+    assert!(
+        PlayOcrPolicy::full(PlayOcr {
+            bytes_per_sec: 0,
+            quiet: PLAY_OCR_QUIET,
+            max_load: f64::INFINITY,
+        })
+        .on_demand()
+        .is_none()
+    );
+}
+
+#[tokio::test]
+async fn on_demand_ocr_handles_oversized_file_dedupes_honors_off_cancels_caches_and_busy() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("media");
+    std::fs::create_dir_all(&root).unwrap();
+    let over_cap_path = root.join("feature.mkv");
+    std::fs::File::create(&over_cap_path)
+        .unwrap()
+        .set_len(QUICK_OCR_MAX_BYTES + 1)
+        .unwrap();
+    let over_cap = over_cap_path.to_string_lossy().into_owned();
+    let second_path = root.join("second.mkv");
+    std::fs::File::create(&second_path)
+        .unwrap()
+        .set_len(QUICK_OCR_MAX_BYTES + 1)
+        .unwrap();
+    let second = second_path.to_string_lossy().into_owned();
+    let missing = root.join("missing.mkv").to_string_lossy().into_owned();
+
+    let (tools, log) = ocr_stub(&tmp, "exec sleep 30");
+    let pgs = [media_core::models::SubtitleTrack {
+        index: 2,
+        codec: Some("hdmv_pgs_subtitle".into()),
+        language: Some("eng".into()),
+        title: None,
+        forced: true,
+    }];
+    let text_only = [media_core::models::SubtitleTrack {
+        index: 2,
+        codec: Some("subrip".into()),
+        language: Some("eng".into()),
+        title: None,
+        forced: false,
+    }];
+    let claim = |sub: &str, role: &str| emerald_contracts::internal_principal::InternalClaims {
+        iss: "eex".into(),
+        sub: sub.into(),
+        role: role.into(),
+        auth_mode: "plex".into(),
+        server_id: "s".into(),
+        device_id: None,
+        req_id: "r".into(),
+        iat: 0,
+        exp: i64::MAX,
+    };
+    let alice = claim("plex:alice", "user");
+    let bob = claim("plex:bob", "user");
+    let admin = claim("plex:admin", "admin");
+
+    let mgr = manager_with_stub(&tmp, write_stub(tmp.path(), "run"))
+        .with_media_roots(vec![root])
+        .with_quick_play_ocr_for_test();
+
+    // Ordinary quick auto refuses oversized feature-length file.
+    mgr.direct_viewer_asked(&second);
+    assert!(!mgr.spawn_image_subtitles(&second, &pgs, Some(&tools)).await);
+    assert!(!log.exists());
+
+    // Mixed callers: a dev (None) direct poll never activates a verified caller.
+    for verified in [&alice, &admin] {
+        assert_eq!(
+            mgr.request_image_subtitles(&second, &pgs, Some(&tools), Some(verified))
+                .await,
+            PictureReadOutcome::PlaybackInactive
+        );
+    }
+
+    // Without an active watcher, on-demand refuses and does not fake a viewer.
+    assert_eq!(
+        mgr.request_image_subtitles(&over_cap, &pgs, Some(&tools), Some(&alice))
+            .await,
+        PictureReadOutcome::PlaybackInactive
+    );
+    assert!(
+        !mgr.image_asked
+            .lock()
+            .unwrap()
+            .keys()
+            .any(|(p, _)| p == &over_cap)
+    );
+
+    // Explicit off refuses even with an active watcher.
+    let disabled = mgr.clone().with_play_ocr(None);
+    assert_eq!(
+        disabled
+            .request_image_subtitles(&second, &pgs, Some(&tools), None)
+            .await,
+        PictureReadOutcome::Disabled
+    );
+
+    // Active HLS session owned by Alice: Bob, nonmatching admin, and dev None
+    // are all rejected; only Alice is admitted.
+    let sid = mgr
+        .start(StartOpts {
+            owner: Some("plex:alice".into()),
+            ..opts(&over_cap)
+        })
+        .await
+        .unwrap();
+    for other in [Some(&bob), Some(&admin), None] {
+        assert_eq!(
+            mgr.request_image_subtitles(&over_cap, &pgs, Some(&tools), other)
+                .await,
+            PictureReadOutcome::PlaybackInactive
+        );
+    }
+    assert_eq!(
+        mgr.request_image_subtitles(&over_cap, &text_only, Some(&tools), Some(&alice))
+            .await,
+        PictureReadOutcome::Unavailable
+    );
+    assert_eq!(
+        mgr.request_image_subtitles(&missing, &pgs, Some(&tools), None)
+            .await,
+        PictureReadOutcome::PlaybackInactive
+    );
+    mgr.direct_viewer_asked(&missing);
+    assert_eq!(
+        mgr.request_image_subtitles(&missing, &pgs, Some(&tools), None)
+            .await,
+        PictureReadOutcome::Unavailable
+    );
+    assert_eq!(
+        mgr.request_image_subtitles(&over_cap, &pgs, None, Some(&alice))
+            .await,
+        PictureReadOutcome::WorkerUnavailable
+    );
+
+    // Explicit request starts once, dedupes a second request, keeps polling
+    // pending even above 32 MiB, and cancels when Alice stops playback.
+    assert_eq!(
+        mgr.request_image_subtitles(&over_cap, &pgs, Some(&tools), Some(&alice))
+            .await,
+        PictureReadOutcome::Started
+    );
+    assert_eq!(
+        mgr.request_image_subtitles(&over_cap, &pgs, Some(&tools), Some(&alice))
+            .await,
+        PictureReadOutcome::AlreadyRunning
+    );
+    assert!(
+        mgr.spawn_image_subtitles(&over_cap, &pgs, Some(&tools))
+            .await,
+        "polling must report pending for an outstanding explicit read above 32 MiB"
+    );
+    wait_for(|| log.exists()).await;
+    assert_eq!(std::fs::read_to_string(&log).unwrap().lines().count(), 1);
+    mgr.stop(&sid).await;
+    wait_for(|| !mgr.image_subtitles_running(&over_cap)).await;
+
+    // Direct watcher separation and expiry.
+    mgr.direct_viewer_asked_by(&over_cap, Some("plex:alice"));
+    for other in [Some(&bob), Some(&admin), None] {
+        assert_eq!(
+            mgr.request_image_subtitles(&over_cap, &pgs, Some(&tools), other)
+                .await,
+            PictureReadOutcome::PlaybackInactive
+        );
+    }
+    if let Some(stale) =
+        std::time::Instant::now().checked_sub(DIRECT_VIEWER_TTL + Duration::from_secs(1))
+    {
+        mgr.image_asked
+            .lock()
+            .unwrap()
+            .insert((over_cap.clone(), Some("plex:alice".into())), stale);
+        assert_eq!(
+            mgr.request_image_subtitles(&over_cap, &pgs, Some(&tools), Some(&alice))
+                .await,
+            PictureReadOutcome::PlaybackInactive
+        );
+        mgr.direct_viewer_asked_by(&over_cap, Some("plex:alice"));
+    }
+
+    // Rejected/zero-cue cache and complete cache without an offered image key
+    // must return Unavailable, never Ready.
+    let made_from = crate::subcache::source_identity(&over_cap_path)
+        .await
+        .unwrap();
+    let rejected = crate::subs::PreparedTrack {
+        key: crate::subs::prepare::image_key(2),
+        source: crate::subs::TrackSource::Ocr { index: 2 },
+        language: Some("eng".into()),
+        title: None,
+        forced: true,
+        sdh: false,
+        sync: crate::subs::SyncVerdict::Rejected {
+            reason: "unreadable".into(),
+        },
+        cues: 0,
+        vtt: "WEBVTT\n\n".into(),
+    };
+    for complete in [false, true] {
+        assert!(
+            crate::subcache::store_manifest(
+                &mgr.subtitle_cache_root(),
+                &over_cap_path,
+                &crate::subs::Manifest {
+                    tracks: vec![rejected.clone()],
+                    complete,
+                    rule: 0,
+                },
+                made_from,
+            )
+            .await
+        );
+        assert_eq!(
+            mgr.request_image_subtitles(&over_cap, &pgs, None, Some(&alice))
+                .await,
+            PictureReadOutcome::Unavailable,
+            "complete={complete}"
+        );
+    }
+
+    // Matching valid offered cache returns Ready even without OCR tools, while
+    // text-only still refuses with Unavailable.
+    let cached = crate::subs::PreparedTrack {
+        key: crate::subs::prepare::image_key(2),
+        source: crate::subs::TrackSource::Ocr { index: 2 },
+        language: Some("eng".into()),
+        title: None,
+        forced: true,
+        sdh: false,
+        sync: crate::subs::SyncVerdict::Unchecked {
+            reason: "test".into(),
+        },
+        cues: 1,
+        vtt: "WEBVTT\n\n00:00:01.000 --> 00:00:02.000\nHi\n".into(),
+    };
+    for complete in [false, true] {
+        assert!(
+            crate::subcache::store_manifest(
+                &mgr.subtitle_cache_root(),
+                &over_cap_path,
+                &crate::subs::Manifest {
+                    tracks: vec![cached.clone()],
+                    complete,
+                    rule: 0,
+                },
+                made_from,
+            )
+            .await
+        );
+        assert_eq!(
+            mgr.request_image_subtitles(&over_cap, &pgs, None, Some(&alice))
+                .await,
+            PictureReadOutcome::Ready,
+            "complete={complete}"
+        );
+    }
+    assert_eq!(
+        mgr.request_image_subtitles(&over_cap, &text_only, None, Some(&alice))
+            .await,
+        PictureReadOutcome::Unavailable
+    );
+
+    // Retry cooldown and queue cap return busy (for matching active watcher).
+    mgr.direct_viewer_asked_by(&second, Some("plex:alice"));
+    mgr.note_image_retry(&second);
+    assert_eq!(
+        mgr.request_image_subtitles(&second, &pgs, Some(&tools), Some(&alice))
+            .await,
+        PictureReadOutcome::Busy
+    );
+    mgr.image_retry.lock().unwrap().clear();
+    {
+        let mut reads = mgr.image_reads.lock().unwrap();
+        for i in 0..MAX_IMAGE_READS {
+            reads.insert(format!("/busy/{i}.mkv"));
+        }
+    }
+    assert_eq!(
+        mgr.request_image_subtitles(&second, &pgs, Some(&tools), Some(&alice))
+            .await,
+        PictureReadOutcome::Busy
+    );
+    mgr.image_reads.lock().unwrap().clear();
+}
+
 fn text_stream(index: i64) -> TextStream {
     TextStream {
         index,

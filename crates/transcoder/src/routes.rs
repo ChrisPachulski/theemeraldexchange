@@ -44,7 +44,9 @@ use crate::plan::{
     needs_audio_start_probe, pad_short_audio, plan_sidecar_subtitle, plan_transcode_forced_with,
     plan_transcode_with, reencode_late_packet_configured_audio, short_primary_audio,
 };
-use crate::session::{SIDECAR_SUBTITLE_NAME, SessionManager, StartError, StartOpts, segment_index};
+use crate::session::{
+    PictureReadOutcome, SIDECAR_SUBTITLE_NAME, SessionManager, StartError, StartOpts, segment_index,
+};
 use crate::subs::prepare::{PrepareEnv, PrepareError, PrepareRequest, Tools as SubtitleTools};
 use crate::subtext::Subtext;
 
@@ -1884,13 +1886,68 @@ pub struct SubtitleTracksRequest {
     pub subtitle_tracks: Vec<media_core::models::SubtitleTrack>,
     #[serde(default)]
     pub extract: bool,
+    /// Explicit member request to read eligible picture subtitles on demand.
+    #[serde(default)]
+    pub request_ocr: bool,
+}
+
+async fn request_picture_ocr(
+    state: &AppState,
+    caller: Option<&InternalClaims>,
+    req: &SubtitleTracksRequest,
+) -> Response {
+    let ocr = state.subtitle_tools.ocr.as_ref();
+    match state
+        .sessions
+        .request_image_subtitles(&req.path, &req.subtitle_tracks, ocr, caller)
+        .await
+    {
+        PictureReadOutcome::Started | PictureReadOutcome::AlreadyRunning => (
+            StatusCode::ACCEPTED,
+            Json(json!({ "pending": true, "picture_read": "pending" })),
+        )
+            .into_response(),
+        PictureReadOutcome::Ready => (
+            StatusCode::OK,
+            Json(json!({ "pending": false, "picture_read": "ready" })),
+        )
+            .into_response(),
+        PictureReadOutcome::Disabled => (
+            StatusCode::CONFLICT,
+            Json(json!({ "error": "picture_read_disabled" })),
+        )
+            .into_response(),
+        PictureReadOutcome::PlaybackInactive => (
+            StatusCode::CONFLICT,
+            Json(json!({ "error": "playback_inactive" })),
+        )
+            .into_response(),
+        PictureReadOutcome::Busy => (
+            StatusCode::TOO_MANY_REQUESTS,
+            Json(json!({ "error": "picture_read_busy" })),
+        )
+            .into_response(),
+        PictureReadOutcome::Unavailable => (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            Json(json!({ "error": "picture_read_unavailable" })),
+        )
+            .into_response(),
+        PictureReadOutcome::WorkerUnavailable => (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(json!({ "error": "picture_read_worker_unavailable" })),
+        )
+            .into_response(),
+    }
 }
 
 /// The cached tracks of a source file, without URLs (the caller knows where it
 /// serves them) or cue text. Never waits for ffmpeg: on a miss with `extract`
-/// the detached quick pass is started and `pending` is true.
+/// the detached quick pass is started and `pending` is true. With
+/// `request_ocr`, starts an explicit on-demand picture-subtitle read for an
+/// active watcher without mutating direct-viewer presence.
 async fn subtitles_tracks(
     State(state): State<AppState>,
+    claims: Option<Extension<InternalClaims>>,
     Json(req): Json<SubtitleTracksRequest>,
 ) -> Response {
     if req.path.trim().is_empty() {
@@ -1902,6 +1959,10 @@ async fn subtitles_tracks(
     }
     if !state.sessions.is_source_path_allowed(&req.path) {
         return source_path_forbidden();
+    }
+    if req.request_ocr {
+        let caller = claims.as_ref().map(|Extension(c)| c);
+        return request_picture_ocr(&state, caller, &req).await;
     }
     let manifest = state.sessions.cached_subtitles(&req.path).await;
     let streams = crate::subs::embedded::text_streams(&req.subtitle_tracks);
@@ -1919,7 +1980,8 @@ async fn subtitles_tracks(
         state.sessions.quick_subtitles_running(&req.path)
     };
     let reading = if req.extract {
-        state.sessions.direct_viewer_asked(&req.path);
+        let caller_sub = claims.as_ref().map(|Extension(c)| c.sub.as_str());
+        state.sessions.direct_viewer_asked_by(&req.path, caller_sub);
         let ocr = state.subtitle_tools.ocr.as_ref();
         let sessions = &state.sessions;
         sessions
@@ -5177,6 +5239,145 @@ esac
             assert_eq!(v["error"], "source_path_forbidden");
         }
         assert_eq!(subtitle_passes(tmp.path()), 0);
+    }
+
+    #[tokio::test]
+    async fn subtitles_tracks_request_ocr_gates_route_status_and_direct_polling() {
+        let tmp = tempfile::tempdir().unwrap();
+        let lib = tmp.path().join("lib");
+        std::fs::create_dir_all(&lib).unwrap();
+        let film = lib.join("feature.mkv");
+        std::fs::File::create(&film)
+            .unwrap()
+            .set_len(33 * 1024 * 1024)
+            .unwrap();
+        let ffmpeg = tmp.path().join("ocr_ffmpeg.sh");
+        let tesseract = tmp.path().join("ocr_tesseract.sh");
+        std::fs::write(&ffmpeg, "#!/bin/sh\nexec sleep 10\n").unwrap();
+        std::fs::write(
+            &tesseract,
+            "#!/bin/sh\ncase \" $* \" in *\" --list-langs \"*) printf 'List of available languages (1):\\neng\\n'; exit 0;; esac\nexit 1\n",
+        )
+        .unwrap();
+        for bin in [&ffmpeg, &tesseract] {
+            let mut perms = std::fs::metadata(bin).unwrap().permissions();
+            perms.set_mode(0o755);
+            std::fs::set_permissions(bin, perms).unwrap();
+        }
+        let mut state = multi_subtitle_state(&tmp, 0);
+        state.sessions = state
+            .sessions
+            .with_media_roots(vec![lib])
+            .with_quick_play_ocr_for_test();
+        state.subtitle_tools.ocr = Some(crate::subs::ocr::OcrTools {
+            ffmpeg_bin: ffmpeg.to_string_lossy().into_owned(),
+            tesseract_bin: Some(tesseract.to_string_lossy().into_owned()),
+            threads: 1,
+            background: None,
+        });
+        let app = router(state.clone());
+        let uri = "/api/transcode/subtitles/tracks";
+        let pgs = json!([{ "index": 2, "codec": "hdmv_pgs_subtitle", "language": "eng", "forced": true }]);
+
+        // Outside root stays forbidden.
+        let (status, v) = post_json(
+            &app,
+            uri,
+            json!({ "path": tmp.path().join("outside.mkv"), "subtitle_tracks": pgs, "request_ocr": true }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        assert_eq!(v["error"], "source_path_forbidden");
+
+        // Inactive playback returns 409 and never marks a fake direct viewer.
+        let req_ocr =
+            json!({ "path": film, "subtitle_tracks": pgs, "extract": false, "request_ocr": true });
+        for _ in 0..2 {
+            let (status, v) = post_json(&app, uri, req_ocr.clone()).await;
+            assert_eq!(status, StatusCode::CONFLICT);
+            assert_eq!(v["error"], "playback_inactive");
+        }
+
+        // Direct-play poll records viewer, refuses >32 MiB auto quick OCR.
+        let poll = json!({ "path": film, "subtitle_tracks": pgs, "extract": true });
+        let (status, v) = post_json(&app, uri, poll.clone()).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(v["pending"], false);
+
+        // Explicit on-demand starts once; direct poll now reports pending: true.
+        let (status, v) = post_json(&app, uri, req_ocr.clone()).await;
+        assert_eq!(status, StatusCode::ACCEPTED);
+        assert_eq!(v, json!({ "pending": true, "picture_read": "pending" }));
+        let (status, v) = post_json(&app, uri, req_ocr.clone()).await;
+        assert_eq!(status, StatusCode::ACCEPTED);
+        assert_eq!(v, json!({ "pending": true, "picture_read": "pending" }));
+        let (status, v) = post_json(&app, uri, poll).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(v["pending"], true);
+
+        // Explicit server off returns 409 picture_read_disabled.
+        let mut off_state = state.clone();
+        off_state.sessions = off_state.sessions.with_play_ocr(None);
+        let (status, v) = post_json(&router(off_state), uri, req_ocr.clone()).await;
+        assert_eq!(status, StatusCode::CONFLICT);
+        assert_eq!(v["error"], "picture_read_disabled");
+
+        // Enforced principals keep direct-play watchers isolated per member,
+        // including admins, and never mix with unverified entries.
+        let film2 = film.with_file_name("feature2.mkv");
+        std::fs::File::create(&film2)
+            .unwrap()
+            .set_len(33 * 1024 * 1024)
+            .unwrap();
+        let mut enforced = state;
+        enforced.principal_mode = PrincipalMode::Enforce;
+        enforced.internal_principal_secret = Some(Arc::new(TEST_SECRET.into()));
+        let auth_app = router(enforced);
+        let alice = mint(TEST_SECRET, "plex:alice", "user");
+        let bob = mint(TEST_SECRET, "plex:bob", "user");
+        let admin = mint(TEST_SECRET, "plex:admin", "admin");
+        let post_as = |token: &str, body: Value| {
+            let app = auth_app.clone();
+            let token = token.to_string();
+            async move {
+                let resp = app
+                    .oneshot(
+                        HttpRequest::builder()
+                            .method("POST")
+                            .uri(uri)
+                            .header("content-type", "application/json")
+                            .header("authorization", format!("Bearer {token}"))
+                            .body(Body::from(body.to_string()))
+                            .unwrap(),
+                    )
+                    .await
+                    .unwrap();
+                let st = resp.status();
+                let bytes = axum::body::to_bytes(resp.into_body(), 64 * 1024)
+                    .await
+                    .unwrap();
+                (st, serde_json::from_slice::<Value>(&bytes).unwrap())
+            }
+        };
+        let poll2 = json!({ "path": film2, "subtitle_tracks": pgs, "extract": true });
+        let req2 =
+            json!({ "path": film2, "subtitle_tracks": pgs, "extract": false, "request_ocr": true });
+        for verified in [&alice, &admin] {
+            let (st, v) = post_as(verified, req_ocr.clone()).await;
+            assert_eq!(st, StatusCode::CONFLICT);
+            assert_eq!(v["error"], "playback_inactive");
+        }
+        let (st, v) = post_as(&alice, poll2).await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(v["pending"], false);
+        for other in [&bob, &admin] {
+            let (st, v) = post_as(other, req2.clone()).await;
+            assert_eq!(st, StatusCode::CONFLICT);
+            assert_eq!(v["error"], "playback_inactive");
+        }
+        let (st, v) = post_as(&alice, req2).await;
+        assert_eq!(st, StatusCode::ACCEPTED);
+        assert_eq!(v, json!({ "pending": true, "picture_read": "pending" }));
     }
 
     /// Real-media coverage of the short-audio decision (ffprobe + ffmpeg, and

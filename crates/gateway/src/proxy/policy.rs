@@ -156,7 +156,9 @@ impl Guarded for MediaRoute {
             AddRoomCapture | SolveRoomSession | DeleteRoomSession | DeleteRoomProfile => MEMBER,
 
             // Playing a title, and its dialogue and scene names.
-            PlayGrant | ListSubtitles | SubtitleFile | GetChapters => TITLE,
+            PlayGrant | ListSubtitles | SubtitleFile | PreparePictureSubtitles | GetChapters => {
+                TITLE
+            }
             // Answers with lines of any title. The route that applies the cap to
             // each of them is `/api/search/moments` ([`crate::moments`]).
             SearchMoments => SERVER_ONLY,
