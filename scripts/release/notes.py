@@ -50,15 +50,25 @@ def main() -> int:
 
     lines = [f"# The Emerald Exchange {version}", ""]
     lines += [
-        "## Install or upgrade",
+        "## Fresh install",
         "",
         "```sh",
-        "mkdir emerald && cd emerald",
-        f"curl -fsSL https://github.com/ChrisPachulski/theemeraldexchange/releases/download/{version}/install.sh | sh -s -- /path/to/media",
+        "mkdir emerald && cd emerald &&",
+        f"curl -fsSL https://github.com/ChrisPachulski/theemeraldexchange/releases/download/{version}/install.sh -o install.sh &&",
+        'sh ./install.sh "/path/to/media"',
         "```",
         "",
-        f"This bundle is pinned: its compose files name every image of {version} by digest, so the install does not change until you install another release. "
-        "Check a download with `sha256sum -c SHA256SUMS`; `release-manifest.json` is signed (`release-manifest.json.sig`, Ed25519, public key `selfhost/release-signing.pub`).",
+        f"The Compose files pin the {version} images by digest. "
+        "New installations enable automatic updates where supported. "
+        'To opt out, use `EMERALD_UPDATES=off sh ./install.sh "/path/to/media"` for the last command.',
+        "",
+        "## Existing servers",
+        "",
+        "Keep your current installation directory. If automatic updates are enabled, "
+        "the updater installs the signed release according to your update schedule.",
+        "",
+        "Verify downloaded files with `sha256sum -c SHA256SUMS`. "
+        "`release-manifest.json` is signed with Ed25519 (`release-manifest.json.sig`, public key `selfhost/release-signing.pub`).",
         "",
     ]
     cl = tree / "CHANGELOG.md"
