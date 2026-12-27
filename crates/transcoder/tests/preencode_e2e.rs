@@ -17,6 +17,8 @@
 
 #![cfg(feature = "requires-ffmpeg")]
 
+mod subs_fixture;
+
 use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -27,6 +29,7 @@ use axum::http::{Request, StatusCode};
 use media_core::capability::ClientCaps;
 use media_core::config::PrincipalMode;
 use serde_json::{Value, json};
+use subs_fixture::{ffmpeg_bin, ffprobe_bin};
 use tower::ServiceExt;
 use transcoder::args::HwEncoder;
 use transcoder::concurrency::{Caps, Limiter};
@@ -38,10 +41,6 @@ use transcoder::preencode::{Handle, Store, Worker, WorkerConfig};
 use transcoder::routes::GrantFile;
 use transcoder::session::SessionManager;
 use transcoder::{AppState, build_router};
-
-fn ffmpeg_bin() -> String {
-    std::env::var("TRANSCODER_FFMPEG_BIN").unwrap_or_else(|_| "ffmpeg".to_string())
-}
 
 fn runnable(bin: &str) -> bool {
     std::process::Command::new(bin)
@@ -365,7 +364,7 @@ async fn run(hevc: bool) {
         // init + first segment is a playable HEVC file under Apple's tag.
         let joined = tmp.path().join("joined.mp4");
         std::fs::write(&joined, [init, pre_seg.clone()].concat()).unwrap();
-        let out = std::process::Command::new(ffmpeg.replace("ffmpeg", "ffprobe"))
+        let out = std::process::Command::new(ffprobe_bin())
             .args(["-v", "error", "-select_streams", "v:0"])
             .args(["-show_entries", "stream=codec_name,codec_tag_string"])
             .args(["-of", "csv=p=0"])
@@ -420,26 +419,38 @@ async fn a_preencoded_profile_8_title_keeps_its_dolby_vision_record() {
         eprintln!("SKIP preencode e2e: ffmpeg not runnable ({real:?})");
         return;
     }
+    let real_probe = ffprobe_bin();
     let tmp = tempfile::tempdir().expect("tmpdir");
     let which = |bin: &str| {
         let out = std::process::Command::new("sh")
-            .args(["-c", &format!("command -v {bin}")])
+            .args(["-c", "command -v -- \"$1\"", "sh", bin])
             .output()
             .unwrap();
-        String::from_utf8(out.stdout).unwrap().trim().to_string()
+        assert!(out.status.success(), "cannot resolve {bin:?}");
+        let resolved = String::from_utf8(out.stdout)
+            .unwrap()
+            .trim_end_matches(['\r', '\n'])
+            .to_string();
+        assert!(!resolved.is_empty(), "cannot resolve {bin:?}");
+        let path = std::path::PathBuf::from(resolved);
+        if path.is_relative() {
+            std::env::current_dir().unwrap().join(path)
+        } else {
+            path
+        }
     };
     // No encoder here writes Dolby Vision, so ffprobe is wrapped: it answers
     // the profile 8 question itself and passes everything else through.
     let bin = tmp.path().join("bin");
     std::fs::create_dir(&bin).unwrap();
     symlink(which(&real), bin.join("ffmpeg")).unwrap();
+    symlink(which(&real_probe), bin.join("ffprobe-real")).unwrap();
     let probe = bin.join("ffprobe");
     let record = r#"{"streams":[{"side_data_list":[{"dv_profile":8,"dv_level":6,"rpu_present_flag":1,"el_present_flag":0,"bl_present_flag":1,"dv_bl_signal_compatibility_id":1}]}]}"#;
     std::fs::write(
         &probe,
         format!(
-            "#!/bin/sh\ncase \"$*\" in *\"stream_side_data -print_format\"*) echo '{record}'; exit 0;; esac\nexec {} \"$@\"\n",
-            which(&real.replace("ffmpeg", "ffprobe"))
+            "#!/bin/sh\ncase \"$*\" in *\"stream_side_data -print_format\"*) echo '{record}'; exit 0;; esac\nexec \"${{0%/*}}/ffprobe-real\" \"$@\"\n"
         ),
     )
     .unwrap();
