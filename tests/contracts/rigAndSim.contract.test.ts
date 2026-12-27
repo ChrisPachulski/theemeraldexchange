@@ -4,7 +4,7 @@
 // keeps them harmless on the machine that runs them still holds.
 
 import { spawn, spawnSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
@@ -77,6 +77,32 @@ fs.mkdirSync(out, { recursive: true }); fs.writeFileSync(out + '/index.html', JS
     expect(readFileSync(join(spaDir, 'dist/index.html'), 'utf8')).toBe('""')
   }, 30_000)
 
+  it('a warm seek needs a matching, populated keyframe cache', async () => {
+    const { keyframeCount } = await import(pathToFileURL(join(root, 'rig/lib/keyframes.mjs')).href)
+    const cache = join(tmp, 'kfcache')
+    const file = join(tmp, 'file.ts')
+    writeFileSync(file, 'fixture')
+    expect(keyframeCount(tmp, file)).toBeNull()
+    mkdirSync(cache)
+    const stamp = statSync(file, { bigint: true }).mtimeNs
+    const stored = {
+      path: file, size: 7, keyframes: [0, 2, 4], mtime_secs: Number(stamp / 1_000_000_000n),
+      mtime_nanos: Number(stamp % 1_000_000_000n),
+    }
+    const put = (override: object) => writeFileSync(join(cache, 'probe.json'), JSON.stringify({ ...stored, ...override }))
+    writeFileSync(join(cache, 'incomplete.json'), '{')
+    put({ path: file + '.other' })
+    expect(keyframeCount(tmp, file)).toBeNull()
+    put({ size: 1 })
+    expect(keyframeCount(tmp, file)).toBeNull()
+    put({ mtime_secs: 0 })
+    expect(keyframeCount(tmp, file)).toBeNull()
+    put({ keyframes: [] })
+    expect(keyframeCount(tmp, file)).toBe(0)
+    put({})
+    expect(keyframeCount(tmp, file)).toBe(3)
+  })
+
   it('the rig kills the ffmpegs of its own work dir and no others', async () => {
     const { killStrayFfmpegs } = await import(pathToFileURL(join(root, 'rig/lib/stack.mjs')).href)
     const start = (dir: string) =>
@@ -95,7 +121,7 @@ fs.mkdirSync(out, { recursive: true }); fs.writeFileSync(out + '/index.html', JS
     }
   }, 30_000)
 
-  it('stays out of the images and out of the workflows', () => {
+  it('keeps the full playback matrix and fault simulator out of images and CI', () => {
     const ignored = readFileSync(join(root, '.dockerignore'), 'utf8').split('\n')
     expect(ignored).toEqual(expect.arrayContaining(['/rig', '/sim']))
     const workflows = join(root, '.github/workflows')

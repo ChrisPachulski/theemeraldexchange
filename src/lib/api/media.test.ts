@@ -237,6 +237,27 @@ describe('mediaApi playback + watch', () => {
     expect(body.start_secs).toBe(95)
   })
 
+  it('distinguishes copied video and only requests conversion for an explicit repair', async () => {
+    const hls = { delivery: 'hls', url: '/api/transcode/sid/index.m3u8?t=TOK', durationSecs: 1200 }
+    fetchMock.mockResolvedValueOnce(jsonRes({ ...hls, videoCopied: true }))
+      .mockResolvedValueOnce(jsonRes(hls))
+      .mockResolvedValueOnce(jsonRes({ ...hls, videoCopied: 'false' }))
+
+    const copy = await mediaApi.playback('movie', 7, browserCaps())
+    expect(copy.videoCopied).toBe(true)
+    expect(JSON.parse(fetchMock.mock.calls[0][1].body)).not.toHaveProperty('force_reencode')
+
+    const repaired = await mediaApi.playback('movie', 7, browserCaps(), 95, 'reencode')
+    expect(repaired.videoCopied).not.toBe(true)
+    expect(JSON.parse(fetchMock.mock.calls[1][1].body)).toMatchObject({
+      start_secs: 95, force_hls: true, force_reencode: true,
+    })
+    // A progressive stall can force buffered playback without demanding a re-encode.
+    const buffered = await mediaApi.playback('movie', 7, browserCaps(), 100, true)
+    expect(buffered.videoCopied).not.toBe(true)
+    expect(JSON.parse(fetchMock.mock.calls[2][1].body)).not.toHaveProperty('force_reencode')
+  })
+
   it('playback() sends the Quality cap only when one is picked', async () => {
     const grant = { delivery: 'progressive', url: '/api/media/stream/movie/7?t=TOK', durationSecs: 1200 }
     fetchMock.mockResolvedValueOnce(jsonRes(grant)).mockResolvedValueOnce(jsonRes(grant))
@@ -561,6 +582,24 @@ describe('mediaApi playback + watch', () => {
       season: 1,
       episode: 2,
     })
+  })
+
+  it('orders watch writes without changing the legacy save shape', async () => {
+    fetchMock.mockResolvedValueOnce(jsonRes({
+      delivery: 'progressive', url: '/film', watchEpoch: 23, pictureSubtitleCount: 2,
+    })).mockImplementation(async () => jsonRes({ ok: true }))
+    const grant = await mediaApi.playback('movie', 7, browserCaps())
+    expect(JSON.parse(fetchMock.mock.calls[0][1].body).ordered_progress).toBe(true)
+    expect(grant).toMatchObject({ watchEpoch: 23, pictureSubtitleCount: 2 })
+    const entry = { kind: 'movie' as const, id: 7, positionSecs: 65 }
+    await mediaApi.saveWatch({ ...entry, order: { epoch: 23, sequence: 1 } })
+    mediaApi.flushWatch({ ...entry, order: { epoch: 23, sequence: 2 } })
+    await mediaApi.saveWatch(entry)
+    const bodies = fetchMock.mock.calls.map(([, init]) => JSON.parse(init.body))
+    expect(bodies[1]).toMatchObject({ watch_epoch: 23, watch_sequence: 1 })
+    expect(bodies[2]).toMatchObject({ watch_epoch: 23, watch_sequence: 2 })
+    expect(bodies[3]).not.toHaveProperty('watch_epoch')
+    expect(bodies[3]).not.toHaveProperty('watch_sequence')
   })
 
   it('saveWatch() POSTs floored snake_case progress', async () => {

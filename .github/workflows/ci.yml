@@ -122,6 +122,14 @@ jobs:
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+
+      - name: Select relevant client checks
+        id: clients
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: scripts/ci-client-scope.sh "$BASE" >> "$GITHUB_OUTPUT"
 
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
@@ -144,6 +152,24 @@ jobs:
 
       - name: Build (Vite)
         run: npm run build
+
+      - name: Roku unit and request contracts
+        if: steps.clients.outputs.roku == 'true'
+        run: |
+          npm --prefix clients/roku ci --ignore-scripts
+          npm --prefix clients/roku test
+          git diff --exit-code -- clients/roku/requests.json clients/roku/contract
+
+      - name: Family filter with generated clips
+        if: steps.clients.outputs.family == 'true'
+        run: |
+          python3 -m venv "$RUNNER_TEMP/filter"
+          "$RUNNER_TEMP/filter/bin/python" -m pip install --only-binary=:all: -r tools/family-filter/requirements.txt
+          if ! command -v ffprobe || ! command -v ffmpeg; then
+            scripts/ci-install-ffmpeg.sh "$RUNNER_TEMP/ffmpeg"
+            export PATH="$RUNNER_TEMP/ffmpeg:$PATH"
+          fi
+          "$RUNNER_TEMP/filter/bin/python" -B -m unittest discover -s tools/family-filter/tests -p 'test_*.py' -v
 
       - name: Upload coverage report
         if: always()
@@ -767,9 +793,11 @@ jobs:
         # EEX_RELEASE must be the same short sha deploy-nas.sh computes locally:
         # its post-deploy drift check compares /api/version against it.
         run: |
-          echo "base=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/theemeraldexchange" >> "$GITHUB_OUTPUT"
-          echo "short=$(git rev-parse --short HEAD)" >> "$GITHUB_OUTPUT"
-          echo "sha=sha-${GITHUB_SHA}" >> "$GITHUB_OUTPUT"
+          {
+            echo "base=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/theemeraldexchange"
+            echo "short=$(git rev-parse --short HEAD)"
+            echo "sha=sha-${GITHUB_SHA}"
+          } >> "$GITHUB_OUTPUT"
 
       - name: Log in to GHCR
         if: env.PUSH == 'true'
@@ -829,12 +857,16 @@ jobs:
             -e ALLOWED_ORIGINS=https://example.invalid \
             theemeraldexchange-backend:ci
           for i in $(seq 1 30); do
-            curl -fsS http://127.0.0.1:3001/api/health && break || sleep 2
-            [ "$i" = 30 ] && { docker logs backend; exit 1; }
+            if curl -fsS http://127.0.0.1:3001/api/health; then break; fi
+            if [ "$i" = 30 ]; then docker logs backend; exit 1; fi
+            sleep 2
           done
           curl -fsS http://127.0.0.1:3001/api/version | grep -q '"release":"${{ steps.rel.outputs.short }}"'
           # Node-free: the runtime image carries no node binary.
-          ! docker exec backend sh -c 'command -v node'
+          if docker exec backend sh -c 'command -v node'; then
+            echo "::error::unexpected Node executable in the gateway image"
+            exit 1
+          fi
           # The image runs the binary this run compiled, byte for byte.
           docker exec backend sha256sum /usr/local/bin/eex-gateway | cut -d' ' -f1 \
             | grep -qx "$(sha256sum prebuilt/eex-gateway | cut -d' ' -f1)"

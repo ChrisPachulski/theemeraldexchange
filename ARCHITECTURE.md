@@ -4,9 +4,10 @@ The React web client and the native Apple clients use one Rust gateway. Start
 with [the self-host guide](README.md) to install the server or [the operations
 runbook](DEPLOY.md) to maintain the owner deployment.
 
-Both deployments run five services built from this Cargo workspace. The
-[self-host bundle](selfhost/docker-compose.yml) pulls prebuilt images and
-serves the web app from the gateway. The [owner deployment](docker-compose.yml)
+The default self-host layout runs [one program](crates/emerald) with all
+five services and the web client. The [single-container bundle](selfhost/docker-compose.one.yml)
+uses that program. The [split bundle](selfhost/docker-compose.yml) runs separate
+services and serves the web app from the gateway. The [owner deployment](docker-compose.yml)
 normally pulls commit-tagged images, serves the web app on Netlify and adds
 optional tunnel and telemetry services.
 
@@ -28,7 +29,14 @@ optional tunnel and telemetry services.
 
 - [**media-core**](crates/media-core/src/main.rs) scans the read-only library
   into `media.db`, serves metadata and direct file streams, and hands HLS
-  requests to the transcoder. It starts its own periodic scanner.
+  requests to the transcoder. Its periodic scanner [protects the catalog](crates/media-core/src/scanner/prune.rs)
+  if a configured library becomes unreadable, appears empty or loses all of
+  its indexed files. It also holds a loss of more than half the files when
+  at least three disappear. Other healthy roots can still reconcile.
+  If you deliberately removed that much media, verify the mount and its
+  contents first. Put a regular file named `.emerald-prune-missing` directly
+  in that library root for one scan, then remove it. While present it permits
+  deletion of absent titles and their progress. It cannot override I/O errors.
 - [**iptv**](crates/iptv/src/main.rs) owns `iptv.db`, provider connections, the
   guide, live and catch-up streams, recording and nightly snapshots. The
   [gateway proxy](crates/gateway/src/proxy/iptv.rs) applies membership,
@@ -114,6 +122,11 @@ a title's content.
 
 A movie or episode playback request first goes to media-core. Compatible
 files can play directly. For HLS, media-core starts a transcode session.
+Optional probes share 1.5 seconds within the five-second grant deadline.
+On a damaged copy, the server keeps the segment numbers and discontinuity
+markers it already advertised. See the [client contract](docs/API.md#playback-recovery)
+for conversion, subtitle availability and ordered progress.
+
 The gateway gives manifest readiness and optional preview discovery a
 shared 12-second budget after handoff. Preview discovery gets at most one
 second. If the manifest takes longer, the player still gets the grant so

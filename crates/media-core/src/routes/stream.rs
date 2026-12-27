@@ -1,7 +1,5 @@
-//!/ Process-wide HTTP client for the outbound transcoder handoff. Built once and
-//!/ reused so each transcode-required request does not spin up a fresh connection
-//!/ pool. A short timeout keeps a slow/dead transcoder from holding the request
-//!/ open — on timeout we fall back to the `503 transcoder required` path.
+//! Process-wide HTTP client for the outbound transcoder handoff. Built once
+//! and reused so each request does not spin up a fresh connection pool.
 
 use super::library::prewarm_next_episode;
 use super::room::{RoomStatus, playable_room};
@@ -14,7 +12,7 @@ pub(super) fn transcoder_http(transcoder_url: &str) -> emerald_fetch::InternalFe
     CLIENT
         .get_or_init(|| {
             emerald_fetch::InternalFetcher::builder()
-                .timeout(std::time::Duration::from_secs(5))
+                .timeout(crate::playback_budget::TRANSCODE_GRANT)
                 // Never take the principal to wherever a redirect points.
                 .no_redirects()
                 .build()
@@ -89,16 +87,24 @@ pub(super) struct GrantBody {
     caps: ClientCaps,
     #[serde(default)]
     room_profile: Option<String>,
+    #[serde(default)]
+    ordered_progress: bool,
 }
 
 pub(super) async fn play_grant(
     State(state): State<AppState>,
     claims: Option<Extension<InternalClaims>>,
     Path((kind, id)): Path<(String, i64)>,
+    Query(query): Query<WatchQuery>,
     body: Option<Json<GrantBody>>,
 ) -> AppResult<Json<Value>> {
     let file = resolve_media_file(&state, &kind, id).await?;
-    let GrantBody { caps, room_profile } = body.map(|Json(b)| b).unwrap_or_default();
+    let GrantBody {
+        caps,
+        room_profile,
+        ordered_progress,
+    } = body.map(|Json(b)| b).unwrap_or_default();
+    let claims = claims.map(|Extension(c)| c);
     // Audio always direct-plays (never transcoded); video runs the capability
     // decision against the advertised client caps.
     let (mut direct_play, mut reason) = if !can_transcode(&kind) {
@@ -123,11 +129,7 @@ pub(super) async fn play_grant(
     // Autoplay-next: warm the next episode's keyframes now so its first play scrubs
     // too (best-effort, fire-and-forget; no-op for movies / the last episode).
     if kind == "episode" {
-        tokio::spawn(prewarm_next_episode(
-            state.clone(),
-            claims.map(|Extension(c)| c),
-            id,
-        ));
+        tokio::spawn(prewarm_next_episode(state.clone(), claims.clone(), id));
     }
 
     let mut answer = json!({
@@ -146,6 +148,10 @@ pub(super) async fn play_grant(
         },
         "streamUrl": stream_url,
     });
+    if ordered_progress && can_transcode(&kind) && (claims.is_some() || query.sub.is_some()) {
+        let sub = acting_sub(&claims, query.sub, &state.config.principal_mode)?;
+        answer["watchEpoch"] = json!(super::watch::reserve_epoch(&state, &sub, &kind, id).await?);
+    }
     if let Some(status) = room_status {
         answer["room_correction"] = json!(status);
     }
@@ -208,6 +214,9 @@ pub(super) struct StreamCapsQuery {
     /// direct-play-eligible file to a lossless copy-remux session.
     #[serde(default)]
     force_transcode: bool,
+    /// The player could not decode a copied stream and requested a fresh encode.
+    #[serde(default)]
+    force_reencode: bool,
     /// Play through this room-correction profile (see `room::playable_room`
     /// for when it is ignored).
     room_profile: Option<String>,
@@ -226,6 +235,7 @@ impl StreamCapsQuery {
             || self.hls_fmp4_hevc
             || self.dolby_vision
             || self.force_transcode
+            || self.force_reencode
     }
 
     fn to_caps(&self) -> ClientCaps {
@@ -311,6 +321,7 @@ pub(super) struct TranscodeHandoff<'a> {
     /// Forward the client's explicit buffered-delivery request so the
     /// transcoder skips its own DirectPlay short-circuit.
     force_transcode: bool,
+    force_reencode: bool,
     /// Room-correction filters to play the sound through, or why the profile
     /// the client named is not applied. `None` when it named none.
     room: Option<Result<RoomWire, RoomStatus>>,
@@ -369,6 +380,9 @@ impl TranscodeHandoff<'_> {
             "start_secs": self.start_secs,
             "force_transcode": self.force_transcode,
         });
+        if self.force_reencode {
+            body["force_reencode"] = json!(true);
+        }
         if let Some(Ok(room)) = &self.room {
             body["room"] = json!(room);
         }
@@ -380,9 +394,7 @@ impl TranscodeHandoff<'_> {
 /// response into the media-core handoff contract. Returns the JSON grant the
 /// client (via the Hono proxy) consumes to start HLS playback.
 ///
-/// Failure handling treats an unreachable/slow/erroring transcoder as "offline"
-/// → `AppError::TranscoderRequired` (503), identical to the no-URL path, so a
-/// transcoder outage degrades to the exact pre-M4 behavior rather than a 500.
+/// A missed deadline (504) is distinct from an unreachable transcoder (503).
 pub(super) async fn handoff_to_transcoder(
     state: &AppState,
     transcoder_url: &str,
@@ -403,15 +415,25 @@ pub(super) async fn handoff_to_transcoder(
 
     let resp = match request.send().await {
         Ok(r) => r,
+        Err(e) if e.is_timeout() => {
+            tracing::warn!(error = %e, "transcoder grant timed out");
+            return Err(AppError::TranscodePlanningTimeout);
+        }
         Err(e) => {
-            // Unreachable/timeout → behave as if no transcoder is configured.
             tracing::warn!(error = %e, url = %url, "transcoder unreachable; treating as offline");
             return Err(AppError::TranscoderRequired);
         }
     };
 
     let status = resp.status();
-    let payload: Value = resp.json().await.unwrap_or_else(|_| json!({}));
+    let payload: Value = match resp.json().await {
+        Ok(payload) => payload,
+        Err(e) if e.is_timeout() => {
+            tracing::warn!(error = %e, "transcoder grant body timed out");
+            return Err(AppError::TranscodePlanningTimeout);
+        }
+        Err(_) => json!({}),
+    };
 
     if status.is_success() {
         // The transcoder echoes directPlay:true only if it somehow disagreed
@@ -464,6 +486,11 @@ pub(super) async fn handoff_to_transcoder(
             "startSecs": start_secs,
             "reason": reason,
         });
+        // Only an ordinary stream copy is eligible for the player's decode
+        // recovery. Older transcoders may omit the plan entirely.
+        if payload["plan"]["video"] == "Copy" {
+            answer["videoCopied"] = json!(true);
+        }
         if let Some(room) = &handoff.room {
             // The transcoder has the last word on what it plays.
             let status = match room {
@@ -476,8 +503,16 @@ pub(super) async fn handoff_to_transcoder(
         return Ok(Json(answer).into_response());
     }
 
+    if status == StatusCode::GATEWAY_TIMEOUT && payload["error"] == "transcode_planning_timeout" {
+        return Err(AppError::TranscodePlanningTimeout);
+    }
+    if status == StatusCode::UNSUPPORTED_MEDIA_TYPE
+        && payload["error"] == "dolby_vision_unsupported"
+    {
+        return Err(AppError::DolbyVisionUnsupported);
+    }
     // Surface a genuine "all transcode slots busy" as a 503 the client can
-    // back off on; any other transcoder error also degrades to 503 offline.
+    // back off on. Never forward arbitrary upstream error bodies.
     if payload.get("error").and_then(Value::as_str) == Some("transcoder_busy") {
         tracing::info!("transcoder busy at capacity");
         return Ok((
@@ -678,9 +713,12 @@ pub(super) async fn stream_file(
         // `force_transcode` bypasses the decision: decide() WILL say
         // direct_play for these files, but the client has asked for buffered
         // (HLS) delivery, so the handoff must be explicit.
-        if caps_q.force_transcode || corrected || !decision.direct_play {
+        let force_transcode = caps_q.force_transcode || caps_q.force_reencode;
+        if force_transcode || corrected || !decision.direct_play {
             let reason = if corrected {
                 ROOM_REASON.to_string()
+            } else if caps_q.force_reencode {
+                "client could not decode copied video".to_string()
             } else if caps_q.force_transcode {
                 "client requested buffered delivery".to_string()
             } else {
@@ -698,7 +736,8 @@ pub(super) async fn stream_file(
                         claims: &claims,
                         start_secs: caps_q.start_secs.unwrap_or(0),
                         reason: &reason,
-                        force_transcode: caps_q.force_transcode,
+                        force_transcode,
+                        force_reencode: caps_q.force_reencode,
                         room,
                     };
                     return handoff_to_transcoder(&state, transcoder_url, &handoff).await;
@@ -1325,6 +1364,36 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn stream_handoff_recovery_requests_a_reencode_and_only_marks_actual_copies() {
+        for (query, video, copied) in [
+            ("force_transcode=true", json!("Copy"), true),
+            ("force_reencode=true", json!({"EncodeH264": {}}), false),
+        ] {
+            let grant = json!({"sessionId": "hls", "plan": {"video": video}});
+            let seen = Arc::new(tokio::sync::Mutex::new(None));
+            let (base, handle) =
+                spawn_mock_transcoder_capture(grant, StatusCode::OK, seen.clone()).await;
+            let state = test_state_with_transcoder(&base).await;
+            let file = seed_media_file(&state, "/lib/copy.mp4").await;
+            let movie = seed_movie_for_file(&state, file).await;
+            let resp = crate::build_router(state)
+                .oneshot(req("GET", format!(
+                    "/api/media/stream/movie/{movie}?containers=mp4&video_codecs=h264&start_secs=95&{query}"
+                )))
+                .await
+                .unwrap();
+            assert_eq!(resp.status(), StatusCode::OK);
+            let answer = body_json(resp).await;
+            assert_eq!(answer["videoCopied"] == true, copied, "{query}");
+            let sent = seen.lock().await.clone().unwrap();
+            assert_eq!(sent["force_transcode"], true);
+            assert_eq!(sent["force_reencode"] == true, !copied, "{query}");
+            assert_eq!(sent["start_secs"], 95);
+            handle.abort();
+        }
+    }
+
+    #[tokio::test]
     async fn stream_handoff_forwards_native_hls() {
         // 2026-10-16 review item 21: grant_body dropped native_hls, so the
         // transcoder never muxed the alternate audio tracks for AVPlayer.
@@ -1453,6 +1522,58 @@ mod tests {
         let v = body_json(resp).await;
         assert_eq!(v["error"], "transcoder_busy");
         handle.abort();
+    }
+
+    #[tokio::test]
+    async fn stream_handoff_preserves_known_grant_errors_without_backend_details() {
+        for (status, code) in [
+            (StatusCode::GATEWAY_TIMEOUT, "transcode_planning_timeout"),
+            (
+                StatusCode::UNSUPPORTED_MEDIA_TYPE,
+                "dolby_vision_unsupported",
+            ),
+        ] {
+            let (base, handle) = spawn_mock_transcoder(
+                json!({"error": code, "debug": "private upstream detail"}),
+                status,
+            )
+            .await;
+            let state = test_state_with_transcoder(&base).await;
+            let file = seed_media_file(&state, "/lib/format.mkv").await;
+            let movie = seed_movie_for_file(&state, file).await;
+            let resp = crate::build_router(state)
+                .oneshot(req(
+                    "GET",
+                    format!("/api/media/stream/movie/{movie}?force_transcode=true"),
+                ))
+                .await
+                .unwrap();
+            assert_eq!(resp.status(), status);
+            assert_eq!(body_json(resp).await, json!({"error": code}));
+            handle.abort();
+        }
+    }
+
+    #[tokio::test]
+    async fn stream_handoff_timeout_differs_from_an_unreachable_transcoder() {
+        // The peer accepts TCP connections but never answers the grant.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let state = test_state_with_transcoder(&base).await;
+        let file_id = seed_media_file(&state, "/lib/slow.mkv").await;
+        let movie_id = seed_movie_for_file(&state, file_id).await;
+        let resp = crate::build_router(state)
+            .oneshot(req(
+                "GET",
+                format!("/api/media/stream/movie/{movie_id}?containers=mp4&video_codecs=av1"),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::GATEWAY_TIMEOUT);
+        assert_eq!(
+            body_json(resp).await,
+            json!({"error": "transcode_planning_timeout"})
+        );
     }
 
     #[tokio::test]

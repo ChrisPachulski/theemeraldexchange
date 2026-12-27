@@ -67,7 +67,8 @@ def run(cmd, timeout, cwd=None, nice=None, capture_stdout=False, should_abort=No
                 except subprocess.TimeoutExpired:
                     reason = should_abort() if should_abort else None
                     if reason:
-                        _stop_group(proc)
+                        # The exception handler owns cleanup. Signalling a reaped
+                        # group again can race a disappearing or reused PID.
                         raise Preempted(str(reason)) from None
         except BaseException:  # Ctrl-C / SIGTERM: never leave our child running
             _stop_group(proc)

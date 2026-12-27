@@ -1,4 +1,4 @@
-import { test, expect, type Page } from '@playwright/test'
+import { test, expect, type Locator, type Page } from '@playwright/test'
 import { REGULAR_USER, installBackgroundMocks, mockMe } from './helpers/mockApi'
 
 // Library parity with the Apple app: one-tap Resume/Play SxEy and a playable
@@ -102,6 +102,84 @@ async function openLibrary(page: Page, tab: 'movies' | 'tv') {
 }
 
 const cardTitles = (page: Page) => page.locator('.media-card__title').allTextContents()
+
+// The controls below have flat fills, sometimes translucent. Have Chromium
+// composite their actual CSS colours into sRGB, including the oklch tokens.
+async function textContrast(text: Locator) {
+  return text.evaluate(async (el) => {
+    // Reduced-motion transitions can still take one frame to reach the
+    // hover or focus colour. Read the completed state.
+    const control = el.closest('button') ?? el
+    await Promise.all(control.getAnimations().map((animation) => animation.finished))
+    const canvas = document.createElement('canvas')
+    canvas.width = canvas.height = 1
+    const ctx = canvas.getContext('2d')!
+    const paint = (color: string) => {
+      ctx.fillStyle = color
+      ctx.fillRect(0, 0, 1, 1)
+    }
+    const luminance = () => {
+      const [r, g, b, a] = ctx.getImageData(0, 0, 1, 1).data
+      if (a !== 255) throw new Error('Contrast requires an opaque background')
+      const linear = (c: number) => c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4
+      return 0.2126 * linear(r / 255) + 0.7152 * linear(g / 255) + 0.0722 * linear(b / 255)
+    }
+    const layers: string[] = []
+    for (let node: Element | null = el; node; node = node.parentElement) {
+      layers.unshift(getComputedStyle(node).backgroundColor)
+    }
+    layers.forEach(paint)
+    const bg = luminance()
+    paint(getComputedStyle(el).color)
+    const fg = luminance()
+    return (Math.max(fg, bg) + 0.05) / (Math.min(fg, bg) + 0.05)
+  })
+}
+
+for (const width of [375, 1280]) {
+  test(`library and episode controls maintain text contrast at ${width}px`, async ({ page }, testInfo) => {
+    await page.setViewportSize({ width, height: 812 })
+    await page.emulateMedia({ reducedMotion: 'reduce' })
+    await setup(page, { watch: [watchRow('episode', 102, 300, 1500)] })
+    await openLibrary(page, 'tv')
+    const ratios: Record<string, number> = {}
+    if (width === 1280) {
+      const all = page.getByRole('tablist', { name: 'Filter by letter' }).getByRole('tab', { name: 'All' })
+      ratios['Active alphabet'] = await textContrast(all.locator('.alpha__chip-label'))
+      ratios['Active count'] = await textContrast(all.locator('.alpha__chip-count'))
+    }
+    await page.getByRole('button', { name: 'Test Show' }).click()
+    const detail = page.getByRole('dialog', { name: 'Test Show' })
+    const resume = detail.getByRole('button', { name: 'Resume S1E2' })
+    await expect(resume).toBeVisible()
+    await page.mouse.move(0, 0)
+    await page.screenshot({ path: testInfo.outputPath('show.png'), animations: 'disabled' })
+    const season = detail.getByRole('tab', { name: /Season 1/ })
+    const other = detail.getByRole('tab', { name: /Season 2/ })
+    const episode = detail.getByRole('button', { name: /Second/ })
+    for (const [label, control, text] of [
+      ['Resume', resume, resume],
+      ['Selected season', season, season.locator('.detail__season-air')],
+      ['Other season', other, other.locator('.detail__season-air')],
+      ['Episode date', episode, episode.locator('.detail__episode-air').first()],
+      ['Episode runtime', episode, episode.getByText('25 min', { exact: true })],
+    ] as const) {
+      ratios[label] = await textContrast(text)
+      await control.hover()
+      ratios[label + ' hovered'] = await textContrast(text)
+      await page.mouse.move(0, 0)
+      await page.keyboard.press('Tab')
+      await control.focus()
+      await expect(control).toBeFocused()
+      await expect(control).toHaveCSS('outline-style', 'solid')
+      ratios[label + ' focused'] = await textContrast(text)
+      await control.blur()
+    }
+    await page.screenshot({ path: testInfo.outputPath('episodes.png'), animations: 'disabled' })
+    await testInfo.attach('contrast', { body: JSON.stringify(ratios), contentType: 'application/json' })
+    for (const [name, ratio] of Object.entries(ratios)) expect.soft(ratio, name).toBeGreaterThanOrEqual(4.5)
+  })
+}
 
 test('library sorts by Recently added and by Rating', async ({ page }) => {
   await setup(page)

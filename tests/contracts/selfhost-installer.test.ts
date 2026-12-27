@@ -7,7 +7,7 @@ import { spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import { dirname, resolve, join } from 'node:path'
 import {
-  chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync,
+  chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync,
   writeFileSync,
 } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -63,7 +63,8 @@ exit 0
 `
 
 function box() {
-  const root = mkdtempSync(join(tmpdir(), 'selfhost-installer-'))
+  // The shell's pwd resolves macOS's /var -> /private/var symlink.
+  const root = mkdtempSync(join(realpathSync(tmpdir()), 'selfhost-installer-'))
   dirs.push(root)
   const [server, bin, stub, media] = ['server', 'bin', 'stub', 'media'].map((n) => join(root, n))
   for (const d of [server, bin, stub, media]) mkdirSync(d)
@@ -259,6 +260,9 @@ describe('install.sh: automatic updates', () => {
     const r = b.run(signed())
     expect(r.code).toBe(0)
     expect(r.out).toContain('Automatic updates are on')
+    expect(r.out).toMatch(/3 days.*idle/)
+    expect(r.out).toMatch(/7 days.*quiet hours/)
+    expect(r.out).toMatch(/interrupt.*recording/)
     expect(r.out).toContain('EMERALD_UPDATES=off')
     expect(r.out).toContain('v1.2.0 is running')
     expect(b.calls()).toMatch(updaterUp)
@@ -319,13 +323,36 @@ describe('install.sh: automatic updates', () => {
     expect(b.env().match(/^EMERALD_UPDATES=/gm)).toHaveLength(1)
   })
 
-  it('images of the household and a Docker elsewhere leave them off', () => {
+  it('images of the household leave them off', () => {
     const own = box()
     expect(own.run({ ...signed(), EMERALD_IMAGE: 'mine:1' }).out).toContain('images of your own')
     expect(own.calls()).not.toMatch(updaterUp)
-    const far = box()
-    expect(far.run({ ...signed(), DOCKER_HOST: 'tcp://nas:2375' }).out).toContain('another machine')
-    expect(far.calls()).not.toMatch(updaterUp)
+  })
+
+  it.each([
+    ['Darwin', 'DOCKER_HOST', 'tcp://nas:2375'],
+    ['Darwin', 'FAKE_HOST', 'ssh://nas'],
+    ['Linux', 'FAKE_HOST', 'tcp://nas:2375'],
+  ])('never starts a socket updater on a remote daemon (%s %s %s)', (os, source, endpoint) => {
+    const b = box()
+    b.tool('uname', `#!/bin/sh\necho ${os}\n`)
+    const r = b.run({ ...signed(), [source]: endpoint })
+    expect(r.code).toBe(0)
+    expect(r.out).toContain('another machine')
+    expect(b.calls()).not.toContain('docker-compose.updater.yml')
+    expect(b.env()).not.toContain('EMERALD_DIR=')
+  })
+
+  it.each([
+    ['Darwin', 'unix:///home/test/.docker/run/docker.sock', ''],
+    ['Linux', 'unix:///run/user/1000/docker.sock', '/run/user/1000/docker.sock'],
+  ])('maps a local socket for the updater on %s', (os, endpoint, socket) => {
+    const b = box()
+    b.tool('uname', `#!/bin/sh\necho ${os}\n`)
+    const r = b.run({ ...signed(), FAKE_HOST: endpoint })
+    expect(r.code).toBe(0)
+    expect(b.calls()).toMatch(updaterUp)
+    expect(b.env().match(/^EMERALD_DOCKER_SOCK=(.*)$/m)?.[1] ?? '').toBe(socket)
   })
 
   it('trouble with the updater does not fail the install', () => {
@@ -446,6 +473,40 @@ describe('install.sh: which bundle', () => {
 // What the containers of tests/install-matrix cannot be: Windows, a download
 // that breaks off, a compose that is not there.
 describe('install.sh: other machines', () => {
+  it.each([
+    ['curl', 'one', 'docker-compose.one.yml', 'latest'],
+    ['wget', 'services', 'docker-compose.yml', 'v1.2.3'],
+    ['curl', 'services', 'env.example', 'latest'],
+    ['curl', 'services', 'tailscale-serve.json', 'latest'],
+  ])('explains a missing public bundle asset (%s, %s, %s, %s) before writing .env or starting anything', (tool, bundle, asset, version) => {
+    const b = box()
+    const target = version === 'latest' ? 'latest/download' : `download/${version}`
+    const url = `https://github.com/ChrisPachulski/theemeraldexchange/releases/${target}/${asset}`
+    b.tool(tool, `#!/bin/sh
+for a; do
+  case "$p" in -o|-O|-qO) out=$a ;; esac
+  case "$a" in https:*) url=$a ;; esac
+  p=$a
+done
+if [ "$url" = "${url}" ]; then
+  echo 'incomplete' > "$out"
+  if [ "${tool}" = curl ]; then printf 404; else echo '  HTTP/1.1 404 Not Found' >&2; fi
+  exit 1
+fi
+cp "$BUNDLE/$(basename "$out" .part)" "$out"
+`)
+    if (tool === 'wget') b.hide('curl')
+    const r = b.run({ EMERALD_SOURCE: '', EMERALD_VERSION: version, EMERALD_BUNDLE: bundle })
+    expect(r.code).toBe(1)
+    expect(r.out).toContain(url)
+    expect(r.out).toMatch(/404.*release bundle/i)
+    expect(r.out).toMatch(/build from source/i)
+    expect(b.has('.env')).toBe(false)
+    const file = asset === 'env.example' ? '.env.example' : asset
+    expect(b.has(file) || b.has(`${file}.part`)).toBe(false)
+    expect(b.calls()).not.toMatch(/ (up|pull)(?: |$)/m)
+  })
+
   it('Git Bash: the claim code is read, and the folder is one Docker on Windows takes', () => {
     const b = box()
     // MSYS rewrites /data/... in arguments unless told not to; cygpath is its own tool.
@@ -472,7 +533,7 @@ exec "$STUB/docker" "$@"
     const b = box()
     for (const t of ['curl', 'wget']) {
       b.tool(t, `#!/bin/sh
-for a; do case "$p" in -o|-qO) out=$a ;; esac; p=$a; done
+for a; do case "$p" in -o|-O|-qO) out=$a ;; esac; p=$a; done
 echo "services:" > "$out"; [ -f "$STUB/online" ] || exit 1
 cp "$BUNDLE/$(basename "$out" .part)" "$out"
 `)

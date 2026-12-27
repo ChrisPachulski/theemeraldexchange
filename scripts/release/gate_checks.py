@@ -30,11 +30,12 @@ search for one particular bug:
 Usage: gate_checks.py --tree DIR [--check NAME ...] [--json]
 Exit:  0 all selected checks pass · 1 at least one finding · 2 usage/tool error
 
-Stdlib only; compose files are parsed by `docker compose config`.
+Stdlib only. Requires Compose v2 (plugin or standalone) with config --format json.
 """
 from __future__ import annotations
 
 import argparse
+import functools
 import json
 import os
 import re
@@ -73,22 +74,36 @@ def compose_files(tree: Path) -> list[Path]:
     return out
 
 
-def docker_compose(args: list[str], cwd: Path, env_file: Path | None = None) -> subprocess.CompletedProcess:
-    cmd = ["docker", "compose"]
-    if env_file is not None:
-        cmd += ["--env-file", str(env_file)]
-    cmd += args
-    env = dict(os.environ)
-    # The tree's compose must be judged on its own, not on the caller's shell.
-    for k in list(env):
-        if k.startswith("COMPOSE_") or k in ("EEX_RELEASE",):
-            env.pop(k)
-    return subprocess.run(cmd, cwd=cwd, env=env, capture_output=True, text=True)
+@functools.lru_cache(maxsize=1)
+def compose_command() -> list[str]:
+    for cmd in (["docker", "compose"], ["docker-compose"]):
+        try:
+            version = subprocess.run([*cmd, "version", "--short"], capture_output=True, text=True)
+        except FileNotFoundError:
+            continue
+        if version.returncode == 0 and re.match(r"^v?(?:[2-9]|[1-9][0-9]+)\.", version.stdout):
+            return cmd
+    raise RuntimeError("Compose v2 or newer is required (docker compose or docker-compose)")
+
+
+def docker_compose(path: Path, args: list[str]) -> subprocess.CompletedProcess:
+    # Compose 2.37 parses the colon inside ${VAR:-...} as a mount separator
+    # with --no-interpolate. Render real defaults and synthetic required values,
+    # never the operator's .env or exported variables. Use this same environment
+    # for the full model and every individual profile validation.
+    text = path.read_text()
+    env = {k: os.environ[k] for k in ("PATH", "HOME", "DOCKER_CONFIG") if k in os.environ}
+    with tempfile.NamedTemporaryFile("w", suffix=".env") as tf:
+        for v in sorted(required_vars(text)):
+            tf.write(f"{v}=/tmp/gate-{v.lower()}\n")
+        tf.flush()
+        cmd = [*compose_command(), "--env-file", tf.name, "-f", str(path), *args]
+        return subprocess.run(cmd, cwd=path.parent, env=env, capture_output=True, text=True)
 
 
 def load_compose(path: Path) -> dict:
-    """The compose model with every profile enabled and nothing interpolated."""
-    r = docker_compose(["-f", str(path), "--profile", "*", "config", "--no-interpolate", "--format", "json"], path.parent)
+    """Render the complete project with every profile enabled."""
+    r = docker_compose(path, ["--profile", "*", "config", "--format", "json"])
     if r.returncode != 0:
         raise RuntimeError(r.stderr.strip() or "docker compose config failed")
     return json.loads(r.stdout)
@@ -122,28 +137,20 @@ def required_vars(text: str) -> set[str]:
 def check_compose_config(tree: Path, f: Findings) -> None:
     for path in compose_files(tree):
         rel = str(path.relative_to(tree))
-        text = path.read_text()
         try:
             model = load_compose(path)
         except RuntimeError as e:
             f.fail("compose-config", rel, f"does not parse: {e}")
             continue
         profiles = sorted({p for s in model.get("services", {}).values() for p in (s.get("profiles") or [])})
-        with tempfile.NamedTemporaryFile("w", suffix=".env", delete=False) as tf:
-            for v in sorted(required_vars(text)):
-                tf.write(f"{v}=/tmp/gate-{v.lower()}\n")
-            envp = Path(tf.name)
-        try:
-            combos: list[tuple[str, list[str]]] = [("no profile", [])]
-            combos += [(f"profile {p}", ["--profile", p]) for p in profiles]
-            if len(profiles) > 1:
-                combos.append(("all profiles", ["--profile", "*"]))
-            for label, pargs in combos:
-                r = docker_compose(["-f", str(path), *pargs, "config", "-q"], path.parent, envp)
-                if r.returncode != 0:
-                    f.fail("compose-config", rel, f"invalid with {label}: {r.stderr.strip().splitlines()[-1] if r.stderr.strip() else 'error'}")
-        finally:
-            envp.unlink(missing_ok=True)
+        combos: list[tuple[str, list[str]]] = [("no profile", [])]
+        combos += [(f"profile {p}", ["--profile", p]) for p in profiles]
+        if len(profiles) > 1:
+            combos.append(("all profiles", ["--profile", "*"]))
+        for label, pargs in combos:
+            r = docker_compose(path, [*pargs, "config", "-q"])
+            if r.returncode != 0:
+                f.fail("compose-config", rel, f"invalid with {label}: {r.stderr.strip().splitlines()[-1] if r.stderr.strip() else 'error'}")
 
 
 # ── Dockerfile model ─────────────────────────────────────────────────────────
@@ -860,6 +867,11 @@ def main() -> int:
     ap.add_argument("--print-bundle-images", action="store_true", help="print {image name: Dockerfile} for the bundle's first-party images and exit")
     args = ap.parse_args()
     tree = Path(args.tree).resolve()
+    try:
+        compose_command()
+    except RuntimeError as e:
+        print(f"gate_checks: {e}", file=sys.stderr)
+        return 2
     if args.print_bundle_images:
         out = {}
         matrices = publish_matrix(tree)
@@ -869,9 +881,6 @@ def main() -> int:
         json.dump(out, sys.stdout, indent=2)
         print()
         return 0 if all(out.values()) else 1
-    if subprocess.run(["docker", "compose", "version"], capture_output=True).returncode != 0:
-        print("gate_checks: `docker compose` is required to parse compose files", file=sys.stderr)
-        return 2
     f = Findings()
     selected = args.check or list(CHECKS)
     for name in selected:

@@ -39,6 +39,7 @@ use media_core::models::AudioTrack;
 /// of the feature under `preencode/`.
 #[path = "preencode/session_hook.rs"]
 mod preencode_hook;
+mod publication;
 
 /// 30s with no heartbeat → reap (mirrors `IDLE_MS` in iptvRemux.ts).
 const IDLE_TIMEOUT: Duration = Duration::from_secs(30);
@@ -399,6 +400,10 @@ struct Session {
     /// Highest main-pipeline segment a client has fetched. A damage repair
     /// never replaces a segment at or below it.
     max_served_segment: Option<u64>,
+    /// An EVENT playlist commits a segment's discontinuity sequence even
+    /// before anyone fetches the segment. Serialize reads with damage repair,
+    /// separately for each timeline, without holding the session map over I/O.
+    announced: Arc<Mutex<Option<u64>>>,
     /// The source has been seen to be damaged and the session's plan was
     /// switched from a stream copy to a re-encode (see
     /// [`SessionManager::begin_damage_repair`]); set once.
@@ -599,6 +604,20 @@ async fn clear_pipeline_outputs(dir: &PathBuf, id: &str) {
 }
 
 impl Session {
+    fn repairable_copy(&self) -> bool {
+        !self.restart_refused
+            && !self.tolerant
+            && !crate::args::is_live_media_kind(&self.info_kind)
+            && matches!(
+                self.plan,
+                TranscodePlan::Transcode {
+                    video: crate::plan::VideoOp::Copy,
+                    segment_format: SegmentFormat::MpegTs,
+                    ..
+                }
+            )
+    }
+
     fn manifest_path(&self) -> PathBuf {
         self.asset_dir("index.m3u8").join("index.m3u8")
     }
@@ -780,6 +799,10 @@ pub enum StartError {
     Spawn(String),
     #[error("source path is not within an allowed media root: {0}")]
     Forbidden(String),
+    #[error("transcode_planning_timeout")]
+    PlanningTimeout,
+    #[error("dolby_vision_unsupported")]
+    DolbyVisionUnsupported,
 }
 
 /// Lexically normalize a path — resolve `.` and `..` components WITHOUT touching
@@ -963,6 +986,14 @@ struct StderrTail {
     lines: std::sync::atomic::AtomicU64,
     /// Number (1-based) of the last line that named source damage; 0 = none.
     last_damage: std::sync::atomic::AtomicU64,
+    /// FFmpeg could not open the device required for a DV re-encode.
+    missing_vulkan: std::sync::atomic::AtomicBool,
+}
+
+enum ChildFailure {
+    MissingVulkan,
+    Damage,
+    Other,
 }
 
 /// A damage line counts only among a child's LAST lines. ffmpeg prints the
@@ -985,6 +1016,15 @@ impl StderrTail {
         let last = self.last_damage.load(Ordering::SeqCst);
         last > 0 && self.lines.load(Ordering::SeqCst) - last < DAMAGE_TAIL_LINES
     }
+}
+
+/// Match the device FFmpeg was asked to initialize, not a reference to
+/// Vulkan in a warning or a media title. The full VAAPI path names it vk.
+fn vulkan_init_failed(line: &str) -> bool {
+    line.starts_with("Failed to set value 'vulkan' for option 'init_hw_device'")
+        || line.starts_with("Failed to set value 'vulkan=vk' for option 'init_hw_device'")
+        || (line.starts_with("[Vulkan @ ")
+            && line.ends_with("Unable to open the libvulkan library!"))
 }
 
 /// The stderr of a session's CURRENT child (see `SessionManager::stderr_watch`).
@@ -1400,6 +1440,8 @@ pub struct SessionManager {
     backfilling: Arc<Mutex<std::collections::HashSet<SessionId>>>,
     /// Measures this ffmpeg's `afir` when a room profile is first played.
     fir_probe: Arc<FirProbe>,
+    /// Shared by the background boot check and live DV conversions.
+    dolby_vision: Arc<crate::encoders::DolbyVisionProbe>,
     /// One nightly subtitle preparation at a time.
     subprep: Arc<tokio::sync::Semaphore>,
     /// One session-less quick subtitle extraction at a time, and the source
@@ -1438,6 +1480,7 @@ impl SessionManager {
             sessions: Arc::new(Mutex::new(HashMap::new())),
             limiter,
             fir_probe: Arc::new(FirProbe::new(ffmpeg_bin.clone())),
+            dolby_vision: Arc::default(),
             ffmpeg_bin,
             tmp_root,
             encoder,
@@ -1470,6 +1513,10 @@ impl SessionManager {
 
     pub fn fir_probe(&self) -> &FirProbe {
         &self.fir_probe
+    }
+
+    pub(crate) async fn dolby_vision_available(&self) -> bool {
+        self.dolby_vision.available(&self.ffmpeg_bin).await
     }
 
     /// Use an answered probe: tests run a stub instead of ffmpeg.
@@ -1784,6 +1831,13 @@ impl SessionManager {
             .map_err(|e| StartError::Spawn(e.to_string()))?;
 
         if let Some(stderr) = child.stderr.take() {
+            let converts_dv = matches!(
+                plan,
+                TranscodePlan::Transcode {
+                    video: crate::plan::VideoOp::EncodeDolbyVision { .. },
+                    ..
+                }
+            );
             let id = session_id.to_string();
             let tail = Arc::new(StderrTail::default());
             let child_tail = tail.clone();
@@ -1794,9 +1848,10 @@ impl SessionManager {
                     let trimmed = line.trim();
                     if !trimmed.is_empty() {
                         tracing::warn!(session = %id, "ffmpeg: {trimmed}");
-                    }
-                    if !trimmed.is_empty() {
                         child_tail.note(trimmed);
+                        if converts_dv && vulkan_init_failed(trimmed) {
+                            child_tail.missing_vulkan.store(true, Ordering::Relaxed);
+                        }
                     }
                 }
             });
@@ -2090,6 +2145,15 @@ impl SessionManager {
     /// account names no device): both are handed the same id, and a stop from
     /// one must not end playback on the other (see [`release`](Self::release)).
     pub async fn start(&self, opts: StartOpts) -> Result<SessionId, StartError> {
+        self.start_grant(opts, false, None).await
+    }
+
+    pub(crate) async fn start_grant(
+        &self,
+        opts: StartOpts,
+        force_reencode: bool,
+        deadline: Option<tokio::time::Instant>,
+    ) -> Result<SessionId, StartError> {
         // Defense-in-depth path confinement (§ audit 1-3). When media roots are
         // configured, the source path MUST lexically resolve (incl. `..`) under
         // one of them. principal_layer already gates WHO may call grant; this
@@ -2119,7 +2183,15 @@ impl SessionManager {
                 .or_insert_with(|| Arc::new(Mutex::new(())))
                 .clone()
         };
-        let _gate = gate.lock().await;
+        let _gate = match deadline {
+            Some(until) => tokio::time::timeout_at(until, gate.lock())
+                .await
+                .map_err(|_| StartError::PlanningTimeout)?,
+            None => gate.lock().await,
+        };
+        if deadline.is_some_and(|d| tokio::time::Instant::now() >= d) {
+            return Err(StartError::PlanningTimeout);
+        }
 
         match self.find_owner_title_session(&opts).await {
             // Same title, offset and options → duplicate/retry: reuse the live session.
@@ -2162,8 +2234,32 @@ impl SessionManager {
         // this session would run, so serve it — no ffmpeg, and no permit, so a
         // full house can never refuse it. `None` (feature off, or any miss)
         // falls through to the live path below unchanged.
-        if let Some(session_id) = self.try_start_preencoded(&opts).await {
+        // A decode recovery requests new bytes. Its H.264/AAC plan also
+        // supersedes the failed copy in the identity check above.
+        if !force_reencode && let Some(session_id) = self.try_start_preencoded(&opts).await {
             return Ok(session_id);
+        }
+
+        // A stored result or a verified DV copy needs no conversion. Only
+        // the live DV plan requires libplacebo, including on the CPU path.
+        if matches!(
+            opts.plan,
+            TranscodePlan::Transcode {
+                video: crate::plan::VideoOp::EncodeDolbyVision { .. },
+                ..
+            }
+        ) {
+            let limit = tokio::time::Instant::now() + Duration::from_secs(2);
+            let until = deadline.map_or(limit, |d| d.min(limit));
+            if !tokio::time::timeout_at(until, self.dolby_vision_available())
+                .await
+                .map_err(|_| StartError::PlanningTimeout)?
+            {
+                return Err(StartError::DolbyVisionUnsupported);
+            }
+        }
+        if deadline.is_some_and(|d| tokio::time::Instant::now() >= d) {
+            return Err(StartError::PlanningTimeout);
         }
 
         // Charge the stricter CPU cap for every session that does REAL work on
@@ -2333,6 +2429,7 @@ impl SessionManager {
             whole_title_playlist_served: false,
             finished: false,
             max_served_segment: None,
+            announced: Default::default(),
             tolerant: false,
             repair_resume_secs: None,
             start_millis: 0,
@@ -2648,22 +2745,23 @@ impl SessionManager {
             .push(task.abort_handle());
     }
 
-    /// Whether the child of `id` that just exited closed its stderr with a
-    /// source-damage line. Waits (bounded) for that child's stderr to be read
-    /// to its end first, so the answer is final; if it cannot be read to the
-    /// end in time the answer is `false`. The child's entry is consumed.
-    async fn child_died_of_damage(&self, id: &str) -> bool {
+    /// Wait briefly for this child's stderr reader to finish. Without a
+    /// conclusive diagnosis keep the normal bounded restart behavior.
+    async fn child_failure(&self, id: &str) -> ChildFailure {
         let watch = self
             .stderr_watch
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .remove(id);
         let Some(StderrWatch { reader, tail }) = watch else {
-            return false;
+            return ChildFailure::Other;
         };
         match tokio::time::timeout(STDERR_DRAIN_TIMEOUT, reader).await {
-            Ok(_) => tail.died_of_damage(),
-            Err(_) => false,
+            Ok(Ok(())) if tail.missing_vulkan.load(Ordering::Relaxed) => {
+                ChildFailure::MissingVulkan
+            }
+            Ok(Ok(())) if tail.died_of_damage() => ChildFailure::Damage,
+            _ => ChildFailure::Other,
         }
     }
 
@@ -2753,11 +2851,21 @@ impl SessionManager {
     ///
     /// `None` = unknown session; `Some(Err)` = the playlist is not written yet.
     pub async fn media_playlist(&self, id: &str) -> Option<std::io::Result<Vec<u8>>> {
-        let (path, finished) = {
+        let (path, finished, copy) = {
             let guard = self.sessions.lock().await;
             let s = guard.get(id)?;
-            (s.manifest_path(), s.finished)
+            let copy = (!s.finished && s.repairable_copy() && !s.whole_title_playlist_served)
+                .then(|| (s.announced.clone(), s.start_number, s.max_served_segment));
+            (s.manifest_path(), s.finished, copy)
         };
+        if let Some((announced, first, fetched)) = copy {
+            let mut last = announced.lock().await;
+            return Some(
+                tokio::fs::read_to_string(path)
+                    .await
+                    .and_then(|text| publication::copy_view(text, first, fetched, &mut last)),
+            );
+        }
         Some(tokio::fs::read(&path).await.map(|bytes| {
             if finished {
                 bytes
@@ -3932,7 +4040,7 @@ impl SessionManager {
     /// to MPEG-TS segments mid-way); everything else keeps the plain crash
     /// respawn.
     ///
-    /// `damage_line` is [`Self::child_died_of_damage`] for the child that
+    /// `damage_line` is [`Self::child_failure`] for the child that
     /// exited: its own stderr, read to the end, closing with a damage line.
     ///
     /// Called once, when the exit is seen, BEFORE the restart backoff, so a
@@ -3949,28 +4057,24 @@ impl SessionManager {
         if exit_code.is_none() {
             return false;
         }
-        let (dir, input, current_first, start_secs, start_millis, max_served, keyframe_secs) = {
+        let (
+            dir,
+            input,
+            current_first,
+            start_secs,
+            start_millis,
+            max_served,
+            keyframe_secs,
+            announced,
+        ) = {
             let guard = self.sessions.lock().await;
             let Some(s) = guard.get(id) else {
                 return false;
             };
             let damaged = damage_line || exit_code == Some(crate::args::FFMPEG_EXIT_INVALID_DATA);
-            let ts_copy = matches!(
-                &s.plan,
-                TranscodePlan::Transcode {
-                    video: crate::plan::VideoOp::Copy,
-                    segment_format: SegmentFormat::MpegTs,
-                    ..
-                }
-            );
             // A refused start is retried as a copy first (see
-            // begin_untimed_retry); the repair is for damage that follows media.
-            if s.restart_refused
-                || s.tolerant
-                || !damaged
-                || !ts_copy
-                || crate::args::is_live_media_kind(&s.info_kind)
-            {
+            // begin_untimed_retry). Repair applies to damage after media.
+            if !damaged || !s.repairable_copy() {
                 return false;
             }
             if s.whole_title_playlist_served {
@@ -3991,13 +4095,15 @@ impl SessionManager {
                 s.start_millis,
                 s.max_served_segment,
                 s.keyframe_secs,
+                s.announced.clone(),
             )
         };
+        let last = announced.lock().await;
         let playlist_path = dir.join("index.m3u8");
         let text = tokio::fs::read_to_string(&playlist_path)
             .await
             .unwrap_or_default();
-        let cut = plan_damage_cut(&text, current_first, max_served);
+        let cut = plan_damage_cut(&text, current_first, max_served.max(*last));
         let written = match &cut.playlist {
             Some(kept) => {
                 let partial = dir.join("index.m3u8.repair");
@@ -4011,6 +4117,7 @@ impl SessionManager {
                 _ => Ok(()),
             },
         };
+        drop(last);
         if let Err(e) = written {
             tracing::warn!(session = %id, error = %e, "damage repair could not rewrite the playlist");
             return false;
@@ -4417,6 +4524,8 @@ impl SessionManager {
                 s.crash_junctions.push(next_number);
             } else {
                 s.crash_junctions.clear();
+                s.announced = Default::default();
+                s.max_served_segment = None;
             }
             if let Some(on_grid) = on_grid {
                 s.on_grid = on_grid;
@@ -4542,7 +4651,18 @@ impl SessionManager {
                                     // reads as damage too, and is retried as
                                     // a copy first (see begin_untimed_retry).
                                     // Like the repair, never on a signal kill.
-                                    let damage_line = this.child_died_of_damage(&id).await;
+                                    let failure = this.child_failure(&id).await;
+                                    if code.is_some() && matches!(failure, ChildFailure::MissingVulkan) {
+                                        tracing::warn!(session = %id, "Vulkan initialization failed; stopping Dolby Vision conversion");
+                                        this.dolby_vision.lost_device();
+                                        this.abort_sidecars(&id);
+                                        let dir = this.sessions.lock().await.remove(&id).map(|session| session.dir);
+                                        if let Some(dir) = dir {
+                                            remove_dir_logged(&dir, &id, "Vulkan unavailable").await;
+                                        }
+                                        return;
+                                    }
+                                    let damage_line = matches!(failure, ChildFailure::Damage);
                                     if !(code.is_some() && this.begin_untimed_retry(&id).await) {
                                         this.begin_damage_repair(&id, code, damage_line).await;
                                     }
@@ -4817,6 +4937,7 @@ mod tests {
         let script = format!(
             "#!/bin/sh\n\
              for a in \"$@\"; do last=\"$a\"; done\n\
+             case \"$*\" in *lavfi*libplacebo*) exit 0;; esac\n\
              [ \"$last\" = - ] && exit 1\n\
              d=$(dirname \"$last\")\n\
              mkdir -p \"$d\"\n\
@@ -4874,6 +4995,46 @@ mod tests {
             audio_tracks: Vec::new(),
             subtitle_tracks: Vec::new(),
         }
+    }
+
+    #[tokio::test]
+    async fn grant_deadline_while_queued_cannot_create_an_orphan_session() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mgr = manager_with_stub(&tmp, write_stub(tmp.path(), "run"));
+        let options = opts("/lib/queued.mkv");
+        let gate = Arc::new(Mutex::new(()));
+        mgr.start_gates
+            .lock()
+            .await
+            .insert(SessionManager::coalesce_key(&options), gate.clone());
+        let lock = gate.lock().await;
+        let until = tokio::time::Instant::now() + Duration::from_millis(50);
+        let outcome = tokio::time::timeout(
+            Duration::from_secs(2),
+            mgr.start_grant(options, false, Some(until)),
+        )
+        .await
+        .expect("the admission queue must observe the grant deadline");
+        assert!(matches!(outcome, Err(StartError::PlanningTimeout)));
+        drop(lock);
+        assert!(mgr.is_empty().await);
+        assert_eq!(mgr.limiter().active(), (0, 0));
+    }
+
+    #[test]
+    fn dolby_vision_device_errors_are_specific_to_vulkan_initialization() {
+        assert!(vulkan_init_failed(
+            "[Vulkan @ 0x0] Unable to open the libvulkan library!"
+        ));
+        assert!(vulkan_init_failed(
+            "Failed to set value 'vulkan=vk' for option 'init_hw_device': invalid argument"
+        ));
+        assert!(!vulkan_init_failed(
+            "Failed to set value 'vaapi' for option 'init_hw_device'"
+        ));
+        assert!(!vulkan_init_failed(
+            "title : Unable to open the libvulkan library!"
+        ));
     }
 
     #[tokio::test]
@@ -6363,6 +6524,34 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn damage_repair_keeps_an_announced_segment_before_the_client_fetches_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        let hold = tmp.path().join("sessions/hold");
+        std::fs::create_dir_all(hold.parent().unwrap()).unwrap();
+        std::fs::write(&hold, b"").unwrap();
+        let mgr = manager_with_stub(&tmp, write_damage_stub(tmp.path()));
+        let id = mgr.start(h264_remux_opts("/lib/movie.mkv")).await.unwrap();
+        let dir = session_dir(&mgr, &id).await;
+        let path = dir.join("index.m3u8");
+        wait_for(|| std::fs::read_to_string(&path).is_ok_and(|s| s.contains("#EXT-X-ENDLIST")))
+            .await;
+        // First read announces segment 2. Even before a GET for its bytes,
+        // its discontinuity sequence is part of the client's timeline.
+        let growing = DYING_PLAYLIST.split_once("#EXTINF:1.107").unwrap().0;
+        std::fs::write(&path, growing).unwrap();
+        let read =
+            async || String::from_utf8(mgr.media_playlist(&id).await.unwrap().unwrap()).unwrap();
+        assert_eq!(read().await, growing);
+        std::fs::write(&path, DYING_PLAYLIST).unwrap();
+        std::fs::remove_file(&hold).unwrap();
+        let args = wait_for_args(&dir.join("args2.txt"), |a| a.iter().any(|s| s == "-i")).await;
+        assert!(args.join("\n").contains("-ss\n6\n"), "{args:?}");
+        assert_eq!(read().await, growing);
+        assert!(dir.join("seg_00002.ts").exists());
+        mgr.stop(&id).await;
+    }
+
+    #[tokio::test]
     async fn a_dying_childs_endlist_is_never_served() {
         // The race a loaded box makes wide: ffmpeg has written the truncated
         // segment and #EXT-X-ENDLIST and is on its way out, the supervisor
@@ -6381,7 +6570,9 @@ mod tests {
         })
         .await;
         let served = String::from_utf8(mgr.media_playlist(&id).await.unwrap().unwrap()).unwrap();
-        assert!(served.contains("seg_00003.ts"), "{served}");
+        assert!(served.contains("seg_00001.ts"), "{served}");
+        assert!(!served.contains("seg_00002.ts"), "{served}");
+        assert!(!served.contains("seg_00003.ts"), "{served}");
         assert!(!served.contains("#EXT-X-ENDLIST"), "{served}");
         // Released: the child dies, the session is repaired and goes on. Still
         // no end marker, and the damaged tail is gone.
@@ -7144,8 +7335,10 @@ mod tests {
                 .is_ok_and(|t| t.contains("#EXT-X-ENDLIST"))
         })
         .await;
-        let served = String::from_utf8(mgr.media_playlist(&id).await.unwrap().unwrap()).unwrap();
-        assert!(!served.contains("#EXT-X-ENDLIST"), "{served}");
+        // The only entry is empty and may be replaced. Signal "not ready"
+        // until the retry supplies real bytes, as on initial startup.
+        let pending = mgr.media_playlist(&id).await.unwrap().unwrap_err();
+        assert_eq!(pending.kind(), std::io::ErrorKind::WouldBlock);
         std::fs::remove_file(&hold).unwrap();
         wait_for_args(&dir.join("args.txt"), |_| true).await;
         // The retry's own playlist, not the dead attempt's.

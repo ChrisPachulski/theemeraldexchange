@@ -2,7 +2,8 @@
 //!
 //! EMERALD_DIST_DIR overrides the directory; default is `<repo>/dist`. With no
 //! built app (a plain `cargo check` in CI) the table is empty and the binary
-//! serves a one-page notice instead, so the crate always compiles.
+//! serves a one-page notice instead. Packaging sets EMERALD_REQUIRE_WEB=1 to
+//! reject a missing build, independently of the Cargo profile.
 
 use std::collections::hash_map::DefaultHasher;
 use std::fmt::Write as _;
@@ -25,6 +26,7 @@ fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
 
 fn main() {
     println!("cargo:rerun-if-env-changed=EMERALD_DIST_DIR");
+    println!("cargo:rerun-if-env-changed=EMERALD_REQUIRE_WEB");
     let manifest = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap());
     let dist = std::env::var_os("EMERALD_DIST_DIR")
         .map(PathBuf::from)
@@ -32,10 +34,16 @@ fn main() {
     println!("cargo:rerun-if-changed={}", dist.display());
 
     let mut files = Vec::new();
-    if dist.join("index.html").is_file() {
+    let index = dist.join("index.html");
+    if index.metadata().is_ok_and(|m| m.is_file() && m.len() > 0) {
         walk(&dist, &mut files);
         files.sort();
     } else {
+        assert!(
+            std::env::var("EMERALD_REQUIRE_WEB").as_deref() != Ok("1"),
+            "EMERALD_REQUIRE_WEB=1 but {} is missing or empty. Run `npm ci && npm run build` before packaging emerald.",
+            index.display()
+        );
         println!(
             "cargo:warning=no built web app at {} (run `npm run build`): emerald will serve a placeholder page",
             dist.display()

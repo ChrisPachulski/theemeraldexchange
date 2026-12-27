@@ -4,10 +4,11 @@
 // origins). From them only these are accepted AND readable by the page:
 //
 //   - POST /api/auth/device/link/start and /poll, without a cookie;
-//   - any request carrying a LIVE device token in Authorization.
+//   - cookie-free requests with a LIVE device token in Authorization,
+//   - successful cookie-free GET/HEAD on designated stream routes with ?t=.
 //
-// Every other reply (a 401 included, and anything authorised only by a `?t=`
-// stream token) arrives without CORS headers, so the page sees a network
+// Other replies (including an expired token's 401) lack the packaged
+// CORS headers, so the page sees a network
 // error, not a status. The rules below follow from that. None of them apply
 // to the hosted site or to TV mode served from the server's own origin.
 

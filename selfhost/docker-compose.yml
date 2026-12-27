@@ -77,6 +77,8 @@ services:
       INTERNAL_PRINCIPAL_SECRET: "${INTERNAL_PRINCIPAL_SECRET}"
       # ── everything below is OPTIONAL — leave blank to skip ──
       # Owner/administrator bootstrap: namespaced provider subs.
+      DB_BACKUP_KEEP: "${DB_BACKUP_KEEP:-7}"
+      DB_BACKUP_CRON: "${DB_BACKUP_CRON:-30 3 * * *}"
       ADMIN_SUBS: "${ADMIN_SUBS:-}"
       # Plex login (one optional provider; WorkOS/Apple/Google are the others)
       PLEX_CLIENT_ID: "${PLEX_CLIENT_ID:-}"
@@ -174,6 +176,7 @@ services:
       # Disk cap for resized posters/covers and fetched TMDB originals, kept
       # in the media-core-db volume under /data/images.
       MEDIA_IMAGE_CACHE_MB: "${MEDIA_IMAGE_CACHE_MB:-2048}"
+      MEDIA_SECOND_READING: "${MEDIA_SECOND_READING:-dry-run}"
       # Index the library's text subtitles into /data/moments.db (about 30 MB
       # per 1,000 episodes) for "find a moment". Off unless 1.
       MOMENTS_ENABLED: "${MOMENTS_ENABLED:-}"
@@ -215,6 +218,8 @@ services:
       HDHOMERUN_HOSTS: "${HDHOMERUN_HOSTS:-}"
       HDHOMERUN_DISCOVER: "${HDHOMERUN_DISCOVER:-0}"
       # Warm tuners, stream rings and the tuner encoder: see .env.example.
+      DB_BACKUP_KEEP: "${DB_BACKUP_KEEP:-7}"
+      DB_BACKUP_CRON: "${DB_BACKUP_CRON:-30 3 * * *}"
       IPTV_TUNER_WARM: "${IPTV_TUNER_WARM:-3}"
       IPTV_TUNER_WARM_SPARE: "${IPTV_TUNER_WARM_SPARE:-0}"
       IPTV_TUNER_WHOLE: "${IPTV_TUNER_WHOLE:-0}"
@@ -264,6 +269,8 @@ services:
       TRANSCODER_MEDIA_ROOT: "/media"
       TRANSCODER_HW_ENCODER: "${TRANSCODER_HW_ENCODER:-cpu}"
       TRANSCODER_SUBTITLE_LANGUAGES: "${SUBTITLE_LANGUAGES:-eng}"
+      TRANSCODER_OCR_THREADS: "${TRANSCODER_OCR_THREADS:-2}"
+      TRANSCODER_SUBCACHE_MAX_MB: "${TRANSCODER_SUBCACHE_MAX_MB:-4096}"
       # MB/s for reading picture subtitles during a first play, for example 50.
       # "off" (the default) leaves them to the nightly pass.
       TRANSCODER_PLAY_OCR_MBPS: "${TRANSCODER_PLAY_OCR_MBPS:-off}"
@@ -271,6 +278,8 @@ services:
       # Off by default; verify on your own clients before enabling (DEPLOY.md
       # "HEVC / AV1 re-encode"). On the CPU encoder hevc means libx265, which
       # is several times slower than libx264.
+      TRANSCODER_HDR_MASTER: "${TRANSCODER_HDR_MASTER:-1}"
+      TRANSCODER_DV_PASSTHROUGH: "${TRANSCODER_DV_PASSTHROUGH:-1}"
       TRANSCODER_REENCODE_CODECS: "${TRANSCODER_REENCODE_CODECS:-h264}"
       INTERNAL_PRINCIPAL_SECRET: "${INTERNAL_PRINCIPAL_SECRET}"
       MEDIA_INTERNAL_PRINCIPAL_MODE: "enforce"

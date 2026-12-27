@@ -19,6 +19,18 @@ is committed.
 What it found on `main` is in [FINDINGS.md](FINDINGS.md). The evidence blocks
 there come from `node rig/tools/evidence.mjs rig/out/results.json [id-glob …]`.
 
+### Interactive recovery
+
+Run `node rig/tools/repair.mjs` after compiling the gateway, media-core and
+transcoder. Use the same browser and FFmpeg settings as the matrix. Set
+`RIG_SERVER_FFMPEG` to the absolute FFmpeg path if it is outside `/usr/bin`.
+The tool checks two damaged copies through the production player. It clicks
+**Try video conversion** once and checks decoded audio, the source clock,
+the scrubber and the saved position after a delayed progress event. The
+raw matrix still reports a damaged copy that stops before this viewer action.
+
+### Runtime
+
 A full run took 20–27 minutes on a shared 4-core machine with the fixtures
 cached. The first run also encodes them, roughly a quarter of an hour more
 (the two-hour and 4K clips dominate).
@@ -105,6 +117,10 @@ Three request profiles besides the default:
   segments agree and decode, not that AVPlayer accepts them.
 
 `warm: true` cases first POST the transcoder's keyframe prewarm for the file.
+In enforce mode this uses the local fixture principal. The rig checks for
+a nonempty keyframe list matching the path, size and modification time.
+If warmup fails, the result includes a warning and `observations.warmed.ok`
+is false. Keep these results separate from confirmed warm runs.
 A settled library is warm (the boot warmer has probed every file); a file
 added a minute ago is cold; a copy-remux resume is planned differently in the
 two states, so both are in the matrix. The boot warmer itself is switched off

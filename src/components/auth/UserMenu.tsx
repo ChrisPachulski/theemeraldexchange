@@ -232,7 +232,9 @@ export function UserMenu() {
                 <UpdatesPanel />
               </>
             )}
-            <ApiKeySettings />
+            {typeof limits?.useLocalRecommender === 'boolean' && (
+              <ApiKeySettings allowSetup={!limits.useLocalRecommender} />
+            )}
             <DevicesPanel />
             <PreferencesPanel />
             <PlaybackSettings />
@@ -272,9 +274,9 @@ export function UserMenu() {
                   confirm({
                     title: 'Delete your account?',
                     body:
-                      'This deletes your account on this server, signs out every device paired to it, ' +
-                      'and clears everything Emerald stored in this browser. This cannot be undone. ' +
-                      'Rejoining needs a new invite from the person who runs the server.',
+                      'You’ll lose access immediately. Paired devices will sign out and this browser’s Emerald data will clear. ' +
+                      'The server keeps your revoked membership record, private playlists, recommendation history and shared collections. ' +
+                      'This can’t be undone. You’ll need a new invite to rejoin.',
                     confirmLabel: 'Delete account',
                     cancelLabel: 'Keep account',
                     onConfirm: async () => {

@@ -20,6 +20,18 @@ on:
       - 'Cargo.lock'
       - 'src/**'
       - 'tests/**'
+      - 'clients/android/**'
+      - 'clients/androidtv/**'
+      - 'clients/shared/**'
+      - 'clients/test/**'
+      - 'clients/webos/**'
+      - 'clients/tizen/**'
+      - 'clients/chromecast/**'
+      - 'rig/**'
+      - 'scripts/ci-client-scope.sh'
+      - 'scripts/build-clients.sh'
+      - 'scripts/build-tv-demo*'
+      - 'vite.config.tv.ts'
       - 'scripts/playback-probe.py'
       - 'playwright.config.ts'
       - 'vite.config.ts'
@@ -36,6 +48,18 @@ on:
       - 'Cargo.lock'
       - 'src/**'
       - 'tests/**'
+      - 'clients/android/**'
+      - 'clients/androidtv/**'
+      - 'clients/shared/**'
+      - 'clients/test/**'
+      - 'clients/webos/**'
+      - 'clients/tizen/**'
+      - 'clients/chromecast/**'
+      - 'rig/**'
+      - 'scripts/ci-client-scope.sh'
+      - 'scripts/build-clients.sh'
+      - 'scripts/build-tv-demo*'
+      - 'vite.config.tv.ts'
       - 'scripts/playback-probe.py'
       - 'playwright.config.ts'
       - 'vite.config.ts'
@@ -56,13 +80,21 @@ jobs:
   e2e-integration:
     if: ${{ github.event_name != 'pull_request' || !github.event.pull_request.draft || contains(github.event.pull_request.labels.*.name, 'full-ci') }}
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 25
     env:
       # As in ci.yml's rust jobs: a different value would rebuild everything.
       CARGO_PROFILE_DEV_DEBUG: line-tables-only
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+
+      - name: Select relevant client checks
+        id: clients
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: scripts/ci-client-scope.sh "$BASE" >> "$GITHUB_OUTPUT"
 
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
@@ -178,6 +210,42 @@ jobs:
           set -o pipefail
           cargo test --locked --workspace --all-targets playback_probe_decodes -- --ignored 2>&1 | tee "$RUNNER_TEMP/first-frame.log"
           grep -Eq 'test .*playback_probe_decodes.* \.\.\. ok' "$RUNNER_TEMP/first-frame.log" || { echo "::error::no playback_probe_decodes test ran"; exit 1; }
+
+      - name: Android core and gateway contracts
+        if: steps.clients.outputs.android == 'true'
+        env:
+          EEX_GATEWAY_BIN: target/debug/eex-gateway
+          GRADLE_ARGS: --configure-on-demand
+        run: |
+          export JAVA_HOME="$JAVA_HOME_21_X64"
+          export PATH="$JAVA_HOME/bin:$PATH"
+          clients/android/check.sh core
+          clients/android/check.sh gateway
+
+      - name: Packaged TV pairing, playback and remote controls
+        if: steps.clients.outputs.tv == 'true'
+        env:
+          EEX_GATEWAY_BIN: target/debug/eex-gateway
+          EEX_IPTV_BIN: target/debug/iptv
+        run: |
+          test -x "$EEX_IPTV_BIN" || cargo build --locked --workspace --bin iptv
+          test -x "$EEX_IPTV_BIN"
+          npm run build:tv
+          env -u ANDROID_HOME -u ANDROID_SDK_ROOT scripts/build-clients.sh dist-tv
+          node clients/test/verify-packages.mjs
+          node scripts/build-tv-demo.mjs
+          test -s dist-tv-demo/index.html
+          npm run test:tv -- demo.journey.spec.ts gateway.journey.spec.ts
+
+      - name: Recover copied video and reject stale progress through the real player
+        if: steps.clients.outputs.repair == 'true'
+        env:
+          RIG_BROWSER_CHANNEL: chrome
+          RIG_PRINCIPAL_MODE: enforce
+        run: |
+          RIG_SERVER_FFMPEG="$(command -v ffmpeg)"
+          export RIG_SERVER_FFMPEG
+          node rig/tools/repair.mjs
 
       - name: Integration tier (real Rust gateway, zero mocks)
         run: npm run test:e2e:integration

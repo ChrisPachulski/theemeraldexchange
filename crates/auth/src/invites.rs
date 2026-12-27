@@ -153,6 +153,10 @@ pub async fn redeem(
     display_name: Option<&str>,
     auth_mode: AuthMode,
 ) -> Result<Redeem> {
+    // A re-grant cancels unfinished cleanup in this transaction. Wait out
+    // any in-flight attempt first. Local sign-up uses a fresh sub instead.
+    let lock = crate::members::account_lock(sub);
+    let _held = lock.lock().await;
     let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
     let outcome = redeem_in(&mut tx, code, sub, display_name, auth_mode).await?;
     if outcome == Redeem::Created {

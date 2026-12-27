@@ -240,16 +240,34 @@ async fn boots_from_a_media_folder_alone_and_plays_a_film() {
         assert_eq!(mode & 0o777, 0o600, "secrets.env must be 0600");
     }
 
-    // The web app is served at / (the real one, or the no-bundle notice).
+    // Development builds can omit the UI. A packaged build cannot.
     let page = http.get(&base).send().await.unwrap();
     assert!(page.status().is_success());
-    assert!(
-        page.text()
+    let html = page.text().await.unwrap();
+    assert!(html.to_lowercase().contains("<!doctype html"));
+    if option_env!("EMERALD_REQUIRE_WEB") == Some("1") {
+        assert!(html.contains(r#"id="root""#) && html.contains(r#"type="module""#));
+    }
+    if let Some(release) = option_env!("EMERALD_BUILD_RELEASE") {
+        let version: serde_json::Value = http
+            .get(format!("{base}/api/version"))
+            .send()
             .await
             .unwrap()
-            .to_lowercase()
-            .contains("<!doctype html")
-    );
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(version["release"], release);
+        let cli = Command::new(env!("CARGO_BIN_EXE_emerald"))
+            .arg("--version")
+            .output()
+            .unwrap();
+        assert!(cli.status.success());
+        assert_eq!(
+            String::from_utf8(cli.stdout).unwrap().trim(),
+            format!("emerald {release}")
+        );
+    }
 
     // Zero-config is not open access: with no owner yet everything is shut,
     // a wrong code opens nothing, and the code in the data folder does.

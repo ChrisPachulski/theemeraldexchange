@@ -148,9 +148,17 @@ test('every signed-in screen and both live players stay inside the policy', asyn
   await mockMe(page, ADMIN_USER)
 
   await page.goto(site.url)
-  for (const tab of ['home', 'movies', 'tv', 'search', 'youtube', 'music', 'downloads', 'users', 'live']) {
+  const screens = {
+    home: null, movies: 'Movies', tv: 'TV Shows', search: 'Search', youtube: 'YouTube',
+    music: 'Music', downloads: 'Downloads', users: 'Users', live: 'Live',
+  }
+  for (const [tab, label] of Object.entries(screens)) {
     await page.evaluate((t) => { location.hash = `#/${t}` }, tab)
     await expect(page).toHaveURL(new RegExp(`#/${tab}$`))
+    // A hash change precedes the React commit. The fixed loading indicator
+    // leaves main at zero height while the route chunk is still in flight.
+    if (label) await expect(page.locator('.top-nav__here')).toHaveText(label)
+    await page.locator('main:not(:has(> .loading-pulse))').waitFor({ state: 'visible' })
     await expect(page.getByRole('main')).toBeVisible()
     await page.waitForLoadState('networkidle')
   }
@@ -161,18 +169,19 @@ test('every signed-in screen and both live players stay inside the policy', asyn
   await page.addInitScript(() => {
     MediaSource.isTypeSupported = () => true
   })
-  await page.reload()
   const workers: string[] = []
   page.on('worker', (w) => workers.push(w.url()))
   for (const c of channels) {
-    await page.goto(`${site.url}/#/live`)
+    // A distinct document per engine runs the init script and reapplies
+    // the response policy. Avoid reloading the just-started stream again.
+    await page.goto(`${site.url}/?engine=${c.stream_id}#/live`)
     await page.getByTitle(`Watch ${c.name} live`).first().click()
     const first = c.stream_id === 1 ? 'seg_00000.mpegts' : '2.ts'
     await expect.poll(() => media).toContain(first)
     // mpegts.js demuxes in a worker built from a blob: URL (hls.js's ES build
     // carries no worker and demuxes inline).
     if (c.stream_id === 2) await expect.poll(() => workers.some((u) => u.startsWith('blob:'))).toBe(true)
-    await page.reload()
+    expect(site.violations).toEqual([])
   }
   expect(errors).toEqual([])
   expect(site.violations).toEqual([])

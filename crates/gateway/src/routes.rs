@@ -214,6 +214,9 @@ where
     let st = st.clone();
     let work = tokio::spawn(async move {
         let locks = st.item_locks.clone();
+        // A backup must see both the personal signal and its household veto.
+        let stores = st.stores.clone();
+        let _mutation = stores.feedback_writes.read().await;
         locks.run((kind, id), f(st)).await
     });
     match work.await {

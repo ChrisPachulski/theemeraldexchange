@@ -290,6 +290,14 @@ describe('throwApiError', () => {
     expect(caught!.message).toContain('the requested path')
   })
 
+  it.each([
+    [504, 'transcode_planning_timeout', /took too long/i],
+    [415, 'dolby_vision_unsupported', /dolby vision/i],
+  ] as const)('explains the playback error %i without a false busy message', async (status, code, message) => {
+    await expect(throwApiError(jsonResponse({ error: code }, status), 'Media /playback/movie/1'))
+      .rejects.toMatchObject({ status, code, message: expect.stringMatching(message) })
+  })
+
   it('explains transcoder_unavailable (busy playback slots) instead of a raw 503', async () => {
     const r = jsonResponse({ error: 'transcoder_unavailable' }, 503)
     await expect(throwApiError(r, 'Media /playback/movie/1')).rejects.toMatchObject({

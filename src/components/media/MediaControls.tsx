@@ -313,7 +313,7 @@ export function MediaControls({
   const filterId = useId()
   const queueId = useId()
   const subtitlesId = useId()
-  const hasSubtitles = subtitles != null && (subtitles.options.length > 0 || subtitles.pending)
+  const hasSubtitles = subtitles != null && (subtitles.options.length > 0 || subtitles.pending || subtitles.picturesUnavailable)
   const prefs = usePlaybackPrefs()
   // Ref twin of the element prop: the handlers below drive the element
   // imperatively (seek/mute/play), which the immutability lint only permits

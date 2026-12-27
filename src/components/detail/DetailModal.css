@@ -561,14 +561,14 @@ button.detail__genre:hover {
 }
 
 .detail__btn--primary {
-  color: var(--text);
+  color: var(--bg);
   background: var(--emerald);
   border-color: var(--emerald);
 }
 
 .detail__btn--primary:hover {
-  background: var(--emerald-dim);
-  border-color: var(--emerald-dim);
+  background: var(--emerald-hover);
+  border-color: var(--emerald-hover);
 }
 
 /* Remove from library: destructive, but the confirm modal carries the coral
@@ -766,7 +766,7 @@ a.detail__btn {
 .detail__season-air {
   font-family: var(--font-mono);
   font-size: var(--t-xs);
-  color: var(--text-subtle);
+  color: var(--text-muted);
   font-feature-settings: 'tnum' 1;
 }
 
@@ -980,7 +980,7 @@ a.detail__btn {
 .detail__episode-air {
   font-family: var(--font-mono);
   font-size: var(--t-xs);
-  color: var(--text-subtle);
+  color: var(--text-muted);
   font-feature-settings: 'tnum' 1;
 }
 

@@ -250,6 +250,8 @@ fn env_rate_ratios() -> CodecRateRatios {
 /// UNMEASURED ratio (`ratios`; defaults 0.70 / 0.60) so the stream carries the
 /// quality the H.264 re-encode would have had at fewer bits. The client cap
 /// then bounds the peak identically for every codec (see [`rate_envelope`]).
+/// Offline SVT-AV1 uses the peak and buffer with a quality target instead
+/// of the first value.
 pub fn rate_control(
     codec: VideoCodec,
     height: Option<i64>,
@@ -454,6 +456,11 @@ pub(crate) fn is_live_media_kind(kind: &str) -> bool {
 /// an input `-ss` ffmpeg rebases timestamps to 0, so a resume needs no other
 /// value. Stream copies cannot be padded and are not covered.
 pub const AUDIO_START_PAD_FILTER: &str = "aresample=first_pts=0";
+
+/// Also used by the one-frame boot probe for the DV tone mapper.
+pub(crate) const DOLBY_VISION_SOFTWARE_FILTER: &str = "format=p010le,hwupload,\
+     libplacebo=apply_dolbyvision=true:colorspace=bt709:color_primaries=bt709:color_trc=bt709:range=tv:format=yuv420p,\
+     hwdownload,format=yuv420p";
 
 /// True for the ffmpeg stderr lines that mean the SOURCE is damaged (as
 /// opposed to a bad argv or a dead disk): the copy-remux child prints one
@@ -867,8 +874,16 @@ pub fn ffmpeg_args_for(spec: &ArgSpec<'_>) -> Vec<String> {
                 client_max_kbps,
                 env_rate_ratios(),
             );
-            push(&mut a, "-b:v");
-            a.push(format!("{br}k"));
+            // SVT-AV1 4 rejects a maximum rate in target-bitrate mode.
+            // Use capped quality for this offline encoder so the same peak
+            // and buffer limits still apply. Live AV1 uses hardware.
+            if codec == VideoCodec::Av1 && !encoder.has_hw_encoder_for(codec) {
+                push(&mut a, "-crf");
+                push(&mut a, "32");
+            } else {
+                push(&mut a, "-b:v");
+                a.push(format!("{br}k"));
+            }
             push(&mut a, "-maxrate");
             a.push(format!("{maxrate}k"));
             push(&mut a, "-bufsize");
@@ -1014,11 +1029,7 @@ pub fn ffmpeg_args_for(spec: &ArgSpec<'_>) -> Vec<String> {
             // to BT.709 SDR) → hwdownload → optional CPU down-scale. p010le feeds
             // libplacebo the 10-bit source; yuv420p is the 8-bit SDR output for
             // libx264. Validated against the deployed ffmpeg on the iGPU.
-            let mut vf = String::from(
-                "format=p010le,hwupload,\
-                 libplacebo=apply_dolbyvision=true:colorspace=bt709:color_primaries=bt709:color_trc=bt709:range=tv:format=yuv420p,\
-                 hwdownload,format=yuv420p",
-            );
+            let mut vf = String::from(DOLBY_VISION_SOFTWARE_FILTER);
             if let Some(h) = scale_to_height {
                 vf.push_str(&format!(",scale=-2:{h}"));
             } else if source_odd_size {
@@ -4225,7 +4236,7 @@ mod reencode_codec_tests {
         // same CPU argv. Neither is reachable from a live session (the boot
         // probe never enables AV1 on these families).
         let want = format!(
-            "{HEAD} {INPUT} -c:v libsvtav1 -preset 10 -svtav1-params keyint=2s {RATE_AV1_1080} \
+            "{HEAD} {INPUT} -c:v libsvtav1 -preset 10 -svtav1-params keyint=2s -crf 32 -maxrate 9000k -bufsize 18000k \
              {KEYFRAMES} -vf scale=-2:1080,format=yuv420p {AUDIO} {HLS_FMP4}"
         );
         let av1 = || encode(VideoCodec::Av1, Some(1080), false);

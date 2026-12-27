@@ -258,7 +258,7 @@ export default function EpgGuide({
   const bottomPad = Math.max(0, (rows.length - lastVisible) * ROW_H)
 
   if (!baseEnabled && !trimmedQ) {
-    if (categoryId == null && !categoriesLoaded) return <p className="iptv-tab__status">Loading guide…</p>
+    if (categoryId == null && !categoriesLoaded) return <p className="iptv-tab__status" role="status">Loading guide…</p>
     return (
       <p className="iptv-tab__status">
         No live categories chosen for the guide. Pick some with the Guide categories button below.
@@ -266,7 +266,7 @@ export default function EpgGuide({
     )
   }
   if (rows.length === 0) {
-    if (loading) return <p className="iptv-tab__status">Loading guide…</p>
+    if (loading) return <p className="iptv-tab__status" role="status">Loading guide…</p>
     return failed ? (
       <div className="iptv-tab__status iptv-tab__status--error" role="alert">
         <p>Couldn’t load the guide.</p>

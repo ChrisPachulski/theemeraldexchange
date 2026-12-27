@@ -96,6 +96,10 @@ export async function throwApiError(res: Response, scope: string): Promise<never
     message =
       `The title was added, but Radarr couldn't enable monitoring for future releases. ` +
       `Open Radarr to enable monitoring, or ask an admin to check the Radarr API.`
+  } else if (code === 'transcode_planning_timeout') {
+    message = 'Preparing this video took too long. Try playing it again.'
+  } else if (code === 'dolby_vision_unsupported') {
+    message = 'This server can’t convert this Dolby Vision title. Try a different copy or a compatible device.'
   } else if (code === 'transcoder_unavailable') {
     // All transcode slots busy (CPU-only NAS caps concurrent re-encodes), or
     // media-core couldn't start a session. The player rendered this as a raw

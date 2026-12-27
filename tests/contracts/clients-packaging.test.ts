@@ -6,7 +6,7 @@
 
 import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest'
 import { execFileSync, spawnSync } from 'node:child_process'
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync, existsSync } from 'node:fs'
+import { symlinkSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync, existsSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -58,6 +58,14 @@ function run(script: string, args: string[], env: Record<string, string> = {}) {
 // --- staging ----------------------------------------------------------------
 
 describe('clients/shared/stage.mjs', () => {
+  it('runs the stage command from a symlinked checkout', () => {
+    const alias = join(tmp, 'alias')
+    symlinkSync(join(clients, 'shared'), alias, 'dir')
+    const output = join(tmp, 'symlinked')
+    execFileSync(process.execPath, [join(alias, 'stage.mjs'), 'tizen', assets, output])
+    expect(existsSync(join(output, 'emerald-platform.js'))).toBe(true)
+  })
+
   it('puts the config and the shim ahead of every other script', () => {
     const html = injectShim('<html><head><script src="a.js"></script></head><body></body></html>')
     expect(html.indexOf('emerald-config.js')).toBeLessThan(html.indexOf('emerald-platform.js'))
@@ -282,6 +290,17 @@ describe('clients/webos', () => {
       version: repoVersion,
       app: 'com.example.emerald.test',
     })
+  })
+
+  it('refuses an archiver that writes only an index with a success exit', () => {
+    const fake = join(tmp, 'fake-archiver')
+    mkdirSync(fake)
+    writeFileSync(join(fake, 'ar'), '#!/bin/sh\ncase "$1" in *t*) echo __.SYMDEF;; *) : > "$2";; esac\n', { mode: 0o755 })
+    const r = run(script, [assets, join(tmp, 'invalid-ipk')], {
+      PATH: fake + ':' + process.env.PATH, WEBOS_PACKAGER: 'direct',
+    })
+    expect(r.status).not.toBe(0)
+    expect(r.stderr).toContain('archive')
   })
 
   it('refuses an invalid or LG-reserved app id', () => {

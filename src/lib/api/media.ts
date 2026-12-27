@@ -6,6 +6,7 @@
 
 import { throwApiError, ApiError } from './errors'
 import { apiUrl } from './base'
+import type { WatchCursor } from '../watchOrder'
 import { mediaImage } from './images'
 import { withTimeout, type RequestOpts } from './timeout'
 import { notifySessionExpiredResponse } from '../sessionExpiry'
@@ -258,13 +259,19 @@ export type PlaybackCaps = {
   alt_audio?: boolean
 }
 
+/** True requests buffering. Only an explicit repair also asks for new encoded bytes. */
+export type ForceHls = boolean | 'reencode'
+
 type PlaybackRequest = PlaybackCaps & {
+  ordered_progress?: boolean
   /** Optional resume offset. The backend forwards this to the HLS transcoder. */
   start_secs?: number
   /** Demand buffered (HLS) delivery even for a direct-play-eligible file.
    *  The transcoder resolves these to a lossless copy-remux session; sent by
    *  the player's stall-escalation path. */
   force_hls?: boolean
+  /** A viewer requested conversion after the original video failed to decode. */
+  force_reencode?: boolean
   /** The viewer's Quality cap (bits/s); omitted for Original. */
   max_bitrate?: number
 }
@@ -311,6 +318,10 @@ export type PlaybackSubtitleTrack = {
 
 export type PlaybackGrant = {
   delivery: 'progressive' | 'hls'
+  /** Only true when the server confirmed it copied the video into HLS. */
+  videoCopied?: boolean
+  watchEpoch?: number
+  pictureSubtitleCount?: number
   /** Absolute, token-bearing stream/manifest URL. */
   url: string
   durationSecs: number | null
@@ -788,6 +799,9 @@ function normList<R, T>(
 
 type RawPlaybackGrant = {
   delivery: 'progressive' | 'hls'
+  videoCopied?: boolean
+  watchEpoch?: number
+  pictureSubtitleCount?: number
   url: string
   durationSecs: number | null
   heartbeatUrl?: string | null
@@ -845,6 +859,10 @@ export function absolutizeSubtitleTracks(
 function absolutizeGrant(g: RawPlaybackGrant): PlaybackGrant {
   return {
     delivery: g.delivery,
+    ...(g.delivery === 'hls' && g.videoCopied === true && { videoCopied: true }),
+    ...(g.watchEpoch != null && Number.isSafeInteger(g.watchEpoch) && g.watchEpoch > 0 && { watchEpoch: g.watchEpoch }),
+    ...(g.pictureSubtitleCount != null && Number.isSafeInteger(g.pictureSubtitleCount) && g.pictureSubtitleCount > 0
+      && { pictureSubtitleCount: g.pictureSubtitleCount }),
     url: g.url.startsWith('/') ? apiUrl(g.url) : g.url,
     durationSecs: g.durationSecs ?? null,
     heartbeatUrl: g.heartbeatUrl
@@ -905,6 +923,8 @@ function normWatch(r: RawWatchRow): WatchEntry {
 }
 
 type WatchUpsertBody = {
+  watch_epoch?: number
+  watch_sequence?: number
   media_kind: PlayableKind
   media_id: number
   position_secs: number
@@ -913,6 +933,7 @@ type WatchUpsertBody = {
 }
 
 export type WatchSaveEntry = {
+  order?: WatchCursor
   kind: PlayableKind
   id: number
   positionSecs: number
@@ -924,6 +945,7 @@ export type WatchSaveEntry = {
  *  (keepalive unload flush) so the two can't drift. */
 function watchUpsertBody(entry: WatchSaveEntry): WatchUpsertBody {
   return {
+    ...(entry.order && { watch_epoch: entry.order.epoch, watch_sequence: entry.order.sequence }),
     media_kind: entry.kind,
     media_id: entry.id,
     position_secs: Math.max(0, Math.floor(entry.positionSecs)),
@@ -1041,13 +1063,15 @@ export const mediaApi = {
     id: number,
     caps?: PlaybackCaps,
     startPositionSecs?: number,
-    forceHls?: boolean,
+    forceHls?: ForceHls,
   ) => {
     const body: PlaybackRequest = { ...(caps ?? (await probedCaps())) }
+    if (kind === 'movie' || kind === 'episode' || kind === 'video') body.ordered_progress = true
     if (startPositionSecs != null && Number.isFinite(startPositionSecs) && startPositionSecs > 0) {
       body.start_secs = Math.floor(startPositionSecs)
     }
     if (forceHls) body.force_hls = true
+    if (forceHls === 'reencode') body.force_reencode = true
     const { maxBitrate } = getPlaybackPrefs()
     if (maxBitrate > 0) body.max_bitrate = maxBitrate
     return post<RawPlaybackGrant, PlaybackRequest>(`/playback/${kind}/${id}`, body).then(absolutizeGrant)

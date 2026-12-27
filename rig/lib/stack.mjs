@@ -164,7 +164,6 @@ class Service {
 }
 
 export function stripAnsi(s) {
-  // eslint-disable-next-line no-control-regex
   return s.replace(/\u001b\[[0-9;]*m/g, '')
 }
 
@@ -362,8 +361,23 @@ export async function bootStack(o) {
     if (probe.status !== 200) {
       throw new HarnessError(`/api/media/movies answered ${probe.status}: ${(await probe.text()).slice(0, 300)}\n${(gateway || mediaCore).logTail(10)}`)
     }
+    // The keyframe warmer is a service endpoint. Only the fixture stack
+    // knows this per-run secret. Keep the request on its loopback service.
+    const warm = async (path) => {
+      const headers = { 'content-type': 'application/json' }
+      if (principalMode === 'enforce') {
+        const { mintBearer } = await import('../../scripts/antenna-bench/lib/jwe.mjs')
+        headers.authorization = mintBearer(PRINCIPAL_SECRET, { sub: ADMIN_SUB, role: 'user' })
+      }
+      for (const route of ['/api/transcode/warm', '/warm']) {
+        const res = await fetch(tUrl + route, {
+          method: 'POST', headers, redirect: 'error', body: JSON.stringify({ path }), signal: AbortSignal.timeout(5000),
+        })
+        if (res.status !== 404 || route === '/warm') return { status: res.status, route }
+      }
+    }
     return {
-      bins, ffmpegBin, urls: { transcoder: tUrl, mediaCore: mUrl, gateway: gUrl },
+      bins, ffmpegBin, warm, urls: { transcoder: tUrl, mediaCore: mUrl, gateway: gUrl },
       stale, tesseract, transcoder, mediaCore, gateway, gatewayMode, cookie, api, stop, scratch, logs, principalMode,
     }
   } catch (e) {

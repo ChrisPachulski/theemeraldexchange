@@ -1,6 +1,9 @@
 """The yield gate, with every probe mocked."""
 import datetime
+import os
+from pathlib import Path
 import subprocess
+import tempfile
 import unittest
 
 from encbench import gate
@@ -135,16 +138,32 @@ class GateTest(unittest.TestCase):
 
 
 class ProcessTest(unittest.TestCase):
-    """Real processes: the name must be the program, not a word it was given."""
+    """Match the program's basename in a Linux process table."""
 
+    def test_only_argv_zero_matches_even_when_a_process_disappears(self):
+        name = "Plex Transcoder Test"
+        with tempfile.TemporaryDirectory() as proc:
+            for pid, program in [(0, "sh"), (1, name), (2, None), (3, "other")]:
+                entry = Path(proc, str(os.getpid() + pid))
+                entry.mkdir()
+                if program:
+                    entry.joinpath("cmdline").write_bytes(
+                        f"/usr/bin/{program}\0--yield-on-process\0{name}\0".encode()
+                    )
+            self.assertTrue(gate.process_running(name, proc))
+            Path(proc, str(os.getpid() + 1), "cmdline").unlink()
+            self.assertFalse(gate.process_running(name, proc))
+            self.assertFalse(gate.process_running("sh", proc))
+
+    @unittest.skipUnless(Path("/proc/self/cmdline").is_file(), "requires live Linux procfs")
     def test_a_command_line_that_mentions_the_name_is_not_it(self):
         name = "Plex Transcoder Test"
-        proc = subprocess.Popen(["sh", "-c", "sleep 30; :", "--yield-on-process", name])
+        proc = subprocess.Popen(["sh", "-c", "read x", "--yield-on-process", name], stdin=subprocess.PIPE)
         try:
             self.assertFalse(gate.process_running(name))
         finally:
             proc.kill()
-            proc.wait()
+            proc.communicate()
         # A shell waiting on its stdin, started under that name. Not a
         # renamed `sleep`: where coreutils is one multi-call binary, that
         # exits at once.

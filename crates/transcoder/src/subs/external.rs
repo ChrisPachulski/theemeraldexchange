@@ -1193,10 +1193,11 @@ const MAX_TAG_BYTES: usize = 512;
 
 /// `text.find(needle)`, looking no further than byte `limit`.
 fn find_within(text: &str, needle: char, limit: usize) -> Option<usize> {
-    text.char_indices()
-        .take_while(|(at, _)| *at <= limit)
-        .find(|(_, c)| *c == needle)
-        .map(|(at, _)| at)
+    // Let str::find scan the bounded prefix directly. The limit is on
+    // the delimiter's starting byte, including when that delimiter is
+    // the last character. Never split a code point at the far edge.
+    let end = text.floor_char_boundary(limit.saturating_add(needle.len_utf8()));
+    text[..end].find(needle)
 }
 
 /// `{y:i}` (MicroDVD) and `{i}`-style one-letter tags.
@@ -1218,16 +1219,18 @@ fn balance_tags(text: &str) -> String {
     let mut out = String::with_capacity(text.len() + 8);
     let mut open: Vec<char> = Vec::new();
     let mut rest = text;
-    while !rest.is_empty() {
-        let tag = ['i', 'b', 'u'].into_iter().find_map(|t| {
-            if rest.starts_with(&format!("<{t}>")) {
-                Some((t, true, 3))
-            } else if rest.starts_with(&format!("</{t}>")) {
-                Some((t, false, 4))
-            } else {
-                None
+    // Copy text between tags in one operation. Constructing six strings
+    // per ordinary character dominated large subtitle imports.
+    while let Some(at) = rest.find('<') {
+        out.push_str(&rest[..at]);
+        rest = &rest[at..];
+        let tag = match rest.as_bytes() {
+            [b'<', name @ (b'i' | b'b' | b'u'), b'>', ..] => Some((char::from(*name), true, 3)),
+            [b'<', b'/', name @ (b'i' | b'b' | b'u'), b'>', ..] => {
+                Some((char::from(*name), false, 4))
             }
-        });
+            _ => None,
+        };
         match tag {
             Some((t, true, n)) => {
                 if !open.contains(&t) {
@@ -1239,19 +1242,19 @@ fn balance_tags(text: &str) -> String {
             Some((t, false, n)) => {
                 if let Some(pos) = open.iter().rposition(|o| *o == t) {
                     // Close anything opened inside it first.
-                    for inner in open.drain(pos..).rev().collect::<Vec<_>>() {
+                    for inner in open.drain(pos..).rev() {
                         out.push_str(&format!("</{inner}>"));
                     }
                 }
                 rest = &rest[n..];
             }
             None => {
-                let c = rest.chars().next().expect("non-empty");
-                out.push(c);
-                rest = &rest[c.len_utf8()..];
+                out.push('<');
+                rest = &rest[1..];
             }
         }
     }
+    out.push_str(rest);
     for t in open.into_iter().rev() {
         out.push_str(&format!("</{t}>"));
     }
@@ -2293,6 +2296,20 @@ Dialogue: Marked=0,0:00:01.00,0:00:02.00,Default,NTP,0000,0000,0000,,Old style\n
     fn an_ass_file_whose_format_line_is_short_yields_nothing() {
         let ass = "[Events]\nFormat: Text\nDialogue: hello\nDialogue: 0,0:00:01.00,0:00:02.00,x\n";
         assert!(parse_ass(ass).is_empty());
+    }
+
+    #[test]
+    fn markup_limits_and_balancing_preserve_unicode_and_plain_runs() {
+        assert_eq!(find_within("é漢>", '>', 4), None);
+        assert_eq!(find_within("é漢>", '>', 5), Some(5));
+        assert_eq!(find_within("é漢>", '>', 2), None);
+        assert_eq!(find_within("ab𠮷", '𠮷', 2), Some(2));
+        assert_eq!(
+            balance_tags("字幕 <i>un <b>été</i> ici</b>"),
+            "字幕 <i>un <b>été</b></i> ici"
+        );
+        assert_eq!(balance_tags("<u>plain <text 𠮷"), "<u>plain <text 𠮷</u>");
+        assert_eq!(balance_tags("é𠮷 &lt;"), "é𠮷 &lt;");
     }
 
     #[test]

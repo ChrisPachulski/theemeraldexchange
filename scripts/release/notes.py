@@ -27,7 +27,7 @@ def git(tree: Path, *args: str) -> str:
 def changelog_section(text: str, version: str) -> tuple[str, str]:
     plain = version.lstrip("v")
     for heading in (plain, "Unreleased"):
-        m = re.search(rf"^## \[{re.escape(heading)}\][^\n]*\n(.*?)(?=^## \[|\Z)", text, re.S | re.M)
+        m = re.search(rf"^## \[{re.escape(heading)}\][^\n]*\n(.*?)(?=^##[ \t]|\Z)", text, re.S | re.M)
         if m and m.group(1).strip():
             return heading, m.group(1).strip()
     return "", ""
@@ -46,7 +46,7 @@ def main() -> int:
     tags = [t for t in git(tree, "tag", "--list", "v[0-9]*", "--sort=v:refname", "--merged", "HEAD").split() if t != version]
     prev = tags[-1] if tags else ""
     rng = f"{prev}..HEAD" if prev else "HEAD"
-    subjects = [l for l in git(tree, "log", "--no-merges", "--format=%s", rng).splitlines() if l.strip()]
+    subjects = [line for line in git(tree, "log", "--no-merges", "--format=%s", rng).splitlines() if line.strip()]
 
     lines = [f"# The Emerald Exchange {version}", ""]
     lines += [
@@ -65,7 +65,7 @@ def main() -> int:
     if cl.is_file():
         heading, body = changelog_section(cl.read_text(), version)
         if body:
-            lines += [f"## Changes" + ("" if heading != "Unreleased" else " (from the changelog's Unreleased section)"), "", re.sub(r"^### ", "### ", body, flags=re.M), ""]
+            lines += ["## Changes" + ("" if heading != "Unreleased" else " (from the changelog's Unreleased section)"), "", re.sub(r"^### ", "### ", body, flags=re.M), ""]
     if subjects:
         deps = [s for s in subjects if re.match(r"^(build|chore)\(deps", s)]
         rest = [s for s in subjects if s not in deps]

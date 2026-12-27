@@ -606,7 +606,7 @@ async fn playback_with_slow_probe(slow_path: Option<&str>) -> Vec<super::fake::C
             "GET",
             "/mc/api/media/stream/movie/7",
             200,
-            json!({ "sessionId": "s9", "manifestUrl": "/api/transcode/session/s9/index.m3u8" }),
+            json!({ "sessionId": "s9", "manifestUrl": "/api/transcode/session/s9/index.m3u8", "videoCopied": true }),
         ),
         asset("index.m3u8", playlist),
         asset("iframe.m3u8", ""),
@@ -636,7 +636,149 @@ async fn playback_with_slow_probe(slow_path: Option<&str>) -> Vec<super::fake::C
     let b: Value = serde_json::from_str(&r.body).unwrap();
     assert_eq!(b["delivery"], "hls");
     assert_eq!(b["trickplayUrl"], Value::Null);
+    assert_eq!(b["videoCopied"], true);
     fake.settle().await
+}
+
+#[tokio::test]
+async fn repair_grant_requests_video_reencoding_and_keeps_the_requested_position() {
+    let fake = Fake::start(SECRET).await;
+    fake.set_routes(vec![
+        Route::json(
+            "POST",
+            "/mc/api/media/play/movie/7/grant",
+            200,
+            json!({"directPlay": true}),
+        ),
+        Route::json(
+            "GET",
+            "/mc/api/media/stream/movie/7",
+            200,
+            json!({"sessionId":"s7","manifestUrl":"/api/transcode/session/s7/index.m3u8"}),
+        ),
+        Route {
+            body: "#EXTM3U\n#EXTINF:2,\npart.ts\n".into(),
+            ..Route::json(
+                "GET",
+                "/tc/api/transcode/session/s7/index.m3u8",
+                200,
+                Value::Null,
+            )
+        },
+    ]);
+    let dir = tempfile::tempdir().unwrap();
+    let st = state(&fake, &dir, &[]).await;
+    let cookie = member(&st, ADMIN, "admin", "admin").await;
+    let r = send(
+        &crate::router(st),
+        json_req(
+            "POST",
+            "/api/media/playback/movie/7",
+            Some(&cookie),
+            Some(&json!({"force_reencode":true,"start_secs":82})),
+        ),
+    )
+    .await;
+    assert_eq!(r.status, 200, "{}", r.body);
+    let grant: Value = serde_json::from_str(&r.body).unwrap();
+    assert_eq!(grant["delivery"], "hls");
+    assert!(grant.get("videoCopied").is_none());
+    let calls = fake.settle().await;
+    let stream = calls
+        .iter()
+        .find(|c| c.path == "/mc/api/media/stream/movie/7")
+        .unwrap();
+    for parameter in [
+        "start_secs=82",
+        "force_transcode=true",
+        "force_reencode=true",
+    ] {
+        assert!(stream.query.contains(parameter), "{}", stream.query);
+    }
+}
+
+#[tokio::test]
+async fn the_capability_deadline_reports_a_retryable_timeout_without_details() {
+    let fake = Fake::start(SECRET).await;
+    fake.set_routes(vec![Route::json(
+        "POST",
+        "/mc/api/media/play/movie/7/grant",
+        504,
+        json!({"error":"upstream_timeout","service":"media-core","message":"internal text"}),
+    )]);
+    let dir = tempfile::tempdir().unwrap();
+    let st = state(&fake, &dir, &[]).await;
+    let cookie = member(&st, ADMIN, "admin", "admin").await;
+    let res = send(
+        &crate::router(st),
+        json_req(
+            "POST",
+            "/api/media/playback/movie/7",
+            Some(&cookie),
+            Some(&json!({})),
+        ),
+    )
+    .await;
+    assert_eq!(res.status, 504);
+    assert_eq!(
+        serde_json::from_str::<Value>(&res.body).unwrap(),
+        json!({"error":"transcode_planning_timeout"})
+    );
+}
+
+#[tokio::test]
+async fn planning_errors_preserve_only_the_public_error_code() {
+    for (upstream, code, want, public) in [
+        (
+            504,
+            "transcode_planning_timeout",
+            504,
+            "transcode_planning_timeout",
+        ),
+        (
+            415,
+            "dolby_vision_unsupported",
+            415,
+            "dolby_vision_unsupported",
+        ),
+        (504, "upstream_timeout", 504, "transcode_planning_timeout"),
+        (504, "upstream_unreachable", 502, "transcode_start_failed"),
+        (502, "upstream_timeout", 502, "transcode_start_failed"),
+        (415, "private_error", 502, "transcode_start_failed"),
+        (503, "private_error", 503, "transcoder_unavailable"),
+    ] {
+        let fake = Fake::start(SECRET).await;
+        fake.set_routes(vec![
+            Route::json(
+                "POST",
+                "/mc/api/media/play/movie/7/grant",
+                200,
+                json!({"directPlay":false}),
+            ),
+            Route::json(
+                "GET",
+                "/mc/api/media/stream/movie/7",
+                upstream,
+                json!({"error":code,"detail":"internal test text"}),
+            ),
+        ]);
+        let dir = tempfile::tempdir().unwrap();
+        let st = state(&fake, &dir, &[]).await;
+        let cookie = member(&st, ADMIN, "admin", "admin").await;
+        let r = send(
+            &crate::router(st),
+            json_req(
+                "POST",
+                "/api/media/playback/movie/7",
+                Some(&cookie),
+                Some(&json!({})),
+            ),
+        )
+        .await;
+        assert_eq!(r.status, want);
+        let body: Value = serde_json::from_str(&r.body).unwrap();
+        assert_eq!(body, json!({"error": public}));
+    }
 }
 
 // Subtitles never stand between a viewer and a direct-play grant: it says

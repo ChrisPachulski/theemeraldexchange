@@ -47,6 +47,12 @@ function lines({ updates }: UpdatesView): string[] {
   if (problem) out.push(problem)
   else if (!waiting && updates.checked_at) out.push(`Up to date, as of ${day(updates.checked_at)}.`)
   if (out.length === 0) out.push('Looking for updates.')
+  const deadline = waiting ? new Date((waiting.since + 7 * 24 * 3600) * 1000).toLocaleString() : null
+  out.push(
+    'Updates normally wait for quiet hours when nobody is watching or recording. ' +
+      'After 3 days behind, the server can update at any idle hour. ' +
+      `After 7 days${deadline ? ` (${deadline} your time)` : ''}, updates during quiet hours can interrupt playback or a recording.`,
+  )
   return out
 }
 

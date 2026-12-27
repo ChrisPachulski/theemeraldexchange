@@ -127,64 +127,52 @@ cd ~/Documents/theemeraldexchange
 ./scripts/deploy-nas.sh
 ```
 
-What the script actually does (`./scripts/deploy-nas.sh --help` prints its own summary):
+The deploying workstation needs Python 3, Git, SSH, rsync and an authenticated
+`gh` for the resolver download. The NAS needs Docker Compose v2 and curl.
+Run `scripts/live-timeline.sh 5m` first so an active stream or recording is visible.
 
-1. **Refuses to run on a dirty tree.** The payload is always `git archive HEAD`,
-   so uncommitted tracked edits would silently not ship. `--allow-dirty`
-   overrides with a loud warning; a HEAD ≠ `origin/main` drift is warned, not
-   blocked.
-2. Validates `.env.production` has every required key and mirrors the
-   backend's `SESSION_SECRET` strength gate, so a bad env fails here instead
-   of as a container crash loop.
-3. Stages the payload from `git archive HEAD` into a temp dir and rsyncs — from
-   that stage, never the working tree — `Dockerfile`, `docker-compose.yml`,
-   `.dockerignore`, `crates/`, and the root
-   `Cargo.toml`/`Cargo.lock`/`LICENSE` to
-   `/mnt/user/appdata/exchange-backend/` on the NAS.
-4. Ships `.env.production` → NAS as `.env`, chmod 600.
-5. Pre-creates + chowns the sidecar DB bind-mount dirs (`recommender-db` →
-   uid 10001, `media-core-db` → uid 10002, `iptv` → uid 10004) so a fresh
-   volume doesn't crash-loop the `cap_drop: ALL` sidecars. It refuses to go on
-   while `data/iptv.db` still sits in the backend's dir (see section 8).
-6. Tags every currently-deployed image (`backend`, `recommender`, `media-core`,
-   `iptv`, `transcoder`) as **`:rollback-<UTC timestamp>`** — one generation per run,
-   the last 2 kept, and any legacy bare `:rollback` tag pruned. Then pulls the
-   CI-built `:sha-<commit>` image for each service from GHCR and retags it to
-   the compose name — nothing compiles on the NAS. Only `--build-on-nas`
-   builds each service sequentially through `nas-safe-build.sh`, whose
-   detached load, memory, timeout, and Plex-health watchdogs abort before a
-   compile can brown out the NAS.
-7. Recreates the stack with `docker compose up -d --no-build`, then
-   force-recreates `exchange-cloudflared` (it shares the backend's netns; only
-   recreation rebinds it to a new backend container).
-8. Installs the cloudflared stale-netns watchdog cron and the Docker daemon
-   watchdog cron (`scripts/nas-docker-watchdog.sh`: alerts through Unraid's
-   notifier when the daemon is down and starts the containers a daemon restart
-   leaves stopped. It also restarts qbittorrent, or any container listed in
-   `NETNS_REBIND_CHILDREN`, once if it joined its parent's network namespace
-   (gluetun's) before that parent was healthy; the restart waits until the
-   parent is healthy again). It also installs the Plex watch sync
-   (`scripts/import-plex-watch.sh --sync`, every 5 minutes), which copies Plex
-   plays into Emerald for each `<member sub> <plex account id>` line of
-   `plex-sync/members` on the NAS, sends the last day's Emerald plays back for
-   the Plex server's owner (account 1), carries "unwatched" both ways for that
-   account, and does nothing without that file. A nightly
-   `scripts/sync-plex-themes.sh` copies show theme tunes from Plex, and an
-   hourly `scripts/sync-plex-markers.sh` copies its intro and credits markers
-   for Skip Intro and Skip Credits. These are
-   this deployment's own two-way sync; a household moving over uses the one-time
-   `--import-plex` (README, "Coming from Plex").
-9. **Health-gates the whole stack** (~150s ceiling): backend + recommender +
-   media-core + iptv + transcoder must all report docker-healthy. On failure it
-   restores the newest `:rollback-<ts>` generation, re-ups, and prints
-   per-container log and manual-rollback commands.
+1. The script checks tracked edits, the commit's CI result and the required
+   keys in `.env.production`. It stages `git archive HEAD` and the resolver
+   binary. Even with `--allow-dirty`, only committed files ship.
+2. It checks Compose and the current topology, pulls the five CI images by
+   commit from GHCR and renders the incoming Compose configuration in a private
+   staging directory. A failed pull or invalid configuration leaves the live
+   environment and image tags alone. An old `data/iptv.db` needs the move in
+   section 8 first.
+3. It snapshots the running image IDs, Compose files, environment and mounted
+   runtime files under one UTC timestamp. It promotes the configuration,
+   syncs the build context and sets up the volume owners. Normal deployments
+   retag the complete image set. Only `--build-on-nas` uses the sequential
+   guarded fallback in `nas-safe-build.sh`.
+4. It runs `docker compose up -d --no-build`, recreates the configured tunnel
+   and checks service health, image IDs, gateway connectivity and the release
+   returned by `/api/version`. Missing or invalid release IDs fail the deploy.
+   The first socket cutover verifies the shared volume and Unix listener.
+   Check public health after changing the tunnel origin in section 10.
+5. After verification, the script refreshes the scheduled jobs below and
+   retains the last two numbered rollback generations.
 
-Also part of the run, in payload order, though not numbered above: staging the
-`bin/eex-ytresolve` binary (fetched with `gh release download` from
-`ChrisPachulski/rust-yt-extractor` — **the deploy `exit 1`s if it is missing or
-empty, so `gh` must be authenticated**), snapshotting `docker-compose.yml` +
-`.env` for config rollback, and rsyncing `deploy/` for the tailscale `remote`
-profile.
+**On failure during promotion or verification**, the script restores the
+previous configuration, mounted runtime files and service images, recreates
+the stack and checks it again. A recovered deployment still exits with the
+original error. A failed recovery requires manual intervention. A first
+installation has no previous stack to restart. Keep database backups
+separately. Image rollback cannot undo data migrations.
+
+#### Scheduled jobs after verification
+
+The Docker watchdog runs every two minutes. It reports a stopped daemon
+through Unraid and starts containers left stopped after a daemon restart.
+It rebinds children in `NETNS_REBIND_CHILDREN` once the parent is healthy.
+With the shared network namespace enabled, the cloudflared watchdog also
+runs every two minutes. The socket layout removes that watchdog.
+
+The Plex watch sync runs every five minutes when `plex-sync/members`
+lists account mappings. It imports those members' plays, sends the last
+day of plays back for account 1 and syncs unwatched status both ways for
+that account. Other jobs copy themes nightly and intro and credit markers
+hourly. For a one-time transfer, use `--import-plex` in the
+[installation guide](README.md).
 
 GlitchTip is optional and reported separately from the core health gate. An
 unset DSN never excuses an unhealthy backend or sidecar; every failed core
@@ -743,6 +731,82 @@ If maintenance interrupts a refresh, startup checks `sync_phase` in
 commit, it refreshes only the guide. For upgrades from older workers, a
 channel `fetched_at` newer than `last_sync` identifies that second case.
 A normal success or a recorded error clears the checkpoint.
+
+---
+
+## Household backup and restore
+
+The gateway writes one private directory per successful pass under
+`DB_BACKUP_DIR/gateway-<UTC timestamp>/`. The default is 03:30 local time
+with seven generations retained (`DB_BACKUP_CRON`, `DB_BACKUP_KEEP`).
+Use the whole directory. A loose `server-*.db` or `media-*.db` from an older
+release contains only that database. The gateway leaves these files alone.
+Ignore hidden staging directories.
+
+Each set includes `server.db`, `user-policies.json`, `user-watchlist.json`,
+`user-feedback.json`, `rejections.json` and `gateway-v1.json`. The last file
+lists the JSON checksums and indicates whether `media.db` and `exchange.db`
+were visible to the gateway and included. Each SQLite copy passes an integrity
+check. The gateway holds JSON writes during the server snapshot. Database
+snapshots are taken at slightly different times. If a previously included
+database disappears, check its mount. The gateway leaves the earlier sets
+and `last_backup_at` unchanged until the backup succeeds again.
+
+**Keep the following separate copies off the host, encrypted and access restricted.**
+
+- Save every gateway generation that you plan to rely on. These files contain
+  household and sign-in data. Restrict access to the backup directory on
+  Windows as well as the off-host copy.
+- Store generated keys in a protected vault. Standalone `emerald` generates
+  `secrets.env` inside its data folder (`--data`, `EMERALD_DATA_DIR`, or the OS
+  default). In one-container Compose the file lives at `/data/secrets.env`
+  on `emerald-data`. Separate services generate it under `EMERALD_SECRETS_DIR`
+  only when configured. Environment variables override the file. An install
+  that supplies every secret may have no file at all. Save the original
+  environment and deployment configuration in the vault too. Gateway
+  snapshots exclude the secret file and environment.
+  Losing `DEVICE_TOKEN_SECRET` invalidates paired devices. Losing
+  `SESSION_SECRET` invalidates sessions and prevents decryption of stored API keys.
+- Preserve the authoritative `exchange.db` when the recommender uses a separate
+  volume, as in NAS Compose (`recommender-db/exchange.db` under the appdata
+  root). Its catalog and vectors can be rebuilt,
+  but its account history and feedback must be preserved. Likewise, save any
+  externally hosted `media.db` for resume positions. Use SQLite's online
+  `.backup` on the host that owns each live database, or stop its service
+  and copy the full volume including WAL files. Never copy a live database alone.
+- Include the IPTV service's independent `iptv-*.db` snapshots, DVR recordings
+  and source media separately. Audio fingerprints in `media.db` are rebuilt
+  from media files. Keep the actual files and library path configuration.
+
+### Restore drill
+
+1. Keep the original volumes intact. Stop services on the restore target and
+   isolate it from clients and providers. Use empty private data directories
+   with the correct service owners to avoid stale `-wal` or `-shm` files.
+2. Copy one complete gateway generation into those directories, keeping the
+   original backup untouched. Map `server.db`, `media.db` and `exchange.db` to
+   `SERVER_DB_PATH`, `MEDIA_DB_PATH` and `RECOMMENDER_DB_PATH`. Put the four
+   JSON files at `USER_POLICIES_PATH`, `USER_WATCHLIST_PATH`,
+   `USER_FEEDBACK_PATH` and `REJECTIONS_PATH` respectively. Keep their bytes
+   unchanged. Recover external databases and the matching IPTV snapshot at
+   `IPTV_DB_PATH`. Check each SQLite copy with
+   `sqlite3 -readonly "$copy" 'PRAGMA integrity_check'` and require only `ok`.
+3. Restore the original secrets and config **before starting any service**.
+   Use owner-only permissions (0700 directories, 0600 files on Unix) and
+   restore media mounts. A fresh start without the original secrets can generate
+   different keys.
+4. Start the services in isolation. A restored `server.db` checks the exact
+   four JSON files and the generation marker in each included sidecar database
+   before serving requests. A newly initialized sidecar or a database from a
+   different backup fails this check. If it fails, recover a matching set. Never replace a missing policy with an empty file. Older databases
+   cannot distinguish a never-configured policy from a lost one. On the first
+   upgrade, a missing policy with existing members triggers an error log and
+   initializes defaults. Check the original policy and family restrictions
+   before admitting clients.
+5. Verify the server identity, a previously paired device, a restricted
+   profile's rating and section limits, separate watchlists, feedback and a
+   known resume position. Review any revocations or deletions since the
+   snapshot before reconnecting clients. Confirm a new backup succeeds.
 
 ---
 

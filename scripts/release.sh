@@ -16,8 +16,8 @@
 #   bundle     the self-host bundle pinned to this version's image DIGESTS
 #              (never `latest`), SHA256SUMS, release-manifest.json
 #   sign       Ed25519 signature over release-manifest.json
-#   smoke      install the bundle into a clean directory, boot it, health,
-#              scan a sample title, read its stream bytes back, tear down
+#   smoke      install the bundles and native archive, check the claim screen
+#              in Chromium, scan a sample, read its stream bytes back, tear down
 #   verify     every image the bundle names is pullable WITHOUT credentials
 #              for both architectures
 #   notes      release notes from CHANGELOG.md + commits since the last tag
@@ -212,7 +212,12 @@ stage_binaries() {
   if [[ ${#EMERALD_BINS[@]} -eq 0 ]]; then
     local host; host=$(rustc -vV | sed -n 's/^host: //p')
     log "building emerald for $host (CI builds every target natively and passes them with --emerald-bin)"
-    ( cd "$REPO" && cargo build --release -p emerald ${CARGO_BUILD_JOBS:+-j "$CARGO_BUILD_JOBS"} ) || { err "emerald does not build"; return 1; }
+    (
+      cd "$REPO" || exit 1
+      export EMERALD_BUILD_RELEASE="$VERSION" EMERALD_REQUIRE_WEB=1 EMERALD_DIST_DIR="$REPO/dist"
+      npm ci --ignore-scripts && npm run build &&
+        cargo build --locked --release -p emerald ${CARGO_BUILD_JOBS:+-j "$CARGO_BUILD_JOBS"}
+    ) || { err "the web app or emerald does not build"; return 1; }
     EMERALD_BINS=("$host=${CARGO_TARGET_DIR:-$REPO/target}/release/emerald")
   fi
   for spec in "${EMERALD_BINS[@]}"; do
@@ -269,7 +274,8 @@ stage_sign() {
     fi
   fi
   openssl pkeyutl -sign -inkey "$key" -rawin -in "$manifest" -out "$keydir/sig.bin" || { err "signing failed"; return 1; }
-  base64 -w0 "$keydir/sig.bin" > "$manifest.sig"; echo >> "$manifest.sig"
+  python3 -c 'import base64, pathlib, sys; pathlib.Path(sys.argv[2]).write_text(base64.b64encode(pathlib.Path(sys.argv[1]).read_bytes()).decode("ascii") + "\n", encoding="ascii")' \
+    "$keydir/sig.bin" "$manifest.sig" || { err "signature encoding failed"; return 1; }
   # Prove the signature verifies with the PUBLIC key before anything ships.
   openssl pkeyutl -verify -pubin -inkey "$pub" -rawin -in "$manifest" -sigfile "$keydir/sig.bin" >/dev/null \
     || { err "the signature does not verify"; return 1; }
@@ -280,12 +286,22 @@ stage_sign() {
 stage_smoke() {
   local tarball="$OUT/$BUNDLE_NAME.tar.gz"
   [[ -f "$tarball" ]] || { err "no bundle to smoke-test — run the bundle stage first"; return 1; }
-  local mark; mark="$OUT/.smoke-$(uname -m)"
-  local args=(--bundle "$tarball" --version "$VERSION" --mark "$mark")
+  # Publish accepts .smoke-* marks. Keep partial results outside that glob.
+  local mark pending; mark="$OUT/.smoke-$(uname -m)"; pending="$OUT/.pending-smoke-$(uname -m)"
+  local args=(--bundle "$tarball" --version "$VERSION" --mark "$pending")
   [[ -n "$SMOKE_HELPER" ]] && args+=(--helper "$SMOKE_HELPER")
   args+=(${SMOKE_ARGS[@]+"${SMOKE_ARGS[@]}"})
-  rm -f "$mark"
-  "$REL/smoke.sh" "${args[@]}"
+  rm -f "$mark" "$pending"
+  "$REL/smoke.sh" "${args[@]}" || return 1
+  if [[ -f "$REPO/crates/emerald/Cargo.toml" ]]; then
+    local host archive
+    host=$(rustc -vV | sed -n 's/^host: //p')
+    archive="$OUT/emerald-$VERSION-$host.tar.gz"
+    [[ -s "$archive" ]] || { err "no standalone archive for $host"; return 1; }
+    "$REPO/crates/release-smoke/archive.sh" "$archive" "$VERSION" \
+      "${SMOKE_HELPER:-${CARGO_TARGET_DIR:-$REPO/target}/release/eex-release-smoke}" || return 1
+  fi
+  mv "$pending" "$mark"
 }
 
 stage_verify() {
@@ -306,11 +322,30 @@ stage_notes() {
 }
 
 stage_publish() {
+  local check_args=(
+    --out "$OUT" --version "$VERSION" --commit "$SHA" --pubkey "$PUBKEY"
+    --tree "$REPO" --images "$OUT/images.json" --print-assets
+  )
+  [[ "$DRY_RUN" == 1 && "$REHEARSAL" == 0 ]] && check_args+=(--allow-dry-run-signature)
+  local upload_list
+  if ! upload_list=$(python3 "$REL/publish_check.py" "${check_args[@]}"); then
+    err "release bundle in $OUT is incomplete or failed pre-publication verification"
+    return 1
+  fi
+  local assets=() f
+  while IFS= read -r f; do
+    [[ -n "$f" ]] || continue
+    assets+=("$OUT/$f")
+  done <<< "$upload_list"
+  [[ ${#assets[@]} -gt 0 ]] || { err "pre-publication verification produced an empty upload list"; return 1; }
+
   if [[ "$DRY_RUN" == 1 || "$REHEARSAL" == 1 ]]; then
     log "$([[ "$DRY_RUN" == 1 ]] && echo dry-run || echo rehearsal): not publishing. Would have:"
     log "  moved latest / ${VERSION%.*} / ${VERSION%%.*} to the digests in $OUT/images.json"
-    log "  pushed tag $VERSION and created the GitHub release with:"
-    ( cd "$OUT" && for f in SHA256SUMS release-manifest.json release-manifest.json.sig RELEASE_NOTES.md $(awk '{print $2}' SHA256SUMS 2>/dev/null | grep -v '^release-manifest.json$'); do [[ -f "$f" ]] && echo "[release]     $f"; done | sort -u )
+    log "  pushed tag $VERSION and created the GitHub release (notes: RELEASE_NOTES.md) with:"
+    for f in "${assets[@]}"; do
+      echo "[release]     ${f##*/}"
+    done
     return 0
   fi
   # A release that was not proven is not published. No override.
@@ -326,7 +361,6 @@ stage_publish() {
   [[ "$proven" -ge 1 ]] || { err "the bundle was not smoke-tested against its real images"; return 1; }
   [[ "$(cat "$OUT/.verified" 2>/dev/null)" == "$SHA" ]] || { err "the bundle's images were not verified publicly pullable for this commit"; return 1; }
   [[ -f "$OUT/release-manifest.json.sig" && ! -f "$OUT/DRY-RUN-SIGNATURE" ]] || { err "release-manifest.json is not signed with the release key"; return 1; }
-  ( cd "$OUT" && sha256sum -c --quiet SHA256SUMS ) || { err "artifacts changed after SHA256SUMS was written"; return 1; }
 
   local n ref minor="${VERSION%.*}" major="${VERSION%%.*}" tags
   while IFS=$'\t' read -r n ref; do
@@ -344,9 +378,6 @@ for k,v in sorted(json.load(open(sys.argv[1])).items()): print(k, v["ref"] if is
   if [[ -z "$(git -C "$REPO" ls-remote --tags origin "refs/tags/$VERSION" 2>/dev/null)" ]]; then
     git -C "$REPO" push origin "refs/tags/$VERSION"
   fi
-  local assets=() f
-  while IFS= read -r f; do assets+=("$OUT/$f"); done < <(awk '{print $2}' "$OUT/SHA256SUMS")
-  assets+=("$OUT/SHA256SUMS" "$OUT/release-manifest.json.sig")
   local flags=(--title "$VERSION" --notes-file "$OUT/RELEASE_NOTES.md" --verify-tag)
   [[ "$VERSION" == *-* ]] && flags+=(--prerelease)
   gh release create "$VERSION" "${flags[@]}" "${assets[@]}" || { err "could not create the GitHub release"; return 1; }

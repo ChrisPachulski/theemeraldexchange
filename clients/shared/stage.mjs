@@ -67,7 +67,7 @@ function repoVersion() {
   return JSON.parse(readFileSync(join(here, '../../package.json'), 'utf8')).version
 }
 
-if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+if (import.meta.main) {
   const [platform, assetsDir, outDir] = process.argv.slice(2)
   if (!platform || !assetsDir || !outDir) {
     console.error('usage: stage.mjs <tizen|webos|androidtv> <web-assets-dir> <out-dir>')

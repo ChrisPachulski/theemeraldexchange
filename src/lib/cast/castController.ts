@@ -10,6 +10,7 @@
 // the session; only one (a Web Lock) does that upkeep.
 
 import { ApiError } from '../api/errors'
+import { nextWatchOrder, watchCursor, type WatchCursor } from '../watchOrder'
 import type { MediaEpisode, PlayableKind, PlaybackCaps, PlaybackGrant, WatchEntry, WatchSaveEntry } from '../api/media'
 import type { StreamGrant } from '../api/iptv'
 import type { PlaybackPrefs } from '../playbackPrefs'
@@ -90,6 +91,8 @@ type Record_ = {
   startSecs: number
   delivery: 'progressive' | 'hls'
   durationSecs: number | null
+  /** The sender saves progress. Never attach this cursor to receiver data. */
+  cursor?: WatchCursor | null
   /** Live only: the tuner slot to free. */
   sessionId?: string
 }
@@ -262,7 +265,17 @@ export function createCastController(deps: CastDeps) {
   const progress = (): WatchSaveEntry | null => {
     const { title, positionSecs, durationSecs } = snapshot
     if (!record?.mine || title?.source !== 'media' || positionSecs <= 0) return null
-    return { kind: title.kind, id: title.id, positionSecs, durationSecs, completed: isPlaybackComplete(positionSecs, durationSecs) }
+    const cursor = record.cursor
+    // Another tab may have held the leader lock while this one was idle.
+    const stored = cursor && readRecord()
+    const persisted = stored?.cursor
+    const same = cursor && persisted && persisted.epoch === cursor.epoch && stored.sub === user
+    if (same && Number.isSafeInteger(persisted.sequence)) {
+      cursor.sequence = Math.max(cursor.sequence, persisted.sequence)
+    }
+    const order = nextWatchOrder(cursor)
+    if (same) writeRecord({ ...stored, cursor })
+    return { kind: title.kind, id: title.id, positionSecs, durationSecs, completed: isPlaybackComplete(positionSecs, durationSecs), ...order }
   }
   const save = (force = false, completed?: boolean) => {
     const now = Date.now()
@@ -378,6 +391,7 @@ export function createCastController(deps: CastDeps) {
       delivery: data?.delivery ?? known?.delivery ?? 'progressive',
       durationSecs: data?.durationSecs ?? known?.durationSecs ?? null,
       sessionId: known?.sessionId,
+      cursor: known?.cursor,
     }
     watchMedia()
     failures = 0
@@ -499,6 +513,7 @@ export function createCastController(deps: CastDeps) {
     })
     const live = title.source === 'live'
     let tuner: string | undefined
+    let cursor: WatchCursor | null = null
     try {
       await Promise.race([opts.after ?? Promise.resolve(), sleep(3_000)])
       // One provider connection per member: free the last channel first, or
@@ -518,7 +533,11 @@ export function createCastController(deps: CastDeps) {
             tuner = g.sessionId
             return g
           }
-          const mint = () => deps.media.playback(title.kind, title.id, caps, start, opts.forceHls)
+          const mint = async () => {
+            const next = await deps.media.playback(title.kind, title.id, caps, start, opts.forceHls)
+            cursor = watchCursor(next.watchEpoch)
+            return next
+          }
           try {
             return await mint()
           } catch (err) {
@@ -543,6 +562,7 @@ export function createCastController(deps: CastDeps) {
         delivery: grant.delivery === 'hls' ? 'hls' : 'progressive',
         durationSecs: live ? null : (grant.durationSecs ?? null),
         sessionId: tuner,
+        cursor,
       }
       writeRecord({ ...record, sub: user ?? '' })
       settleFrom = start

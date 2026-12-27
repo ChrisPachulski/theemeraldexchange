@@ -4,7 +4,8 @@ All notable changes to The Emerald Exchange are documented in this file. The
 format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The
 project has shipped continuously from a single working branch since its first
 commit on 2026-05-08, so this history is organized by month rather than by
-per-feature release; the current package version is 0.9.0.
+per-feature release. The current package version is 0.10.0 (unreleased local
+candidate).
 
 ## [Unreleased]
 
@@ -231,6 +232,15 @@ per-feature release; the current package version is 0.9.0.
   segments there without an error, and players were answered 200 with nothing
   to play. The session now keeps what was written, answers "not ready" when
   that is nothing, logs it, and goes on when there is room.
+- A missing media drive no longer erases titles and watch history. The library
+  recovers when the drive returns.
+- A late playback save can no longer undo completion or rewind resume progress.
+- Native single-binary archives package and serve the embedded web app on
+  startup, verified in local builds ahead of publication.
+- Pre-publication checks verify all required self-host files for both layouts,
+  checksums, release notes, manifest expiry, and the Ed25519 signature before
+  tagging images or creating a release, and fail dry-runs and rehearsals when
+  files are missing.
 
 ## 2026-09
 

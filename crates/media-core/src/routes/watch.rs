@@ -17,6 +17,61 @@ pub struct WatchUpsert {
     pub duration_secs: Option<i64>,
     #[serde(default)]
     pub completed: bool,
+    pub watch_epoch: Option<i64>,
+    pub watch_sequence: Option<i64>,
+}
+
+/// An abandoned grant must not suspend reports from the active player. Keep
+/// that player's cursor until the newest grant sends its first sample.
+pub(super) async fn reserve_epoch(
+    state: &AppState,
+    sub: &str,
+    kind: &str,
+    id: i64,
+) -> AppResult<i64> {
+    let epoch = sqlx::query_scalar(
+        "INSERT INTO watch_order (sub, media_kind, media_id) VALUES (?, ?, ?) \
+         ON CONFLICT(sub, media_kind, media_id) DO UPDATE SET epoch = excluded.epoch \
+         RETURNING epoch",
+    )
+    .bind(sub)
+    .bind(kind)
+    .bind(id)
+    .fetch_one(&state.db.pool)
+    .await?;
+    Ok(epoch)
+}
+
+/// Sequence and progress commit together. A later rewind is valid even when
+/// its position is smaller. Legacy clients retain their original wire format.
+async fn accept_sample(
+    db: &mut sqlx::SqliteConnection,
+    sub: &str,
+    body: &WatchUpsert,
+) -> AppResult<bool> {
+    let (epoch, sequence) = match (body.watch_epoch, body.watch_sequence) {
+        (None, None) => return Ok(true),
+        (Some(epoch), Some(sequence)) if epoch > 0 && sequence > 0 => (epoch, sequence),
+        _ => {
+            return Err(AppError::BadRequest(
+                "watch_epoch and watch_sequence must both be positive".into(),
+            ));
+        }
+    };
+    let accepted = sqlx::query(
+        "UPDATE watch_order SET active_epoch = ?1, last_sequence = ?2 \
+         WHERE sub = ?3 AND media_kind = ?4 AND media_id = ?5 \
+           AND ((active_epoch = ?1 AND last_sequence < ?2) \
+             OR (epoch = ?1 AND active_epoch < ?1))",
+    )
+    .bind(epoch)
+    .bind(sequence)
+    .bind(sub)
+    .bind(&body.media_kind)
+    .bind(body.media_id)
+    .execute(db)
+    .await?;
+    Ok(accepted.rows_affected() == 1)
 }
 
 pub(super) async fn get_watch(
@@ -101,7 +156,7 @@ pub(super) async fn post_watch(
     claims: Option<Extension<InternalClaims>>,
     Query(q): Query<WatchQuery>,
     Json(body): Json<WatchUpsert>,
-) -> AppResult<Json<Value>> {
+) -> AppResult<(StatusCode, Json<Value>)> {
     let claims = claims.map(|Extension(c)| c);
     let sub = acting_sub(&claims, q.sub, &state.config.principal_mode)?;
 
@@ -121,6 +176,15 @@ pub(super) async fn post_watch(
         }
     }
 
+    let mut tx = state.db.pool.begin().await?;
+    if !accept_sample(&mut tx, &sub, &body).await? {
+        tx.rollback().await?;
+        // Distinct success status so the gateway does not emit a watched signal.
+        return Ok((
+            StatusCode::ACCEPTED,
+            Json(json!({"ok": true, "ignored": true})),
+        ));
+    }
     let watched_at = chrono::Utc::now().to_rfc3339();
     let completed = i64::from(body.completed);
 
@@ -141,10 +205,13 @@ pub(super) async fn post_watch(
     .bind(body.duration_secs)
     .bind(&watched_at)
     .bind(completed)
-    .execute(&state.db.pool)
+    .execute(&mut *tx)
     .await?;
-
-    Ok(Json(json!({ "ok": true, "watched_at": watched_at })))
+    tx.commit().await?;
+    Ok((
+        StatusCode::OK,
+        Json(json!({ "ok": true, "watched_at": watched_at })),
+    ))
 }
 
 /// Drop every watch row (and content report) for the acting user. Backs the exchange server's
@@ -158,6 +225,10 @@ pub(super) async fn delete_watch(
     let claims = claims.map(|Extension(c)| c);
     let sub = acting_sub(&claims, q.sub, &state.config.principal_mode)?;
     let mut tx = state.db.pool.begin().await?;
+    sqlx::query("DELETE FROM watch_order WHERE sub = ?")
+        .bind(&sub)
+        .execute(&mut *tx)
+        .await?;
     let result = sqlx::query("DELETE FROM media_watch_state WHERE sub = ?")
         .bind(&sub)
         .execute(&mut *tx)
@@ -312,6 +383,16 @@ pub(super) async fn post_watch_bulk(
     if show.is_none() {
         return Err(AppError::NotFound);
     }
+    let invalidate = format!(
+        "DELETE FROM watch_order WHERE sub = ?1 AND media_kind = 'episode' \
+         AND media_id IN (SELECT e.id FROM episodes e WHERE {BULK_EPISODES})"
+    );
+    sqlx::query(sqlx::AssertSqlSafe(invalidate))
+        .bind(&sub)
+        .bind(body.show_id)
+        .bind(body.season)
+        .execute(&mut *tx)
+        .await?;
     let result = if body.completed {
         let sql = format!(
             "INSERT INTO media_watch_state \
@@ -370,12 +451,19 @@ pub(super) async fn delete_watch_one(
                 .into(),
         ));
     }
-    sqlx::query("DELETE FROM media_watch_state WHERE sub = ? AND media_kind = ? AND media_id = ?")
-        .bind(&sub)
-        .bind(&kind)
-        .bind(id)
-        .execute(&state.db.pool)
-        .await?;
+    let mut tx = state.db.pool.begin().await?;
+    for sql in [
+        "DELETE FROM watch_order WHERE sub = ? AND media_kind = ? AND media_id = ?",
+        "DELETE FROM media_watch_state WHERE sub = ? AND media_kind = ? AND media_id = ?",
+    ] {
+        sqlx::query(sql)
+            .bind(&sub)
+            .bind(&kind)
+            .bind(id)
+            .execute(&mut *tx)
+            .await?;
+    }
+    tx.commit().await?;
     Ok(Json(json!({ "ok": true })))
 }
 
@@ -396,6 +484,90 @@ mod tests {
         let found = fetch_movie_meta(&state, &ids).await.unwrap();
         assert_eq!(found.len(), 1);
         assert_eq!(found[&movie].title, "Sample");
+    }
+
+    #[tokio::test]
+    async fn ordered_watch_keeps_completion_and_allows_rewinds_and_new_players() {
+        let state = test_state().await;
+        let file = seed_media_file(&state, "/lib/ordered.mp4").await;
+        let id = seed_movie_for_file(&state, file).await;
+        let app = crate::build_router(state.clone());
+        let grant = async |sub: &str| {
+            let response = app
+                .clone()
+                .oneshot(json_req(
+                    "POST",
+                    format!("/api/media/play/movie/{id}/grant?sub={sub}"),
+                    json!({"ordered_progress": true}).to_string(),
+                ))
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::OK);
+            body_json(response).await["watchEpoch"]
+                .as_i64()
+                .expect("an epoch")
+        };
+        let save = async |epoch: i64, seq: i64, pos: i64| {
+            let response = app
+                .clone()
+                .oneshot(json_req(
+                    "POST",
+                    "/api/media/watch?sub=plex:1",
+                    json!({"media_kind":"movie","media_id":id,"position_secs":pos,
+                       "duration_secs":40,"completed":pos==40,
+                       "watch_epoch":epoch,"watch_sequence":seq})
+                    .to_string(),
+                ))
+                .await
+                .unwrap();
+            response.status()
+        };
+        let stored = async || {
+            sqlx::query_as::<_, (i64, i64)>(
+                "SELECT position_secs,completed FROM media_watch_state WHERE sub='plex:1'",
+            )
+            .fetch_optional(&state.db.pool)
+            .await
+            .unwrap()
+        };
+        let first = grant("plex:1").await;
+        assert_eq!(stored().await, None, "a grant alone creates no history");
+        assert_eq!(save(first, 2, 40).await, StatusCode::OK);
+        assert_eq!(save(first, 1, 25).await, StatusCode::ACCEPTED);
+        assert_eq!(save(first, 2, 20).await, StatusCode::ACCEPTED);
+        assert_eq!(stored().await, Some((40, 1)));
+        let second = grant("plex:1").await;
+        // A failed load or abandoned grant cannot silence the current player.
+        assert_eq!(save(first, 3, 4).await, StatusCode::OK);
+        assert_eq!(stored().await, Some((4, 0)));
+        assert_eq!(save(second, 1, 6).await, StatusCode::OK);
+        assert_eq!(save(first, 4, 40).await, StatusCode::ACCEPTED);
+        assert_eq!(
+            save(grant("plex:2").await, 9, 40).await,
+            StatusCode::ACCEPTED
+        );
+        assert_eq!(save(second, 0, 25).await, StatusCode::BAD_REQUEST);
+        assert_eq!(stored().await, Some((6, 0)));
+
+        for url in [
+            format!("/api/media/watch/movie/{id}?sub=plex:1"),
+            "/api/media/watch?sub=plex:1".to_owned(),
+        ] {
+            let active = grant("plex:1").await;
+            assert_eq!(save(active, 1, 10).await, StatusCode::OK);
+            assert_eq!(
+                app.clone()
+                    .oneshot(req("DELETE", url))
+                    .await
+                    .unwrap()
+                    .status(),
+                StatusCode::OK
+            );
+            let next = grant("plex:1").await;
+            assert!(next > active);
+            assert_eq!(save(active, 2, 40).await, StatusCode::ACCEPTED);
+            assert_eq!(stored().await, None);
+        }
     }
 
     #[tokio::test]
@@ -661,6 +833,8 @@ mod tests {
                 position_secs: 5,
                 duration_secs: None,
                 completed: false,
+                watch_epoch: None,
+                watch_sequence: None,
             }),
         )
         .await

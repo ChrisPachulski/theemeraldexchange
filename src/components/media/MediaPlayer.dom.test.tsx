@@ -31,6 +31,7 @@ const { playbackMock, heartbeatMock, stopMock, flushWatchMock, markersMock, chap
   engineProps: {
     current: null as null | {
       grant: { url: string; delivery: string }
+      onVideoElement?: (video: HTMLVideoElement | null) => void
       onPositionUpdate?: (positionSecs: number, durationSecs: number | null) => void
       onEnded?: () => void
       onDeliveryStruggling?: () => void
@@ -236,6 +237,87 @@ describe('MediaPlayer (mounted) — grant flow', () => {
   })
 })
 
+describe('MediaPlayer (mounted) — damaged copied HLS', () => {
+  const repairButton = () => screen.queryByRole('button', { name: 'Try video conversion' })
+  function mediaError(code: number, seconds: number) {
+    const video = document.createElement('video')
+    video.currentTime = seconds
+    act(() => engineProps.current?.onVideoElement?.(video))
+    Object.defineProperty(video, 'error', { value: { code } })
+    fireEvent.error(video)
+    return video
+  }
+
+  it('offers one conversion from the failed title time and stops if that also fails', async () => {
+    const copied = hlsGrant({ startSecs: 92.7, videoCopied: true })
+    playbackMock.mockResolvedValueOnce(copied).mockResolvedValueOnce(hlsGrant({ startSecs: 96 }))
+    render(<MediaPlayer kind="movie" id={9} title="Film" startPositionSecs={95} autoResume onClose={() => {}} />)
+    await flush()
+    expect(repairButton()).toBeNull()
+    const failed = mediaError(3, 3.65)
+    expect(screen.getByRole('alert')).toHaveTextContent(/decode/i)
+    expect(repairButton()).toHaveFocus()
+    expect(stopMock).toHaveBeenCalledExactlyOnceWith(copied.stopUrl)
+    expect(screen.queryByTestId('player-engine')).toBeNull()
+    expect(playbackMock).toHaveBeenCalledTimes(1)
+    act(() => engineProps.current?.onVideoElement?.(null))
+    fireEvent.click(screen.getByRole('button', { name: 'Try video conversion' }))
+    await flush()
+    // The session actually started at 92.7. Floor 92.7 + 3.65, not 95 + 3.65.
+    expect(playbackMock).toHaveBeenLastCalledWith('movie', 9, undefined, 96, 'reencode')
+    expect(screen.getByTestId('player-engine')).toBeInTheDocument()
+    expect(screen.getByRole('dialog')).toHaveFocus()
+    fireEvent.error(failed)
+    expect(screen.queryByRole('alert')).toBeNull()
+    mediaError(3, 3.8)
+    await flush()
+    expect(screen.getByRole('alert')).toHaveTextContent(/decode/i)
+    expect(repairButton()).toBeNull()
+    expect(playbackMock).toHaveBeenCalledTimes(2)
+  })
+
+  it.each([
+    ['a network failure', hlsGrant({ videoCopied: true }), 2],
+    ['a rejected format', hlsGrant({ videoCopied: true }), 4],
+    ['a progressive file', { ...progressiveGrant(), videoCopied: true }, 3],
+    ['an unconfirmed copy', hlsGrant(), 3],
+    ['an encode', hlsGrant({ videoCopied: false }), 3],
+  ] as const)('leaves %s to the existing engine', async (_reason, grant, code) => {
+    playbackMock.mockResolvedValue(grant)
+    render(<MediaPlayer kind="movie" id={9} title="Film" onClose={() => {}} />)
+    await flush()
+    mediaError(code, 5)
+    expect(screen.getByTestId('player-engine')).toBeInTheDocument()
+    expect(repairButton()).toBeNull()
+    expect(stopMock).not.toHaveBeenCalled()
+    expect(playbackMock).toHaveBeenCalledTimes(1)
+  })
+
+  it('does not force conversion on a later retry or the next episode', async () => {
+    vi.useFakeTimers()
+    playbackMock.mockResolvedValueOnce(hlsGrant({ videoCopied: true })).mockResolvedValue(hlsGrant())
+    heartbeatMock.mockResolvedValue(404)
+    const episode = (id: number) => <MediaPlayer kind="episode" id={id} title="Episode" onClose={() => {}} />
+    const { rerender } = render(episode(1))
+    await flush()
+    mediaError(3, 5)
+    act(() => engineProps.current?.onVideoElement?.(null))
+    fireEvent.click(screen.getByRole('button', { name: 'Try video conversion' }))
+    await flush()
+    expect(playbackMock).toHaveBeenLastCalledWith('episode', 1, undefined, 5, 'reencode')
+    await act(() => vi.advanceTimersByTimeAsync(HEARTBEAT_INTERVAL_MS))
+    fireEvent.click(screen.getByRole('button', { name: 'Play again' }))
+    await flush()
+    expect(playbackMock).toHaveBeenLastCalledWith('episode', 1, undefined, 5, false)
+    playbackMock.mockResolvedValue(hlsGrant({ videoCopied: true }))
+    rerender(episode(2))
+    await flush()
+    expect(playbackMock).toHaveBeenLastCalledWith('episode', 2, undefined, undefined, false)
+    mediaError(3, 30)
+    expect(repairButton()).toBeInTheDocument()
+  })
+})
+
 describe('MediaPlayer (mounted) — heartbeat 404 (reaped transcode session)', () => {
   it('tears the player down, shows the session-lost error, and stops heartbeating', async () => {
     vi.useFakeTimers()
@@ -358,6 +440,18 @@ describe('MediaPlayer (mounted) — stop lifecycle', () => {
       durationSecs: 7200,
       completed: false,
     })
+  })
+
+  it('numbers successive keepalive saves for the granted playback', async () => {
+    playbackMock.mockResolvedValue({ ...progressiveGrant(), watchEpoch: 86 })
+    render(<MediaPlayer kind="movie" id={9} title="300" onClose={() => {}} />)
+    await flush()
+    act(() => engineProps.current?.onPositionUpdate?.(500, 7200))
+    fireEvent(window, new Event('pagehide'))
+    fireEvent(window, new Event('pagehide'))
+    expect(flushWatchMock.mock.calls.map(([entry]) => entry.order)).toEqual([
+      { epoch: 86, sequence: 1 }, { epoch: 86, sequence: 2 },
+    ])
   })
 
   it('closing the resume prompt cannot overwrite a newer watch row', async () => {
@@ -746,6 +840,28 @@ describe('MediaPlayer (mounted) — subtitles', () => {
     expect(playbackMock).toHaveBeenCalledTimes(1)
     await tick(600_000)
     expect(subtitleTracksMock).toHaveBeenCalledTimes(4)
+  })
+
+  it('explains unprepared picture subtitles without claiming a job is running', async () => {
+    playbackMock.mockResolvedValue(hlsGrant({ subtitles: [], pictureSubtitleCount: 1, subtitlesUrl: LIST_URL }))
+    subtitleTracksMock.mockResolvedValue({ tracks: [], pending: false })
+    mount()
+    await tick(0)
+    attachVideo()
+    await tick(0)
+    expect(screen.getByRole('button', { name: 'Subtitles: Off' })).toBeInTheDocument()
+    expect(screen.getByText(/picture subtitles/i)).toBeInTheDocument()
+    expect(screen.queryByText(/Preparing more subtitles/)).not.toBeInTheDocument()
+  })
+
+  it('removes the picture subtitle notice when the prepared track is available', async () => {
+    playbackMock.mockResolvedValue(hlsGrant({
+      subtitles: [track('ocr-1', { source: 'ocr' })], pictureSubtitleCount: 1,
+    }))
+    mount()
+    await tick(0)
+    attachVideo()
+    expect(screen.queryByText(/picture subtitles/i)).not.toBeInTheDocument()
   })
 
   it('a late track does not override the viewer, and closing the player stops asking', async () => {

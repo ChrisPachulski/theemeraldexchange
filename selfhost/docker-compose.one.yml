@@ -67,6 +67,8 @@ services:
       # The five boot secrets are NOT listed: emerald generates them into
       # /data/secrets.env. Export one here only to pin it yourself.
       # Owner/administrator bootstrap: namespaced provider subs.
+      DB_BACKUP_KEEP: "${DB_BACKUP_KEEP:-7}"
+      DB_BACKUP_CRON: "${DB_BACKUP_CRON:-30 3 * * *}"
       ADMIN_SUBS: "${ADMIN_SUBS:-}"
       PLEX_CLIENT_ID: "${PLEX_CLIENT_ID:-}"
       PLEX_SERVER_ID: "${PLEX_SERVER_ID:-}"
@@ -92,6 +94,25 @@ services:
       TMDB_API_KEY: "${TMDB_API_KEY:-}"
       OMDB_API_KEY: "${OMDB_API_KEY:-}"
       OPENSUBTITLES_API_KEY: "${OPENSUBTITLES_API_KEY:-}"
+      # Same app and scanner settings as the five-container bundle. Plain
+      # language search and hardware encoding depend on the larger images.
+      TONIGHT_SHARED_PICKER: "${TONIGHT_SHARED_PICKER:-}"
+      ORIGINAL_DECODERS: "${ORIGINAL_DECODERS:-}"
+      ROOM_CORRECTION_ENABLED: "${ROOM_CORRECTION_ENABLED:-}"
+      MOMENTS_ENABLED: "${MOMENTS_ENABLED:-}"
+      MEDIA_IMAGE_CACHE_MB: "${MEDIA_IMAGE_CACHE_MB:-2048}"
+      MEDIA_SECOND_READING: "${MEDIA_SECOND_READING:-dry-run}"
+      TRANSCODER_HDR_MASTER: "${TRANSCODER_HDR_MASTER:-1}"
+      TRANSCODER_DV_PASSTHROUGH: "${TRANSCODER_DV_PASSTHROUGH:-1}"
+      TRANSCODER_REENCODE_CODECS: "${TRANSCODER_REENCODE_CODECS:-h264}"
+      # Scheduled preparation and first-play OCR are separate opt-ins.
+      MEDIA_SUBTITLE_WINDOW: "${MEDIA_SUBTITLE_WINDOW:-}"
+      TZ: "${TZ:-UTC}"
+      MEDIA_SUBTITLE_LANGUAGES: "${SUBTITLE_LANGUAGES:-eng}"
+      TRANSCODER_SUBTITLE_LANGUAGES: "${SUBTITLE_LANGUAGES:-eng}"
+      TRANSCODER_OCR_THREADS: "${TRANSCODER_OCR_THREADS:-2}"
+      TRANSCODER_SUBCACHE_MAX_MB: "${TRANSCODER_SUBCACHE_MAX_MB:-4096}"
+      TRANSCODER_PLAY_OCR_MBPS: "${TRANSCODER_PLAY_OCR_MBPS:-off}"
       # Live TV (your Xtream/IPTV provider) + DVR — hidden when unset
       XTREAM_HOST: "${XTREAM_HOST:-}"
       XTREAM_USERNAME: "${XTREAM_USERNAME:-}"
@@ -101,6 +122,13 @@ services:
       # the network (HDHOMERUN_DISCOVER) cannot leave this bridged network.
       HDHOMERUN_HOSTS: "${HDHOMERUN_HOSTS:-}"
       HDHOMERUN_DISCOVER: "${HDHOMERUN_DISCOVER:-0}"
+      IPTV_TUNER_WARM: "${IPTV_TUNER_WARM:-3}"
+      IPTV_TUNER_WARM_SPARE: "${IPTV_TUNER_WARM_SPARE:-0}"
+      IPTV_TUNER_WHOLE: "${IPTV_TUNER_WHOLE:-0}"
+      IPTV_TUNER_RING_SECS: "${IPTV_TUNER_RING_SECS:-10}"
+      IPTV_TUNER_RING_MB: "${IPTV_TUNER_RING_MB:-32}"
+      IPTV_TUNER_RING_RECORDING_MB: "${IPTV_TUNER_RING_RECORDING_MB:-96}"
+      IPTV_TUNER_MAX_HEIGHT: "${IPTV_TUNER_MAX_HEIGHT:-0}"
 
   # ── PRIVATE remote access (EMERALD_REMOTE=1 sh install.sh) ───────────────
   # Tailscale Serve: https://<TS_HOSTNAME>.<your-tailnet>.ts.net, visible to

@@ -1,10 +1,6 @@
 import { Suspense, lazy } from 'react'
-import type { Route } from '../../lib/router'
 import { useNavTransition } from '../../lib/navTransition'
-import { useAuth } from '../../lib/auth'
-import { isPlexUser } from '../../lib/hooks/usePlexLinks'
-import { useLimits } from '../../lib/hooks/useLimits'
-import { useRatingGate, useSectionAccess } from '../../lib/hooks/usePolicy'
+import { ROUTE_LABEL, useRouteAccess } from '../nav/useRouteAccess'
 import './HomeTab.css'
 
 // Shelves pull in the suggestion strip, library and IPTV queries; lazy so the
@@ -12,29 +8,6 @@ import './HomeTab.css'
 const HomeShelves = lazy(() =>
   import('../home/HomeShelves').then((m) => ({ default: m.HomeShelves })),
 )
-
-type Entry = {
-  route: Route
-  label: string
-  adminOnly?: boolean
-  section?: 'live' | 'downloads'
-  /** Default-off Limits key: shown only when the server reports that library. */
-  library?: 'youtubeEnabled' | 'musicEnabled'
-  /** Unrated catalog: hidden from rating-capped profiles (Apple MainView). */
-  unrated?: boolean
-}
-
-const ENTRIES: Entry[] = [
-  { route: 'search', label: 'Search' },
-  { route: 'tv', label: 'TV Shows' },
-  { route: 'movies', label: 'Movies' },
-  { route: 'youtube', label: 'YouTube', library: 'youtubeEnabled', unrated: true },
-  { route: 'music', label: 'Music', library: 'musicEnabled' },
-  { route: 'live', label: 'Live', section: 'live' },
-  { route: 'downloads', label: 'Downloader', section: 'downloads' },
-  // Plex-backed admin sessions only, as in TopNav.
-  { route: 'users', label: 'Users', adminOnly: true },
-]
 
 type Panel = {
   eyebrow: string
@@ -71,23 +44,11 @@ const PLEX_READY_STEP =
 
 export function HomeTab() {
   const { transitionTo } = useNavTransition()
-  const { isAdmin, user } = useAuth()
-  const plexUser = isPlexUser(user)
-  const plexAdmin = isAdmin && plexUser
-  const sections = useSectionAccess()
-  const ratingGate = useRatingGate()
-  const limits = useLimits()
-  const entries = ENTRIES.filter(
-    (e) =>
-      (!e.adminOnly || plexAdmin) &&
-      (!e.section || sections[e.section]) &&
-      (!e.unrated || !ratingGate.capped) &&
-      (!e.library || limits.data?.[e.library] === true),
-  )
+  const { tabs, plexUser } = useRouteAccess()
 
   return (
     <section className="home" aria-label="Emerald Exchange home">
-      <Suspense fallback={null}>
+      <Suspense fallback={<p className="home-shelf__notice" role="status">Loading your library…</p>}>
         <HomeShelves />
       </Suspense>
       <section className="home__about" aria-label="About the Exchange">
@@ -111,14 +72,14 @@ export function HomeTab() {
       </section>
 
       <div className="home__entries" role="navigation" aria-label="Sections">
-        {entries.map((e) => (
+        {tabs.map((route) => (
           <button
-            key={e.route}
+            key={route}
             type="button"
             className="home__entry"
-            onClick={() => transitionTo(e.route)}
+            onClick={() => transitionTo(route)}
           >
-            {e.label}
+            {ROUTE_LABEL[route]}
           </button>
         ))}
       </div>

@@ -1,5 +1,7 @@
 #!/bin/sh
 # The Emerald Exchange — self-host installer (plan 006 Phase 5).
+# Requires a published self-host release bundle. To run a checkout before
+# the first signed bundle is available, see "Build from source" in README.md.
 #
 #   mkdir emerald && cd emerald
 #   curl -fsSL https://raw.githubusercontent.com/ChrisPachulski/theemeraldexchange/main/selfhost/install.sh | sh -s -- /path/to/media
@@ -28,10 +30,10 @@
 #                       EMERALD_REMOTE=1; kept in .env, never printed)
 #   EMERALD_REMOTE_WAIT
 #                     seconds to wait for remote access (default 180)
-#   EMERALD_UPDATES   on: the server updates itself at a quiet hour when nobody
-#                       is watching, and goes back by itself when a new version
-#                       does not work. What a new install gets; an install you
-#                       already have gets it when you ask with `on`.
+#   EMERALD_UPDATES   on: new installs update when idle during quiet hours,
+#                       then at any idle hour after 3 days behind. After 7 days
+#                       a quiet-hour restart can interrupt playback or recording.
+#                       Existing installs opt in with `on`.
 #                     off: it does not (also: EMERALD_UPDATES=off in .env)
 #   EMERALD_PULL=0    do not pull (images you built or loaded yourself)
 #   EMERALD_START=0   bootstrap only; start later with `docker compose up -d`
@@ -61,17 +63,35 @@ fi
 
 die() { echo "ERROR: $*" >&2; exit 1; }
 
+download_failed() {
+  rm -f "$1.part"
+  url="$RAW/${1#.}"
+  if [ "$2" = 404 ]; then
+    die "could not get $url (HTTP 404). The $VERSION release bundle is missing or incomplete.
+Check $REPO_URL/releases for a signed bundle, or build from source at $REPO_URL#build-from-source."
+  fi
+  die "could not get $1 from $url. Check the connection and free disk space, then run this again."
+}
+
 fetch() {
   # $1 file name → ./$1, whole or not at all: half a file would be taken for the
   # real one by the next run.
   # Release assets cannot start with a dot: .env.example is published as env.example.
-  if [ -n "${EMERALD_SOURCE:-}" ]; then cp "$EMERALD_SOURCE/$1" "$1.part"
-  elif command -v curl >/dev/null 2>&1; then curl -fsSL "$RAW/${1#.}" -o "$1.part"
-  elif command -v wget >/dev/null 2>&1; then wget -qO "$1.part" "$RAW/${1#.}"
+  if [ -n "${EMERALD_SOURCE:-}" ]; then
+    cp "$EMERALD_SOURCE/$1" "$1.part"
+  elif command -v curl >/dev/null 2>&1; then
+    http_code=$(curl -fsSL -w '%{http_code}' "$RAW/${1#.}" -o "$1.part") || download_failed "$1" "$http_code"
+  elif command -v wget >/dev/null 2>&1; then
+    response=$(wget -S -O "$1.part" "$RAW/${1#.}" 2>&1) || {
+      case "$response" in
+        *" 404 "*) download_failed "$1" 404 ;;
+        *) download_failed "$1" "" ;;
+      esac
+    }
   else die "need curl or wget"
   fi && [ -s "$1.part" ] && chmod 644 "$1.part" && mv "$1.part" "$1" || {
     rm -f "$1.part"
-    die "could not get $1. Check this machine's internet connection and free disk space, then run this again."
+    die "could not get $1. Check the bundle files, folder permissions and free disk space, then run this again."
   }
 }
 
@@ -597,12 +617,12 @@ set_up_updates() { # prints what to tell the household; the last line only
   if ! { [ -s "$upd_file" ] || bounded 60 fetch "$upd_file"; } 2>/dev/null; then
     rm -f "$upd_file"; echo "$upd_later"; return
   fi
-  # Where Docker listens. Docker Desktop offers the usual path to containers.
+  # Only a local Unix socket can be mounted. Docker Desktop translates the
+  # Mac's socket path for containers, but a Mac can also target a remote daemon.
   sock="${DOCKER_HOST:-$(docker context inspect --format '{{.Endpoints.docker.Host}}' </dev/null 2>/dev/null || true)}"
-  [ "$(uname -s)" != Darwin ] || sock=""
   case "$sock" in
     ''|unix:///var/run/docker.sock|unix:///run/docker.sock) ;;
-    unix://*) env_set EMERALD_DOCKER_SOCK "${sock#unix://}" ;;
+    unix://*) [ "$(uname -s)" = Darwin ] || env_set EMERALD_DOCKER_SOCK "${sock#unix://}" ;;
     *) echo "Automatic updates are off: Docker runs on another machine."; return ;;
   esac
   env_set EMERALD_DIR "$(pwd)"
@@ -616,8 +636,10 @@ set_up_updates() { # prints what to tell the household; the last line only
   rc=0; upd 90 run --rm -T updater selftest >/dev/null 2>&1 || rc=$?
   if [ "$rc" = 4 ]; then echo "Automatic updates are off: this release is not signed yet."; return; fi
   if [ "$rc" != 0 ] || ! upd 120 up -d >/dev/null 2>&1; then echo "$upd_later"; return; fi
-  echo "Automatic updates are on. New versions go in at night, when nobody is watching
-or recording, and are sent back by themselves if they do not work.
+  echo "Automatic updates are on. Updates normally wait for quiet hours with nobody
+watching or recording. After 3 days behind, any idle hour works.
+After 7 days behind, an update during quiet hours can interrupt playback or recording.
+If the new version fails to start, the previous version is restored.
 To switch that off: EMERALD_UPDATES=off in .env"
 }
 

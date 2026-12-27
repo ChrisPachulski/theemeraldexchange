@@ -62,7 +62,7 @@
       "query": [],
       "body": [],
       "example": "/api/dvr/recordings",
-      "gatewayRoute": "/api/dvr/{*rest}"
+      "gatewayRoute": "/api/dvr/recordings"
     },
     {
       "id": "dvr.schedule",
@@ -79,7 +79,7 @@
         "title"
       ],
       "example": "/api/dvr/recordings",
-      "gatewayRoute": "/api/dvr/{*rest}"
+      "gatewayRoute": "/api/dvr/recordings"
     },
     {
       "id": "iptv.categories",

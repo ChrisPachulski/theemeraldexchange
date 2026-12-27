@@ -19,6 +19,7 @@ export type SubtitleMenu = {
   selectedKey: string | null
   /** More tracks are still being prepared. */
   pending: boolean
+  picturesUnavailable?: boolean
   onSelect: (key: string | null) => void
 }
 
@@ -161,7 +162,10 @@ export function useSubtitles({
   }, [tracks])
 
   return {
-    menu: { options, selectedKey, pending: current?.pending ?? false, onSelect },
+    menu: {
+      options, selectedKey, pending: current?.pending ?? false, onSelect,
+      picturesUnavailable: (grant?.pictureSubtitleCount ?? 0) > offered.filter((track) => track.source === 'ocr').length,
+    },
     subtitle: selected?.url
       ? {
           url: selected.url,

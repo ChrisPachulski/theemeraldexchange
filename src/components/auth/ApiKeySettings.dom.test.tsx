@@ -24,10 +24,11 @@ vi.mock('../../lib/auth', () => ({ useAuth: useAuthMock }))
 
 function mount(
   qc = new QueryClient({ defaultOptions: { queries: { retry: false } } }),
+  allowSetup = true,
 ) {
   return render(
     <QueryClientProvider client={qc}>
-      <ApiKeySettings />
+      <ApiKeySettings allowSetup={allowSetup} />
     </QueryClientProvider>,
   )
 }
@@ -58,6 +59,16 @@ describe('ApiKeySettings — key set', () => {
       setKey: setKeyMock,
       clearKey: clearKeyMock,
     })
+  })
+
+  it('allows a saved key to be cleared after switching to local ranking', async () => {
+    mount(undefined, false)
+    expect(screen.getByText(/no longer uses this key/i)).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Replace' })).toBeNull()
+    expect(screen.queryByPlaceholderText('sk-ant-…')).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Clear' }))
+    await waitFor(() => expect(clearKeyMock).toHaveBeenCalledOnce())
+    expect(setKeyMock).not.toHaveBeenCalled()
   })
 
   it('shows the masked fingerprint and never a full key', () => {

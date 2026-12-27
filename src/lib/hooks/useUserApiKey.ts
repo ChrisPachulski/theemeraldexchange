@@ -20,9 +20,9 @@ import { notifySessionExpired } from '../sessionExpiry'
 // that) and rode every /api/suggestions request as a header from the
 // browser. Plaintext localStorage is readable by any same-origin
 // script and lingers on shared devices, so both slots are now
-// MIGRATION SOURCES ONLY: on first authenticated mount, a key found
-// there is silently PUT to the server and removed locally. Never write
-// new keys to localStorage.
+// MIGRATION SOURCES ONLY. Only a server configured for external
+// recommendations may receive a legacy key. Never write new keys
+// to localStorage.
 
 const SCOPED_PREFIX = 'eex.apiKey.'
 const LEGACY_KEY = 'eex.apiKey'
@@ -60,7 +60,7 @@ export function clearLocalKey(storage: MigrationStorage, sub: string): void {
   }
 }
 
-export function useUserApiKey(): {
+export function useUserApiKey({ migrate = true }: { migrate?: boolean } = {}): {
   /** True when a key is stored server-side for this user. */
   hasKey: boolean
   /** Masked, non-secret display fragment (last 4 chars), or null. */
@@ -122,7 +122,7 @@ export function useUserApiKey(): {
   useEffect(() => {
     const captured = principal
     const controllers = operationControllers.current
-    if (!captured || typeof localStorage === 'undefined' || !info.isSuccess) return
+    if (!migrate || !captured || typeof localStorage === 'undefined' || !info.isSuccess) return
     const local = readLocalKeyForMigration(localStorage, captured.sub)
     if (!local) return
     if (info.data.set) {
@@ -164,7 +164,7 @@ export function useUserApiKey(): {
     // applyInfo is stable enough for this once-per-state effect; the deps
     // that matter are the sub and the resolved server state.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [principal, info.isSuccess, info.data?.set])
+  }, [principal, info.isSuccess, info.data?.set, migrate])
 
   const runMutation = async (
     captured: Principal | null,

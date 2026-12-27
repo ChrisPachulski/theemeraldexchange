@@ -5,6 +5,14 @@
 
 use std::time::Duration;
 
+/// Media-core's whole request to the transcoder, through reading the grant.
+pub const TRANSCODE_GRANT: Duration = Duration::from_secs(5);
+
+/// Share one deadline across optional probes. Reserve half a second of
+/// the two-second first-play target for admission and child startup.
+/// The service-to-service deadline also covers queueing and transport.
+pub const GRANT_PROBES: Duration = Duration::from_millis(1500);
+
 /// Longest the transcoder holds a native player's request for an asset that is
 /// still being produced (a frontier segment, `init.mp4`, the sidecar
 /// subtitle) before answering 404.

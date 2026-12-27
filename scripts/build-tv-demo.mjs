@@ -28,6 +28,7 @@
 import { execFileSync } from 'node:child_process'
 import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
+import { chunkNames } from './tv-demo/chunk-names.mjs'
 
 const root = path.resolve(import.meta.dirname, '..')
 const dist = path.join(root, 'dist-tv')
@@ -148,18 +149,9 @@ writeFileSync(
 // changed files need uploading again). Two chunks that share a base name
 // are told apart by a counter, larger file first.
 const assets = path.join(out, 'assets')
-const renames = new Map()
-const taken = new Map()
-const hashed = readdirSync(assets)
-  .map((name) => ({ name, m: /^(.*)-[A-Za-z0-9_-]{8}(\.[a-z0-9]+)$/.exec(name), size: statSync(path.join(assets, name)).size }))
-  .filter((f) => f.m)
-  .sort((a, b) => (a.m[1] + a.m[2]).localeCompare(b.m[1] + b.m[2]) || b.size - a.size || a.name.localeCompare(b.name))
-for (const f of hashed) {
-  const base = f.m[1] + f.m[2]
-  const n = taken.get(base) ?? 0
-  taken.set(base, n + 1)
-  renames.set(f.name, n === 0 ? base : `${f.m[1]}.${n + 1}${f.m[2]}`)
-}
+const renames = chunkNames(
+  readdirSync(assets).map((name) => ({ name, size: statSync(path.join(assets, name)).size })),
+)
 for (const [from, to] of renames) cpSync(path.join(assets, from), path.join(assets, to))
 for (const from of renames.keys()) rmSync(path.join(assets, from))
 /** Chunk references are plain file names inside strings. The deployment's

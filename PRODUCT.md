@@ -31,7 +31,7 @@ linked, or visible from inside the experience.
 ## Positioning
 
 An invite-only streaming product the household owns end to end — App-Store-grade
-polish over a self-hosted stack, with member signals never leaving the NAS. Plex
+polish over a self-hosted stack, with on-box ranking for local recommendations. Plex
 sells slick but rented; the *arr stack is owned but operator-grade; this is both
 owned and polished. (Owner-confirmed 2026-08-04.)
 
@@ -142,11 +142,14 @@ Voice: short, confident, no jargon. No "successfully added!" exclamations; just
 3. **Invite-gated by construction.** No public sign-up. A user is authorized only
    if their identity is on the members allowlist; the Plex token is encrypted at
    rest and invite redemption is atomic and race-safe.
-4. **Destructive is recoverable.** Every pause/delete/remove surfaces a
-   confirmation modal. Cancel is the default; Enter does not submit destructive
-   actions.
-5. **Local-first personalization.** Recommendation runs on the household's own
-   recommender sidecar; member signals never leave the NAS.
+4. **Confirm irreversible actions.** Ask before revocation or deletion.
+   Focus Cancel by default. Enter alone must never approve the action.
+   Pausing takes effect immediately and can be reversed with Resume.
+5. **Local-first personalization.** With `USE_LOCAL_RECOMMENDER=1`, ranking
+   runs on the household's server. When local ranking is off, members can
+   choose external ranking with their own paid key. Explain before setup
+   that Anthropic receives household library and rejected titles, the
+   member's likes and recent suggestions.
 6. **Live where it matters, static where it doesn't.** Active surfaces (downloads,
    live playback) poll; everything else is request-driven. Polling pauses when
    the tab is hidden.

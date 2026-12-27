@@ -84,7 +84,9 @@ run_tool() { # tool tree args... -> prints verdict, returns 0 accepted / 1 refus
   log="$LOGS/$(basename "$tree")-$tool-$RANDOM.log"
   case "$tool" in
     static) python3 "$GATE/gate_checks.py" --tree "$tree" --quiet-notes "$@" >"$log" 2>&1 ;;
-    sim) python3 "$GATE/deploy_sim.py" --tree "$tree" --workdir "$ROOT" "$@" >"$log" 2>&1 ;;
+    # Incidents 4 and 5 predate automatic recovery. Replay the specific
+    # exit-status contracts they fixed, including fault-injection checks.
+    sim) python3 "$GATE/deploy_sim.py" --historical --tree "$tree" --workdir "$ROOT" "$@" >"$log" 2>&1 ;;
   esac
   local rc=$?
   LAST_LOG="$log"
@@ -142,7 +144,17 @@ for ref in HEAD origin/main; do
     git -C "$REPO" rev-parse -q --verify "$ref^{commit}" >/dev/null || { echo "  $ref: not available, skipped"; continue; }
     tree=$(checkout "$ref")
   fi
-  "$GATE/preflight.sh" --tree "$tree" --stage shell --stage static --stage deploy-sim >"$LOGS/full-$(basename "$tree").log" 2>&1; rc=$?
+  log="$LOGS/full-$(basename "$tree").log"
+  # A PR cannot fix its own immutable base. Only the separate origin/main
+  # control, and only the exact pre-recovery script, gets the original six
+  # probes. HEAD and every changed script must pass the full recovery suite.
+  if [[ "$ref" == origin/main ]] && git -C "$REPO" show 705b67c5:scripts/deploy-nas.sh | cmp -s - "$tree/scripts/deploy-nas.sh"; then
+    echo "  origin/main has the pinned pre-recovery deploy script (705b67c5). Replaying the original six probes."
+    { "$GATE/preflight.sh" --tree "$tree" --stage shell --stage static &&
+      python3 "$GATE/deploy_sim.py" --tree "$tree" --historical; } >"$log" 2>&1; rc=$?
+  else
+    "$GATE/preflight.sh" --tree "$tree" --stage shell --stage static --stage deploy-sim >"$log" 2>&1; rc=$?
+  fi
   printf '  %-12s %s\n' "$ref" "$(verdict $rc)"
   [[ $rc == 0 ]] || { fail=1; sed 's/^/    /' "$LOGS/full-$(basename "$tree").log" | grep -E 'FAILED:|REFUSED' | head -10; }
 done
