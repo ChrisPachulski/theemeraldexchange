@@ -635,10 +635,11 @@ What cannot be undone, except from the backup:
 
 ### Nightly subtitle preparation
 
-Off by default until `MEDIA_SUBTITLE_WINDOW` names the hours it may run or, in
-unreleased source builds, an admin saves a window live. Unset `TZ` defaults to
-UTC in these Linux containers, which can be the household's evening, while
-standalone runs follow the host clock.
+Off by default until `MEDIA_SUBTITLE_WINDOW` names the hours it may run. In
+v0.11.0, an admin can also save a window live (in v0.10.0 the schedule comes
+only from `MEDIA_SUBTITLE_WINDOW`). Unset `TZ` defaults to UTC in these Linux
+containers, which can be the household's evening, while standalone runs follow
+the host clock.
 
 ```
 MEDIA_SUBTITLE_WINDOW=01:00-07:00
@@ -655,7 +656,7 @@ does not fit is withheld. After that it transcribes titles spoken in the first
 language of `SUBTITLE_LANGUAGES` that have no full track in it. A file cut off
 when the window closes continues the next night.
 
-In unreleased source builds, the admin-only **Subtitle preparation** section
+In v0.11.0, the admin-only **Subtitle preparation** section
 under account menu → Playback controls the schedule live through `GET` and
 `PUT /api/media/subtitles/schedule`. Admins can save a window (`HH:MM-HH:MM`),
 disable preparation with an override, or return to the server default
@@ -663,14 +664,14 @@ disable preparation with an override, or return to the server default
 `media.db`, and the scheduler applies changes within 60 s when idle so an
 active file can finish. Worker count (`TRANSCODER_OCR_THREADS`), cache cap
 (`TRANSCODER_SUBCACHE_MAX_MB`), and `TZ` remain manual startup settings. In
-published v0.10.0 this panel only previews `.env` lines.
+v0.10.0 this panel only previews `.env` lines.
 
 media-core logs the inherited `MEDIA_SUBTITLE_WINDOW` env setting and its own
 local clock at startup (not necessarily the active DB override) so you can
 verify `TZ`.
 
-In unreleased source builds, `TRANSCODER_PLAY_OCR_MBPS` defaults to `quick`
-(published v0.10.0 defaults to `off`). Quick mode runs low-priority first-play
+In v0.11.0, `TRANSCODER_PLAY_OCR_MBPS` defaults to `quick` (v0.10.0 defaults
+to `off`). Quick mode runs low-priority first-play
 OCR on small files only (`<=32 MiB`), using one worker at a 20 MB/s target for
 at most 60 s, yielding to load and stopping when the viewer leaves. Full OCR
 reads the whole video and competes for disk and CPU during playback, so larger
@@ -680,7 +681,7 @@ integer MB/s (such as `50`) to opt into full-file first-play OCR (forced track
 and first language, one file at a time, idle priority, waiting 20 s after any
 playback starts and yielding when load reaches the CPU thread count).
 
-In unreleased source builds, an authorized member watching a movie, episode, or
+In v0.11.0, an authorized member watching a movie, episode, or
 video with unprepared picture subtitles can also choose **Prepare picture
 subtitles** in the player subtitle menu (`POST
 /api/media/subtitles/:kind/:id/prepare-picture`). That explicit opt-in reads
@@ -859,11 +860,10 @@ not manually copy the generation on top of it.
    known resume position. Review any revocations or deletions since the
    snapshot before reconnecting clients. Confirm a new backup succeeds.
 
-For unreleased source installs that pack one verified gateway generation
-together with boot secrets, external databases, media, and recordings into an
-encrypted off-host archive, see [scripts/RECOVERY.md](scripts/RECOVERY.md).
-That workflow uses the `age` CLI as an optional dependency and sits alongside
-the generation-only `scripts/verify_backup.py` drill above.
+Starting in v0.11.0, [the recovery guide](scripts/RECOVERY.md) shows how to
+pack one verified gateway generation, boot secrets, external databases, media
+and recordings into an encrypted off-host archive with the optional `age` CLI.
+The generation-only `scripts/verify_backup.py` drill above remains available.
 
 ---
 

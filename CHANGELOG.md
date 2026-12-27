@@ -4,9 +4,9 @@ All notable changes to The Emerald Exchange are documented in this file. The
 format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The
 project has shipped continuously from a single working branch since its first
 commit on 2026-05-08, so this history is organized by month rather than by
-per-feature release. The current package version is 0.10.0.
+per-feature release. The current package version is 0.11.0.
 
-## [Unreleased]
+## [0.11.0]
 
 ### Added
 
@@ -21,7 +21,7 @@ per-feature release. The current package version is 0.10.0.
 - Explicit on-demand picture subtitle preparation (`POST
   /api/media/subtitles/:kind/:id/prepare-picture`) and a **Prepare picture
   subtitles** action in the player subtitle menu for an authorized member's
-  actively playing `movie`, `episode`, or `video` in source builds. It prepares
+  actively playing `movie`, `episode`, or `video`. It prepares
   primary eligible picture tracks for the requested title only, honors
   `TRANSCODER_PLAY_OCR_MBPS=off` and load limits, can take several minutes, and
   leaves `TRANSCODER_PLAY_OCR_MBPS` defaulting to `quick` (no full-length scan
@@ -47,6 +47,12 @@ per-feature release. The current package version is 0.10.0.
 - Copied-video HLS decode recovery now triggers one automatic re-encode attempt
   during active, visible playback and stays manual when paused, hidden,
   reviewing, or after a stop timeout.
+
+### Fixed
+
+- The installer creates a private `.updater` directory and retries transient
+  download failures when using `curl`. The setup commands now stop if folder
+  creation or the download fails.
 
 ## [0.10.0]
 

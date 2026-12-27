@@ -87,26 +87,25 @@ claim screen and the claim itself. (Listing a provider sub (`workos:user_…`, `
 Use [the self-host settings](selfhost/.env.example) in the installed `.env` file.
 Both layouts can prepare picture subtitles, including forced translations, during
 `MEDIA_SUBTITLE_WINDOW`. Set `TZ` separately for local hours (unset defaults to
-UTC in containers, while standalone follows the host clock). In published v0.10.0,
+UTC in containers, while standalone follows the host clock). In v0.10.0,
 first-play OCR (`TRANSCODER_PLAY_OCR_MBPS`) defaults to `off` and the admin-only
 **Subtitle preparation** panel under account menu → Playback only previews `.env`
-lines. In unreleased source builds, `TRANSCODER_PLAY_OCR_MBPS` defaults to `quick`
+lines. In v0.11.0, `TRANSCODER_PLAY_OCR_MBPS` defaults to `quick`
 for low-priority first-play OCR on small files (`<=32 MiB`, one worker, 20 MB/s
 target, 60 s cap, yielding to load), while `off` disables it and a positive
 integer MB/s opts into full files after a 20 s quiet period. Full OCR is heavy on
 disk and CPU, so larger titles still need scheduled prep or explicit opt-in.
-In unreleased source builds, authorized members can click **Prepare picture
+In v0.11.0, authorized members can click **Prepare picture
 subtitles** in the subtitle menu during active playback. That reads only the
 playing movie, episode, or video. It honors `off` and server load and can take
 minutes. Signed-in media members can also opt in per account on this device to
 **Wait for picture subtitles** under account menu → Playback. When enabled,
 starting an unprepared movie, episode, or video holds playback on that opening
 until picture subtitles are ready or the member clicks **Play now** (in-place
-episode swaps start immediately). In
-unreleased source builds, **Subtitle preparation** is live for admins to save a
-window, disable with an override, or use the server default (persisted in
-`media.db`, picked up within 60 s when idle so an active file can finish), while
-worker count, cache cap, and `TZ` stay manual startup settings.
+episode swaps start immediately). In v0.11.0, **Subtitle preparation** is live
+for admins to save a window, disable with an override, or use the server default
+(persisted in `media.db`, picked up within 60 s when idle so an active file can
+finish), while worker count, cache cap, and `TZ` stay manual startup settings.
 
 **Watch away from home.** From the Docker installation folder, run the installer
 again with `EMERALD_REMOTE=1` on the shell executing it.
@@ -384,10 +383,10 @@ The web and Apple clients share the services described in [ARCHITECTURE.md](ARCH
   paid key unless the operator explicitly sets `ALLOW_EXTERNAL_RANKING=1` (members can still view
   masked status or clear a saved key). Upgrading an existing install with local
   ranking off falls back to Trending until the operator enables local ranking or sets
-  `ALLOW_EXTERNAL_RANKING=1`. In unreleased source builds, when external ranking is explicitly
+  `ALLOW_EXTERNAL_RANKING=1`. In v0.11.0, when external ranking is explicitly
   enabled and used with a member's paid key, the server filters the household library,
   rejections, likes, dislikes, and recent titles locally and sends Anthropic only public
-  candidates with release years and approximate genre preferences. In published v0.10.0, when
+  candidates with release years and approximate genre preferences. In v0.10.0, when
   external ranking is opted in and used, it can send library and rejection lists, likes, and
   recent titles (not all dislikes) to Anthropic. Configured TMDB and other external lookups stay
   separate.
@@ -581,8 +580,9 @@ Netlify and the optional GlitchTip stack.
   test commands.
 - **[SECURITY.md](./SECURITY.md)**: vulnerability reporting scope and process.
 - **[DEPLOY.md](./DEPLOY.md)**: NAS setup and ongoing deploys.
-- **[scripts/RECOVERY.md](./scripts/RECOVERY.md)** — unreleased offline encrypted recovery bundle
-  workflow using the optional `age` CLI, alongside the generation-only restore drill in
+- **[scripts/RECOVERY.md](./scripts/RECOVERY.md)** — offline encrypted recovery bundle
+  workflow introduced in v0.11.0 using the optional `age` CLI,
+  alongside the existing generation-only restore drill in
   [DEPLOY.md](./DEPLOY.md#restore-drill).
 - **[DESIGN.md](./DESIGN.md)**: the design contract (palette, type, motion).
 - **[PRODUCT.md](./PRODUCT.md)**: audience, principles, scope.
