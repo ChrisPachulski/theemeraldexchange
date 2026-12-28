@@ -100,11 +100,13 @@ pub(super) async fn play_grant(
 ) -> AppResult<Json<Value>> {
     let file = resolve_media_file(&state, &kind, id).await?;
     let GrantBody {
-        caps,
+        mut caps,
         room_profile,
         ordered_progress,
     } = body.map(|Json(b)| b).unwrap_or_default();
     let claims = claims.map(|Extension(c)| c);
+    // Keep compatible direct playback when no worker can package renditions.
+    caps.alt_audio &= state.config.transcoder_url.is_some();
     // Audio always direct-plays (never transcoded); video runs the capability
     // decision against the advertised client caps.
     let (mut direct_play, mut reason) = if !can_transcode(&kind) {
@@ -823,6 +825,7 @@ pub(super) async fn stream_file(
     let corrected = matches!(room, Some(Ok(_)));
     if can_transcode(&kind) && (caps_q.advertised() || corrected) {
         let mut caps = caps_q.to_caps();
+        caps.alt_audio &= state.config.transcoder_url.is_some();
         if !caps_q.advertised() {
             // A client with no constraints takes the video as it is.
             caps.video_codecs = file.video_codec.iter().cloned().collect();

@@ -1,3 +1,62 @@
+/* Primary one-tap Resume / Play bar above the episode list (LocalLibraryTab). */
+.media-episode-picker__primary {
+  width: 100%;
+  max-width: 960px;
+  box-sizing: border-box;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s-3);
+  padding: var(--s-2) var(--s-4) var(--s-3);
+}
+
+.media-episode-picker__play {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s-2);
+  min-height: 44px;
+  padding: var(--s-2) var(--s-5);
+  font-family: var(--font-display);
+  font-size: var(--t-sm);
+  font-weight: var(--w-ui);
+  letter-spacing: var(--tr-eyebrow);
+  text-transform: uppercase;
+  color: var(--bg);
+  background: var(--emerald);
+  border: 1px solid var(--emerald);
+  border-radius: var(--r-pod);
+  cursor: pointer;
+  transition:
+    background var(--dur-fast) var(--ease),
+    border-color var(--dur-fast) var(--ease);
+}
+
+.media-episode-picker__play::before {
+  content: '';
+  border-style: solid;
+  border-width: 6px 0 6px 10px;
+  border-color: transparent transparent transparent currentColor;
+}
+
+.media-episode-picker__play:hover {
+  background: var(--emerald-hover);
+  border-color: var(--emerald-hover);
+}
+
+.media-episode-picker__play:focus-visible {
+  outline: 2px solid var(--emerald);
+  outline-offset: 2px;
+}
+
+.media-episode-picker__meta {
+  font-size: var(--t-sm);
+  color: var(--text-muted);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 /* Episode picker list, shown inside the shared .iptv-player-modal chrome when
    a show is opened for playback (from the Media-less detail-modal flow). */
 .media-episode-list {
@@ -10,7 +69,15 @@
   gap: 2px;
 }
 
+.iptv-player-modal > .media-episode-list {
+  width: 100%;
+  max-width: 960px;
+  box-sizing: border-box;
+}
+
 .media-episode-list__item {
+  position: relative;
+  overflow: hidden;
   display: flex;
   align-items: baseline;
   gap: var(--s-4);
@@ -32,6 +99,11 @@
   color: var(--emerald);
 }
 
+.media-episode-list__item:focus-visible {
+  outline: 2px solid var(--emerald);
+  outline-offset: -2px;
+}
+
 .media-episode-list__code {
   flex: 0 0 auto;
   font-family: var(--font-display);
@@ -47,9 +119,34 @@
 
 .media-episode-list__title {
   flex: 1 1 auto;
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.media-episode-list__status {
+  flex: 0 0 auto;
+  font-family: var(--font-mono);
+  font-size: var(--t-xs);
+  letter-spacing: var(--tr-hud);
+  text-transform: uppercase;
+  color: var(--emerald);
+  white-space: nowrap;
+}
+
+.media-episode-list__progress {
+  position: absolute;
+  inset: auto var(--s-4) 0 var(--s-4);
+  height: 2px;
+  background: color-mix(in oklch, var(--surface-2) 85%, transparent);
+  pointer-events: none;
+}
+
+.media-episode-list__progress > span {
+  display: block;
+  height: 100%;
+  background: var(--emerald);
 }
 
 /* The playing episode in the player's queue popover. */

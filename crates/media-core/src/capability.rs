@@ -12,6 +12,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::models::MediaFileRow;
 
+pub const ALT_AUDIO_REASON: &str = "alternate audio requires HLS renditions";
+
 #[derive(Debug, Clone, Deserialize)]
 pub struct ClientCaps {
     #[serde(default)]
@@ -308,11 +310,18 @@ pub fn decide(file: &MediaFileRow, caps: &ClientCaps) -> PlayDecision {
     // Channel count is deliberately NOT gated here: progressive <video> decodes
     // (downmixes) 5.1 AAC natively everywhere — the multichannel MSE hazard is a
     // transcode-path concern (see transcoder::plan::plan_audio).
-    if let Some(track) = file.audio_tracks().first() {
+    let audio_tracks = file.audio_tracks();
+    if let Some(track) = audio_tracks.first() {
         let acodec = track.codec.as_deref().map(str::trim).unwrap_or("");
         if !acodec.is_empty() && !contains_ci(&caps.audio_codecs, acodec) {
             return deny(format!("audio codec {acodec} not supported by client"));
         }
+    }
+
+    // A progressive source can hide every secondary audio track in MSE
+    // browsers. An opt-in player gets the tracks as separate HLS renditions.
+    if caps.alt_audio && !caps.native_hls && audio_tracks.len() > 1 {
+        return deny(ALT_AUDIO_REASON);
     }
 
     PlayDecision {
@@ -356,6 +365,22 @@ mod tests {
             max_height: Some(1080),
             ..ClientCaps::default()
         }
+    }
+
+    #[test]
+    fn mse_requests_hls_only_when_there_is_alternate_audio() {
+        let mut f = file(Some("mp4"), Some("h264"), Some(1080), None);
+        let mut caps = h264_client();
+        caps.alt_audio = true;
+        f.audio_tracks_json = r#"[{"index":1,"codec":"aac"}]"#.into();
+        assert!(decide(&f, &caps).direct_play);
+        f.audio_tracks_json = r#"[{"index":1,"codec":"aac"},{"index":2,"codec":"aac"}]"#.into();
+        assert!(!decide(&f, &caps).direct_play);
+        caps.native_hls = true;
+        assert!(decide(&f, &caps).direct_play);
+        caps.native_hls = false;
+        caps.alt_audio = false;
+        assert!(decide(&f, &caps).direct_play);
     }
 
     #[test]
