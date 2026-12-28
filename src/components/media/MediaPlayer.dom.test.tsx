@@ -1624,17 +1624,17 @@ describe('MediaPlayer (mounted) — wait for picture subtitles', () => {
     expect(preparePictureSubtitlesMock).not.toHaveBeenCalled()
   })
 
-  it('waits briefly by default for matching forced pictures and starts with their track on the first grant', async () => {
+  it.each([0, 120])('opens matching forced captions on the first grant at %is', async (start) => {
     auth.user = { sub: 'plex:1001' }
     playbackMock.mockResolvedValue(hlsGrant({
-      subtitles: [], pictureSubtitleCount: 1, forcedPictureSubtitleLanguages: ['eng'], subtitlesUrl: LIST_URL,
+      subtitles: [], pictureSubtitleCount: 1, forcedPictureSubtitleLanguages: ['eng'], subtitlesUrl: LIST_URL, startSecs: start, durationSecs: 180,
     }))
     subtitleTracksMock
       .mockResolvedValueOnce({ tracks: [], pending: false })
       .mockResolvedValueOnce({ tracks: [], pending: true })
       .mockResolvedValueOnce({ tracks: [FORCED], pending: false })
     preparePictureSubtitlesMock.mockResolvedValueOnce({ pending: true })
-    render(<MediaPlayer kind="movie" id={9} title="Film" onClose={() => {}} />)
+    render(<MediaPlayer kind="movie" id={9} title="Film" startPositionSecs={start} autoResume={start > 0} onClose={() => {}} />)
     await flush()
     await tick(0)
     await tick(0)

@@ -1212,7 +1212,7 @@ async fn grant(
         .await
     {
         Ok(session_id) => {
-            let native_picture = if caps.native_hls && start_secs == 0 {
+            let native_picture = if caps.native_hls {
                 crate::subs::prepare::image_streams_at_play(&probed_subtitles)
                     .into_iter()
                     .find(|track| track.forced)

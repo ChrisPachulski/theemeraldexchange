@@ -33,12 +33,9 @@ impl SessionManager {
         id: &str,
         track: &media_core::models::SubtitleTrack,
     ) -> bool {
-        let (subs, duration, fmp4) = {
+        let (subs, duration, fmp4, resume) = {
             let guard = self.sessions.lock().await;
             let Some(s) = guard.get(id) else { return false };
-            if s.start_secs != 0 {
-                return false;
-            }
             let fmp4 = matches!(
                 &s.plan,
                 TranscodePlan::Transcode {
@@ -52,27 +49,27 @@ impl SessionManager {
             else {
                 return false;
             };
-            (s.subs.clone(), duration as u64, fmp4)
+            (s.subs.clone(), duration as u64, fmp4, s.start_secs)
         };
         let mut picture = subs.native_picture.lock().await;
         if picture.is_some() {
             return false;
         }
-        *picture = Some({
-            crate::subs_manifest::NativePicture::new(
-                Offer {
-                    key: crate::subs::prepare::image_key(track.index),
-                    language: track.language.clone(),
-                    title: track.title.clone(),
-                    forced: true,
-                    sdh: false,
-                    source: "ocr",
-                    shifted: false,
-                },
-                duration,
-                fmp4,
-            )
-        });
+        let mut rendition = crate::subs_manifest::NativePicture::new(
+            Offer {
+                key: crate::subs::prepare::image_key(track.index),
+                language: track.language.clone(),
+                title: track.title.clone(),
+                forced: true,
+                sdh: false,
+                source: "ocr",
+                shifted: false,
+            },
+            duration,
+            fmp4,
+        );
+        rendition.set_resume(resume);
+        *picture = Some(rendition);
         true
     }
 
@@ -119,7 +116,19 @@ impl SessionManager {
                 track.key == key
                     || crate::subs::offer::full_key_for_opening_preview(&track.key) == Some(&key)
             });
-            if announced || !pending || any_pictures || tokio::time::Instant::now() >= deadline {
+            let has_window = subs
+                .native_picture
+                .lock()
+                .await
+                .as_ref()?
+                .resume_window
+                .is_some();
+            if announced
+                || !pending
+                || any_pictures
+                || has_window
+                || tokio::time::Instant::now() >= deadline
+            {
                 break (pending, coverage_ms, manifest);
             }
             tokio::time::sleep(Duration::from_millis(250)).await;
@@ -137,9 +146,37 @@ impl SessionManager {
         });
         let mut picture = subs.native_picture.lock().await;
         let picture = picture.as_mut()?;
+        // A seeked preview belongs only to this resume session. Once the full
+        // extraction is available, subsequent segments use the original track.
+        let vtt = if full.is_none() {
+            match (
+                picture.resume_window.as_ref().map(|(vtt, _)| vtt.as_str()),
+                latest.map(|t| t.vtt.as_str()),
+            ) {
+                (Some(window), None) => window.to_owned(),
+                (Some(window), Some(scanned)) => {
+                    let mut cues = crate::subs::vtt::parse(scanned);
+                    for cue in crate::subs::vtt::parse(window) {
+                        if !cues.iter().any(|other| {
+                            other.text == cue.text && other.start_ms.abs_diff(cue.start_ms) <= 40
+                        }) {
+                            cues.push(cue);
+                        }
+                    }
+                    crate::subs::vtt::write(&cues)
+                }
+                (None, scanned) => scanned.unwrap_or("").to_owned(),
+            }
+        } else {
+            latest
+                .map(|track| track.vtt.as_str())
+                .unwrap_or("")
+                .to_owned()
+        };
+        let window_coverage = picture.resume_window.as_ref().map_or(0, |(_, ms)| *ms);
         picture.append(
-            latest.map(|track| track.vtt.as_str()).unwrap_or(""),
-            coverage,
+            &vtt,
+            coverage.max(window_coverage),
             full.is_some() || !pending,
         );
         Some(picture.playlist())
@@ -527,6 +564,81 @@ impl SessionManager {
         PictureReadOutcome::Started
     }
 
+    async fn read_resume_pictures(
+        &self,
+        path: &str,
+        unread: &[media_core::models::SubtitleTrack],
+        tools: &crate::subs::ocr::OcrTools,
+        made_from: crate::subcache::SourceIdentity,
+    ) {
+        use crate::subs::vtt;
+        let Some((track, codec)) = unread.iter().find_map(|track| {
+            let codec = track.codec.as_deref()?;
+            (track.forced && crate::subs::ocr::ImageCodec::from_name(codec).is_some())
+                .then_some((track, codec))
+        }) else {
+            return;
+        };
+        let viewers: Vec<_> = self
+            .sessions
+            .lock()
+            .await
+            .values()
+            .filter(|session| session.input_path == path && session.start_secs > 0)
+            .map(|session| {
+                (
+                    session.start_secs,
+                    session.dir.clone(),
+                    session.subs.clone(),
+                )
+            })
+            .collect();
+        // Multiple devices can share one bounded read if their resume points
+        // match. Do not multiply the I/O budget for other positions.
+        let Some(start) = viewers.iter().map(|(start, _, _)| *start).min() else {
+            return;
+        };
+        let seek = start.saturating_sub(2);
+        let attempt = crate::subs::ocr::read_resume_images(
+            tools,
+            Path::new(path),
+            track.index,
+            codec,
+            track.language.as_deref(),
+            seek,
+        );
+        let Ok(Ok((mut cues, coverage))) =
+            tokio::time::timeout(Duration::from_secs(7), attempt).await
+        else {
+            return;
+        };
+        if crate::subcache::source_identity(Path::new(path)).await != Some(made_from) {
+            return;
+        }
+        cues.retain(|cue| cue.end_ms > start.saturating_mul(1000));
+        let Some(end) = cues.iter().map(|cue| cue.end_ms).max() else {
+            return;
+        };
+        let key = format!("opening-ocr-{}-r{end}", track.index);
+        let text = vtt::write(&cues);
+        for (_, directory, subs) in viewers.into_iter().filter(|(at, _, _)| *at == start) {
+            if let Some(picture) = subs.native_picture.lock().await.as_mut() {
+                picture.resume_window = Some((text.clone(), coverage));
+            }
+            if publish_file(&directory, &track_file_name(&key), text.as_bytes()).await {
+                subs.add(Offer {
+                    key: key.clone(),
+                    language: track.language.clone(),
+                    title: track.title.clone(),
+                    forced: track.forced,
+                    sdh: false,
+                    source: "ocr",
+                    shifted: false,
+                });
+            }
+        }
+    }
+
     async fn read_images(
         &self,
         path: &str,
@@ -557,6 +669,10 @@ impl SessionManager {
                     .try_lock()
                     .is_ok_and(|picture| picture.is_some())
         });
+        if verify_file {
+            self.read_resume_pictures(path, unread, tools, made_from)
+                .await;
+        }
         let opening_attempt = verify_file && made_from.2 > QUICK_OCR_MAX_BYTES;
         if opening_attempt && !native {
             self.prepare_opening_pictures(source, unread, tools, made_from)

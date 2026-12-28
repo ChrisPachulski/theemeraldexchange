@@ -1623,6 +1623,96 @@ async fn preview_growing_pictures<Fut: std::future::Future<Output = ()> + Send>(
     Ok(())
 }
 
+/// Read a short, session-local window around a resume point, without
+/// scanning from the beginning. A bounded video copy anchors the clock even
+/// when the next subtitle packet is far away. No window enters the source cache.
+pub(crate) async fn read_resume_images(
+    tools: &OcrTools,
+    input: &Path,
+    index: i64,
+    codec_name: &str,
+    language: Option<&str>,
+    start_secs: u64,
+) -> Result<(Vec<Cue>, u64), OcrError> {
+    const WINDOW_SECS: u64 = 18;
+    let window_arg = WINDOW_SECS.to_string();
+    let codec = ImageCodec::from_name(codec_name)
+        .ok_or_else(|| OcrError::UnsupportedCodec(codec_name.into()))?;
+    let snapshot = ExtractedStreams {
+        opening_only: true,
+        after_ms: None,
+        dir: WorkDir::new()?,
+        streams: vec![(index, codec)],
+    };
+    let file = snapshot.path(index);
+    let mut args = ["-hide_banner", "-nostdin", "-v", "error", "-y"]
+        .map(String::from)
+        .to_vec();
+    args.extend(media_core::local_input::LOCAL_INPUT.map(String::from));
+    args.extend([
+        "-ss".into(),
+        start_secs.to_string(),
+        "-i".into(),
+        launch::file_arg(&input.to_string_lossy()),
+    ]);
+    let mut subtitle = output_args(index, codec, &file);
+    subtitle.splice(
+        subtitle.len() - 1..subtitle.len() - 1,
+        ["-t".into(), window_arg.clone()],
+    );
+    args.extend(subtitle);
+    args.extend(
+        [
+            "-map",
+            "0:v:0",
+            "-c:v",
+            "copy",
+            "-t",
+            window_arg.as_str(),
+            "-f",
+            "null",
+            "-",
+        ]
+        .map(String::from),
+    );
+    let mut command = launch::niced(Tool::Ffmpeg, &tools.ffmpeg_bin, &args)?;
+    command.stdin(std::process::Stdio::null());
+    let result = run_within(&tools.background, &mut command, Duration::from_secs(7)).await;
+    if !result.is_some_and(|out| out.status.success()) {
+        return Ok((Vec::new(), 0));
+    }
+    let bytes = tokio::fs::read(file).await?;
+    let unclosed = tokio::task::spawn_blocking(move || match codec {
+        ImageCodec::Pgs => {
+            let mut decoder = pgs::Decoder::new();
+            let mut input = std::io::Cursor::new(&bytes);
+            while let Ok(Some(segment)) = pgs::read_segment(&mut input) {
+                decoder.push(&segment);
+            }
+            decoder.unclosed_start_ms()
+        }
+        ImageCodec::VobSub | ImageCodec::Dvb => {
+            let mkv = vobsub::parse_mkv(&bytes);
+            let closed = vobsub::prefix_cue_times(&mkv)
+                .last()
+                .map(|cue| cue.start_ms);
+            vobsub::cue_times(&mkv)
+                .last()
+                .filter(|cue| Some(cue.start_ms) > closed)
+                .map(|cue| cue.start_ms)
+        }
+    })
+    .await
+    .map_err(|error| OcrError::Engine(error.to_string()))?;
+    let relative = snapshot.read(tools, index, codec_name, language).await?;
+    let offset = start_secs.saturating_mul(1000);
+    let covered_ms = offset.saturating_add(unclosed.unwrap_or(u64::MAX).min(WINDOW_SECS * 1000));
+    Ok((
+        super::vtt::retime(&relative, offset as i64, 1.0),
+        covered_ms,
+    ))
+}
+
 /// Read only closed cues from a bounded Matroska or transport stream prefix. Sparse subtitles
 /// can make a time-limited FFmpeg command read all the way to the next cue.
 pub(crate) async fn read_opening_images(

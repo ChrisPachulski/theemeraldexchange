@@ -13,6 +13,7 @@ per-feature release. The current package version is 0.11.1.
 - Prepare matching forced picture subtitles during cold playback. Web and
   native HLS players receive timed PGS, DVD and DVB captions as they become
   available, with the completed track continuing in the same playback item.
+  Cold resumes read a bounded window near the saved position.
 - Keep native HLS subtitles aligned with the title timeline when resuming
   and backfilling video segments.
 

@@ -46,12 +46,11 @@ export function usePictureSubtitleWait(args: {
   kind: PlayableKind
   grant: PlaybackGrant | null
   eligibleForMount: boolean
-  fromStart?: boolean
   audioLanguage?: string
   menu: SubtitleMenu
   pictureWait: SubtitlePictureWaitState
 }): PictureSubtitleWaitView | null {
-  const { enabled, accountScope, kind, grant, eligibleForMount, fromStart, audioLanguage, menu, pictureWait } = args
+  const { enabled, accountScope, kind, grant, eligibleForMount, audioLanguage, menu, pictureWait } = args
   const [phase, setPhase] = useState<WaitPhase>({ kind: 'idle' })
   const requestedGrantRef = useRef<PlaybackGrant | null>(null)
   const eligibleKind = kind === 'movie' || kind === 'episode' || kind === 'video'
@@ -61,7 +60,7 @@ export function usePictureSubtitleWait(args: {
     pictureWait.subtitlesUrlValid && !pictureWait.explicitOff && !pictureWait.hasReadySubtitles
   const forcedPictures = grant?.forcedPictureSubtitleLanguages
   const automaticEligible = Boolean(
-    !enabled && eligible && fromStart && forcedPictures?.length &&
+    !enabled && eligible && forcedPictures?.length &&
     startupSubtitleIndex({
       tracks: forcedPictures.map((language) => ({ language, forced: true, source: 'ocr' })),
       memory: null,

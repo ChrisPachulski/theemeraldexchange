@@ -1128,15 +1128,12 @@ function MediaPlayerInner({
     offsetSecs: sessionOffsetSecs,
     accountScope,
   })
-  const fromStart =
-    effectiveStartSecs === 0 && !(autoResume && hasResumePoint) && (grant?.startSecs ?? 0) <= 0
   const subtitleWait = usePictureSubtitleWait({
     enabled: waitForPictureSubtitles,
     accountScope,
     kind,
     grant,
     eligibleForMount: !reviewing && sessionKey === 0 && !hasSwapped && !repairing,
-    fromStart,
     audioLanguage,
     menu: subtitles,
     pictureWait,

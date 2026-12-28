@@ -154,6 +154,8 @@ pub(crate) struct NativePicture {
     pub key: String,
     pub rendition: SubtitleRendition,
     duration_ms: u64,
+    resume_ms: u64,
+    pub resume_window: Option<(String, u64)>,
     header: String,
     segments: Vec<PictureSegment>,
     finished: bool,
@@ -177,10 +179,16 @@ impl NativePicture {
             key,
             rendition,
             duration_ms: duration_secs * 1000,
+            resume_ms: 0,
+            resume_window: None,
             header,
             segments: Vec::new(),
             finished: false,
         }
+    }
+
+    pub fn set_resume(&mut self, seconds: u64) {
+        self.resume_ms = seconds.saturating_mul(1000).min(self.duration_ms);
     }
 
     pub fn is_announced(&self) -> bool {
@@ -202,7 +210,11 @@ impl NativePicture {
         let available = if finished {
             self.duration_ms
         } else if self.segments.is_empty() && confirmed == 0 {
-            PICTURE_SEGMENT_MS * INITIAL_PICTURE_SEGMENTS as u64
+            if self.resume_ms > 0 {
+                self.resume_ms
+            } else {
+                PICTURE_SEGMENT_MS * INITIAL_PICTURE_SEGMENTS as u64
+            }
         } else {
             confirmed
         }
@@ -243,6 +255,10 @@ impl NativePicture {
         let mut body = format!(
             "#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:{target}\n#EXT-X-MEDIA-SEQUENCE:0\n#EXT-X-PLAYLIST-TYPE:EVENT\n"
         );
+        if self.resume_ms != 0 {
+            let seconds = self.resume_ms as f64 / 1000.0;
+            let _ = writeln!(body, "#EXT-X-START:TIME-OFFSET={seconds:.3}");
+        }
         let mut start = 0;
         for (index, segment) in self.segments.iter().enumerate() {
             let duration = (segment.end_ms - start) as f64 / 1000.0;
@@ -351,6 +367,40 @@ fn playlist_for(total_duration_secs: f64, vtt_uri: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn resumed_picture_playlist_keeps_the_title_timeline() {
+        let mut picture = NativePicture::new(
+            Offer {
+                key: "ocr-3".into(),
+                language: Some("eng".into()),
+                title: None,
+                forced: true,
+                sdh: false,
+                source: "ocr",
+                shifted: false,
+            },
+            180,
+            false,
+        );
+        picture.set_resume(120);
+        picture.append("", 0, false);
+        assert!(
+            picture
+                .playlist()
+                .contains("#EXT-X-START:TIME-OFFSET=120.000")
+        );
+        assert!(picture.segment(60).is_none());
+        picture.append(
+            "WEBVTT\n\n00:02:05.000 --> 00:02:07.000\nHarbor lights\n",
+            127_000,
+            false,
+        );
+        let cue = String::from_utf8(picture.segment(62).unwrap()).unwrap();
+        assert!(cue.contains("00:02:05.000 --> 00:02:07.000"));
+        assert!(cue.contains("MPEGTS:126000"));
+        assert!(!picture.playlist().contains("#EXT-X-ENDLIST"));
+    }
 
     #[test]
     fn native_picture_appends_stable_segments_and_closes_the_playlist() {
