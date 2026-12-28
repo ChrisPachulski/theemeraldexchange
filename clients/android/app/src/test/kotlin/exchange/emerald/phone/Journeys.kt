@@ -250,7 +250,6 @@ class Journeys {
         shot("06-player")
         assertReachable("player")
         tap("Audio")
-        see("Other languages are offered when the title starts from the beginning.")
         tap("Spanish")
         assertEquals("1", video.audio)
         tap("Forward 10 seconds")

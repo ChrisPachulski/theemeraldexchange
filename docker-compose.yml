@@ -653,6 +653,9 @@ services:
       # 0 serves an HDR copy to Apple players without a master playlist, as it
       # was before 2026-12-26: it plays, with no subtitles in the native picker.
       TRANSCODER_HDR_MASTER: "${TRANSCODER_HDR_MASTER:-1}"
+      # 0 disables separate `audio_{n}.m3u8` renditions for extra audio tracks
+      # on native HLS masters (keeps only the in-band primary track).
+      TRANSCODER_ALT_AUDIO: "${TRANSCODER_ALT_AUDIO:-1}"
       # Concurrency caps (§4.4/§4.5). Defaults match concurrency.rs (4 / 1).
       MAX_CONCURRENT_TRANSCODES: "${MAX_CONCURRENT_TRANSCODES:-4}"
       MAX_CONCURRENT_CPU_TRANSCODES: "${MAX_CONCURRENT_CPU_TRANSCODES:-1}"

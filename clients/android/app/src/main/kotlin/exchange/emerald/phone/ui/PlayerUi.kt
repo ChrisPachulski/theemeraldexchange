@@ -137,7 +137,7 @@ fun PlayerScreen(p: Playing, inPip: Boolean, onClose: () -> Unit) {
     }
 
     when (picker) {
-        "audio" -> Picker("Audio", state.audio, if (state.audioLimited) "Other languages are offered when the title starts from the beginning." else null, { picker = null }) { c.selectAudio(it); picker = null }
+        "audio" -> Picker("Audio", state.audio, null, { picker = null }) { c.selectAudio(it); picker = null }
         "subtitles" -> Picker("Subtitles", state.subtitles, null, { picker = null }) { c.selectSubtitle(it); picker = null }
     }
 }

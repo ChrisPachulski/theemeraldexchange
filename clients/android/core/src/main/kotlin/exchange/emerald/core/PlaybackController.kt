@@ -51,9 +51,6 @@ data class PlayState(
     val next: Episode? = null,
     val audio: List<Track> = emptyList(),
     val subtitles: List<Track> = emptyList(),
-    /** This session offers one language although the title may have more: the
-     *  server adds the others only to a session that starts at the beginning. */
-    val audioLimited: Boolean = false,
 ) {
     enum class Phase { PREPARING, READY, STILL_WATCHING, FAILED, ENDED, SUSPENDED }
 
@@ -166,7 +163,7 @@ class PlaybackController(
     private suspend fun begin(startSecs: Long, play: Boolean) {
         pendingStart = startSecs
         ready = false
-        _state.update { it.copy(phase = PlayState.Phase.PREPARING, message = "", audio = emptyList(), audioLimited = false) }
+        _state.update { it.copy(phase = PlayState.Phase.PREPARING, message = "", audio = emptyList()) }
         try {
             when (val item = _state.value.item) {
                 is Playable.Title -> beginTitle(item, startSecs, play)
@@ -293,8 +290,7 @@ class PlaybackController(
         ready = true
         // A minute of playing well forgives earlier trouble.
         steady = scope.launch { delay(STEADY_MS); failures = 0 }
-        val limited = grant?.isHls == true && offset > 0
-        _state.update { it.copy(phase = PlayState.Phase.READY, audioLimited = limited) }
+        _state.update { it.copy(phase = PlayState.Phase.READY) }
     }
 
     fun onTracks(audio: List<Track>, text: List<Track>) {

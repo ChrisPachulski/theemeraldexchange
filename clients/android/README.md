@@ -105,9 +105,8 @@ coming back resumes paused (a channel resumes playing). There is no audio-only b
 **Subtitles.** The app draws the server's WebVTT files itself, in title time. Text tracks inside a directly
 played file go through ExoPlayer.
 
-**Audio languages.** The server adds a title's other languages only to a transcode session that starts at the
-beginning (`alt_audio_advertisable`, `crates/transcoder/src/session.rs`), so a resumed title may offer one. The
-picker says so.
+**Audio languages.** The server delivers a title's other languages as HLS audio renditions (on both from-start
+and resumed sessions), surfaced in the player's Audio picker.
 
 **Rating limits and DVR.** The app hides titles above the profile's rating limit and
 hides live TV under a cap. The server enforces access. Recordings require live access
