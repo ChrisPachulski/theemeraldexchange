@@ -1212,15 +1212,7 @@ async fn grant(
         .await
     {
         Ok(session_id) => {
-            let native_picture = if caps.native_hls
-                && start_secs == 0
-                && matches!(
-                    &plan,
-                    TranscodePlan::Transcode {
-                        segment_format: crate::plan::SegmentFormat::MpegTs,
-                        ..
-                    }
-                ) {
+            let native_picture = if caps.native_hls && start_secs == 0 {
                 crate::subs::prepare::image_streams_at_play(&probed_subtitles)
                     .into_iter()
                     .find(|track| track.forced)

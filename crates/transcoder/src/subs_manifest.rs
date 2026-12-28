@@ -133,8 +133,6 @@ pub(crate) const NATIVE_PICTURE_PLAYLIST: &str = "native-picture.m3u8";
 const NATIVE_PICTURE_SEGMENT_PREFIX: &str = "native-picture-";
 const PICTURE_SEGMENT_MS: u64 = crate::args::HLS_SEGMENT_SECS as u64 * 1000;
 const INITIAL_PICTURE_SEGMENTS: usize = 2;
-// MPEG-TS uses FFmpeg's default mux offset of 1.4 seconds.
-const PICTURE_VTT_HEADER: &str = "WEBVTT\nX-TIMESTAMP-MAP=LOCAL:00:00:00.000,MPEGTS:126000\n\n";
 
 pub(crate) fn native_picture_segment(name: &str) -> Option<usize> {
     name.strip_prefix(NATIVE_PICTURE_SEGMENT_PREFIX)?
@@ -150,6 +148,7 @@ pub(crate) struct NativePicture {
     pub key: String,
     pub rendition: SubtitleRendition,
     duration_ms: u64,
+    header: String,
     segments: Vec<PictureSegment>,
     finished: bool,
 }
@@ -161,14 +160,18 @@ struct PictureSegment {
 }
 
 impl NativePicture {
-    pub fn new(offer: Offer, duration_secs: u64) -> Self {
+    pub fn new(offer: Offer, duration_secs: u64, fmp4: bool) -> Self {
         let key = offer.key.clone();
         let mut rendition = renditions(&[offer]).remove(0);
         rendition.uri = NATIVE_PICTURE_PLAYLIST.into();
+        // MPEG-TS starts at FFmpeg's default 1.4s mux offset. fMP4 starts at zero.
+        let ticks = if fmp4 { 0 } else { 126_000 };
+        let header = format!("WEBVTT\nX-TIMESTAMP-MAP=LOCAL:00:00:00.000,MPEGTS:{ticks}\n\n");
         Self {
             key,
             rendition,
             duration_ms: duration_secs * 1000,
+            header,
             segments: Vec::new(),
             finished: false,
         }
@@ -217,7 +220,8 @@ impl NativePicture {
             let body = (!selected.is_empty()).then(|| {
                 let document = crate::subs::vtt::write(&selected);
                 format!(
-                    "{PICTURE_VTT_HEADER}{}",
+                    "{}{}",
+                    self.header,
                     document.trim_start_matches("WEBVTT\n\n")
                 )
             });
@@ -254,7 +258,7 @@ impl NativePicture {
                 .get(index)?
                 .body
                 .as_deref()
-                .unwrap_or(PICTURE_VTT_HEADER)
+                .unwrap_or(&self.header)
                 .as_bytes()
                 .to_vec(),
         )
@@ -307,6 +311,7 @@ mod tests {
                 shifted: false,
             },
             19,
+            false,
         );
         picture.append("", 0, false);
         assert!(picture.playlist().contains("native-picture-1.vtt"));

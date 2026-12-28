@@ -33,27 +33,26 @@ impl SessionManager {
         id: &str,
         track: &media_core::models::SubtitleTrack,
     ) -> bool {
-        let (subs, duration) = {
+        let (subs, duration, fmp4) = {
             let guard = self.sessions.lock().await;
             let Some(s) = guard.get(id) else { return false };
-            if s.start_secs != 0
-                || !matches!(
-                    &s.plan,
-                    TranscodePlan::Transcode {
-                        segment_format: SegmentFormat::MpegTs,
-                        ..
-                    }
-                )
-            {
+            if s.start_secs != 0 {
                 return false;
             }
+            let fmp4 = matches!(
+                &s.plan,
+                TranscodePlan::Transcode {
+                    segment_format: SegmentFormat::Fmp4,
+                    ..
+                }
+            );
             let Some(duration) = s
                 .duration_secs
                 .filter(|d| crate::vod_manifest::usable_duration(*d as f64))
             else {
                 return false;
             };
-            (s.subs.clone(), duration as u64)
+            (s.subs.clone(), duration as u64, fmp4)
         };
         let mut picture = subs.native_picture.lock().await;
         if picture.is_some() {
@@ -71,6 +70,7 @@ impl SessionManager {
                     shifted: false,
                 },
                 duration,
+                fmp4,
             )
         });
         true
