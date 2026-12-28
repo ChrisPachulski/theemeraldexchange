@@ -35,7 +35,7 @@ impl SessionManager {
         id: &str,
         track: &media_core::models::SubtitleTrack,
     ) -> bool {
-        let (subs, duration, fmp4, resume) = {
+        let (subs, duration, fmp4, resume, uses_title_playlist) = {
             let guard = self.sessions.lock().await;
             let Some(s) = guard.get(id) else { return false };
             let fmp4 = matches!(
@@ -51,7 +51,13 @@ impl SessionManager {
             else {
                 return false;
             };
-            (s.subs.clone(), duration as u64, fmp4, s.start_secs)
+            (
+                s.subs.clone(),
+                duration as u64,
+                fmp4,
+                s.start_secs,
+                s.on_grid || s.is_preencoded(),
+            )
         };
         let mut picture = subs.native_picture.lock().await;
         if picture.is_some() {
@@ -70,7 +76,7 @@ impl SessionManager {
             duration,
             fmp4,
         );
-        rendition.set_resume(resume);
+        rendition.set_resume(resume, uses_title_playlist);
         *picture = Some(rendition);
         true
     }
