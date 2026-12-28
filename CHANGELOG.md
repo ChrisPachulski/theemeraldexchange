@@ -4,7 +4,17 @@ All notable changes to The Emerald Exchange are documented in this file. The
 format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The
 project has shipped continuously from a single working branch since its first
 commit on 2026-05-08, so this history is organized by month rather than by
-per-feature release. The current package version is 0.11.0.
+per-feature release. The current package version is 0.11.1.
+
+## [0.11.1]
+
+### Fixed
+
+- Prepare matching forced picture subtitles during cold playback. Web and
+  native HLS players receive timed PGS, DVD and DVB captions as they become
+  available, with the completed track continuing in the same playback item.
+- Keep native HLS subtitles aligned with the title timeline when resuming
+  and backfilling video segments.
 
 ## [0.11.0]
 
