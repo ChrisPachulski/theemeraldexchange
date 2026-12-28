@@ -452,6 +452,9 @@ impl Caps {
         if self.hls_fmp4_av1 {
             b["hls_fmp4_av1"] = Value::Bool(true);
         }
+        if self.alt_audio && !self.native_hls {
+            b["alt_audio"] = Value::Bool(true);
+        }
         if let Some(id) = &self.room_profile {
             b["room_profile"] = json!(id);
             // Whether a surround profile fits depends on the player.
@@ -681,7 +684,7 @@ async fn playback(State(st): State<AppState>, req: Request) -> Response {
 
     // 2a. Direct play: a vod token on the proxied stream URL, unless the
     // client forced buffered delivery.
-    if grant.get("directPlay").is_some_and(truthy) && !force_hls {
+    let progressive = || {
         let rid = media_token::resource_id(kind, id);
         let token = media_token::sign(secret, sub, &rid, media_token::DIRECT, ttl);
         crate::tonight::playback_started(&st, sub, kind, id);
@@ -691,7 +694,7 @@ async fn playback(State(st): State<AppState>, req: Request) -> Response {
         // never holds playback. Audio has none.
         let subtitles_url = (title != Some(Title::Track))
             .then(|| format!("/api/media/stream/{place}/subtitles?t={token}"));
-        return played(
+        played(
             &caps,
             &grant,
             None,
@@ -702,7 +705,10 @@ async fn playback(State(st): State<AppState>, req: Request) -> Response {
                 "subtitles": [],
                 "subtitlesUrl": subtitles_url,
             }),
-        );
+        )
+    };
+    if grant.get("directPlay").is_some_and(truthy) && !force_hls {
+        return progressive();
     }
 
     // 2b. A transcoder session, started by media-core's handoff.
@@ -717,6 +723,12 @@ async fn playback(State(st): State<AppState>, req: Request) -> Response {
         .headers(auth.clone());
     let reply = st.upstream.fetch(req, LAN_TIMEOUT, "media-core").await;
     if reply.status == StatusCode::SERVICE_UNAVAILABLE {
+        // A compatible file can still play with its default audio when the
+        // optional rendition worker is busy or offline. Required conversion
+        // and explicit HLS recovery must keep their existing error behavior.
+        if !force_hls && text(&grant, "reason") == Some(media_core::capability::ALT_AUDIO_REASON) {
+            return progressive();
+        }
         return err(StatusCode::SERVICE_UNAVAILABLE, "transcoder_unavailable");
     }
     if !reply.is_success() {
