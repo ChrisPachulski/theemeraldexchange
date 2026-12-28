@@ -3,12 +3,59 @@
 import type { PlaybackGrant, PlaybackSubtitleTrack } from './api/media'
 import { languageMatches, languageName } from './playbackPrefs'
 
+const OPENING_OCR_KEY = /^opening-ocr-([0-9]+)(?:-r([0-9]+))?$/
+const FULL_OCR_KEY = /^ocr-([0-9]+)$/
+
+function openingOcrTrackIndex(track: Pick<PlaybackSubtitleTrack, 'key' | 'source'>): string | null {
+  if (track.source !== 'ocr') return null
+  return OPENING_OCR_KEY.exec(track.key)?.[1] ?? null
+}
+
+export function isOpeningOcrTrack(track: Pick<PlaybackSubtitleTrack, 'key' | 'source'>): boolean {
+  return openingOcrTrackIndex(track) !== null
+}
+
+function fullOcrTrackIndex(track: Pick<PlaybackSubtitleTrack, 'key' | 'source'>): string | null {
+  if (track.source !== 'ocr') return null
+  return FULL_OCR_KEY.exec(track.key)?.[1] ?? null
+}
+
+function isPossibleOcrSource(source: PlaybackSubtitleTrack['source'] | undefined): boolean {
+  return source === undefined || source === 'ocr'
+}
+
+function fullOcrIndices(tracks: ReadonlyArray<PlaybackSubtitleTrack>): Set<string> {
+  const indices = new Set<string>()
+  for (const t of tracks) {
+    const index = fullOcrTrackIndex(t)
+    if (index !== null) indices.add(index)
+  }
+  return indices
+}
+
+function openingVersion(key: string): number {
+  return Number(OPENING_OCR_KEY.exec(key)?.[2] ?? 0)
+}
+
+function currentSubtitleTracks(tracks: PlaybackSubtitleTrack[]): PlaybackSubtitleTrack[] {
+  const full = fullOcrIndices(tracks)
+  const versions = new Map<string, number>()
+  for (const track of tracks) {
+    const index = openingOcrTrackIndex(track)
+    if (index !== null) versions.set(index, Math.max(versions.get(index) ?? 0, openingVersion(track.key)))
+  }
+  return tracks.filter((t) => {
+    const index = openingOcrTrackIndex(t)
+    return index === null || (!full.has(index) && versions.get(index) === openingVersion(t.key))
+  })
+}
+
 /** Every track the grant offers. A server that lists none may still name its
  *  one legacy track, whose file can appear after playback starts. */
 export function grantSubtitleTracks(
   grant: Pick<PlaybackGrant, 'subtitle' | 'subtitles'> | null,
 ): PlaybackSubtitleTrack[] {
-  if (grant?.subtitles?.length) return grant.subtitles
+  if (grant?.subtitles?.length) return currentSubtitleTracks(grant.subtitles)
   if (!grant?.subtitle) return []
   const { url, language, forced } = grant.subtitle
   return [{ key: 'legacy', url, language, title: null, forced, sdh: false, source: 'embedded', shifted: false }]
@@ -16,20 +63,37 @@ export function grantSubtitleTracks(
 
 /** A fresh list over the one in hand. A track already known keeps its object
  *  (its URL may carry a new token, and must not reload), and one the server
- *  stopped listing stays: it may be the one on screen. */
+ *  stopped listing stays: it may be the one on screen. An OCR opening preview
+ *  (`opening-ocr-<index>`) is dropped once its matching full track
+ *  (`ocr-<index>`) is present. */
 export function mergeSubtitleTracks(
   known: PlaybackSubtitleTrack[],
   listed: PlaybackSubtitleTrack[],
 ): PlaybackSubtitleTrack[] {
   const merged = listed.map((t) => known.find((k) => k.key === t.key) ?? t)
-  return [...merged, ...known.filter((k) => !listed.some((t) => t.key === k.key))]
+  return currentSubtitleTracks([
+    ...merged,
+    ...known.filter((k) => !listed.some((t) => t.key === k.key)),
+  ])
 }
 
 /** What the viewer picked, precise enough to find it again when the list is
  *  replaced (a re-grant, or the full list succeeding the legacy track). */
-export type SubtitlePick = Pick<PlaybackSubtitleTrack, 'key' | 'language' | 'forced' | 'sdh'>
+export type SubtitlePick = Pick<PlaybackSubtitleTrack, 'key' | 'language' | 'forced' | 'sdh'> &
+  Partial<Pick<PlaybackSubtitleTrack, 'source'>>
 
 export function findPickedTrack<T extends SubtitlePick>(tracks: ReadonlyArray<T>, pick: SubtitlePick): T | null {
+  const previewIndex = isPossibleOcrSource(pick.source) ? (OPENING_OCR_KEY.exec(pick.key)?.[1] ?? null) : null
+  if (previewIndex !== null) {
+    const fullKey = `ocr-${previewIndex}`
+    const full = tracks.find((t) => t.key === fullKey && isPossibleOcrSource(t.source))
+    if (full) return full
+    const previews = tracks.filter((t) =>
+      isPossibleOcrSource(t.source) && OPENING_OCR_KEY.exec(t.key)?.[1] === previewIndex,
+    )
+    previews.sort((a, b) => openingVersion(b.key) - openingVersion(a.key))
+    if (previews[0]) return previews[0]
+  }
   const same = tracks.filter(
     (t) =>
       t.forced === pick.forced &&
@@ -43,13 +107,18 @@ export function findPickedTrack<T extends SubtitlePick>(tracks: ReadonlyArray<T>
 export type SubtitleLabel = {
   /** "English · Signs & Songs · Forced" */
   name: string
-  /** How the text was made, when no person wrote it. */
+  /** How the text was made, when no person wrote it, or that only the opening is ready. */
   origin: string | null
 }
 
 const ORIGIN: Partial<Record<PlaybackSubtitleTrack['source'], string>> = {
   ocr: 'Read from images',
   generated: 'Auto-generated',
+}
+
+function labelOrigin(t: Pick<PlaybackSubtitleTrack, 'key' | 'source'>): string | null {
+  if (openingOcrTrackIndex(t) !== null) return 'Opening captions'
+  return ORIGIN[t.source] ?? null
 }
 
 function labelName(t: Pick<PlaybackSubtitleTrack, 'language' | 'title' | 'forced' | 'sdh'>): string {
@@ -77,7 +146,7 @@ export function subtitleLabels(tracks: ReadonlyArray<PlaybackSubtitleTrack>): Su
   const seen = new Map<string, number>()
   return tracks.map((t) => {
     const name = labelName(t)
-    const origin = ORIGIN[t.source] ?? null
+    const origin = labelOrigin(t)
     const id = `${name}|${origin}`
     const n = (seen.get(id) ?? 0) + 1
     seen.set(id, n)
@@ -115,11 +184,14 @@ export function subtitlePollDelayMs(poll: number): number {
 export function pollSubtitleTracks(opts: {
   fetchList: (signal: AbortSignal) => Promise<SubtitleList>
   onList: (list: SubtitlePollUpdate) => void
+  opening?: boolean
 }): () => void {
   let request: AbortController | null = null
   let timer: ReturnType<typeof setTimeout> | undefined
   let stopped = false
   let failures = 0
+  let openingPollsLeft = opts.opening ? 30 : 0
+  let regularPoll = 0
 
   const poll = async (n: number) => {
     request = new AbortController()
@@ -150,7 +222,16 @@ export function pollSubtitleTracks(opts: {
     }
   }
   const schedule = (n: number) => {
-    timer = setTimeout(() => void poll(n), subtitlePollDelayMs(n))
+    let delay = 0
+    if (n > 0 && openingPollsLeft > 0 && failures === 0) {
+      // Keep looking briefly for new forced cues while preparation is pending.
+      openingPollsLeft--
+      delay = 1000
+    } else if (n > 0) {
+      regularPoll++
+      delay = subtitlePollDelayMs(regularPoll)
+    }
+    timer = setTimeout(() => void poll(n), delay)
   }
   schedule(0)
   return () => {

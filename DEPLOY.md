@@ -979,6 +979,16 @@ playback in `quick` mode still skips large files unless a member asks. Read rate
 control is a target using Linux `/proc` PID I/O accounting, so platform support
 varies.
 
+In source builds after v0.11.0, web playback from the beginning can wait up
+to eight seconds for a matching forced picture track. **Play now** starts
+immediately. The server's OCR setting and the viewer's subtitle choices
+still apply. For Matroska and transport streams over 32 MiB, the opening
+attempt reads up to 48 MiB within the same rate and load limits. Complete
+cues from PGS, DVD or DVB subtitles can play while the active title's full
+track is prepared. A forced PGS track with no cues in the opening portion
+can also offer closed cues as its full read gets to them. The full read
+stops after the viewer's playback grant expires.
+
 `GET /api/media/subtitles/coverage` (admin) counts what the library can show.
 Its first block works before the pass has ever run.
 

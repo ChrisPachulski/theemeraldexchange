@@ -407,6 +407,16 @@ pub struct Timing {
 /// Pictures are decoded only to see that they show something, then dropped,
 /// so a whole film's worth never sits in memory at once.
 pub fn cue_times(mkv: &Mkv<'_>) -> Vec<Timing> {
+    cue_times_with_open_end(mkv, true)
+}
+
+/// Timings established by the extracted prefix. A final open cue has no
+/// known end until the demuxer reaches a later packet.
+pub(super) fn prefix_cue_times(mkv: &Mkv<'_>) -> Vec<Timing> {
+    cue_times_with_open_end(mkv, false)
+}
+
+fn cue_times_with_open_end(mkv: &Mkv<'_>, keep_open_end: bool) -> Vec<Timing> {
     let header = parse_idx(&mkv.codec_private);
     let mut cues: Vec<(Timing, bool)> = Vec::new();
     for (index, block) in mkv.blocks.iter().enumerate() {
@@ -443,6 +453,9 @@ pub fn cue_times(mkv: &Mkv<'_>) -> Vec<Timing> {
             next_start.min(cue.start_ms + 2 * OPEN_CUE_MS)
         };
         cue.end_ms = end.max(cue.start_ms);
+    }
+    if !keep_open_end && cues.last().is_some_and(|(_, known)| !known) {
+        cues.pop();
     }
     cues.into_iter().map(|(c, _)| c).collect()
 }
@@ -666,6 +679,24 @@ mod tests {
             forced: false,
             stop_date,
         }
+    }
+
+    #[test]
+    fn a_prefix_drops_only_an_unclosed_final_picture() {
+        let open = spu(&spec(None));
+        let fixture = mkv(
+            IDX,
+            &[(1000, None, open.clone()), (3000, None, open.clone())],
+            true,
+        );
+        let parsed = parse_mkv(&fixture);
+        assert_eq!(cue_times(&parsed).len(), 2);
+        let prefix = prefix_cue_times(&parsed);
+        assert_eq!(prefix.len(), 1);
+        assert_eq!((prefix[0].start_ms, prefix[0].end_ms), (1000, 3000));
+
+        let fixture = mkv(IDX, &[(1000, None, spu(&spec(Some(100))))], true);
+        assert_eq!(prefix_cue_times(&parse_mkv(&fixture)).len(), 1);
     }
 
     #[test]

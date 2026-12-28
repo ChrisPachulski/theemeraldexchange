@@ -28,6 +28,54 @@ pub fn is_valid_key(key: &str) -> bool {
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
 }
 
+/// Key of a progressive opening OCR preview for a full OCR key (`ocr-<index>`
+/// -> `opening-ocr-<index>`). Returns `None` for any other key shape.
+pub fn opening_ocr_key(full_key: &str) -> Option<String> {
+    let idx = full_key.strip_prefix("ocr-")?;
+    if idx.is_empty() || !idx.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let preview = format!("opening-{full_key}");
+    is_valid_key(&preview).then_some(preview)
+}
+
+pub fn full_key_for_opening_preview(key: &str) -> Option<&str> {
+    opening_preview_version(key).map(|(full, _)| full)
+}
+
+/// Full track key and last cue's end time for a partial track. The initial
+/// opening track has version zero. URLs for later versions are immutable.
+pub(crate) fn opening_preview_version(key: &str) -> Option<(&str, u64)> {
+    let base = key.strip_prefix("opening-")?;
+    let (full, version) = match base.split_once("-r") {
+        Some((full, version)) if version.bytes().all(|ch| ch.is_ascii_digit()) => {
+            (full, version.parse().ok()?)
+        }
+        Some(_) => return None,
+        None => (base, 0),
+    };
+    let idx = full.strip_prefix("ocr-")?;
+    (!idx.is_empty() && idx.bytes().all(|b| b.is_ascii_digit())).then_some((full, version))
+}
+
+/// Keep only the newest preview for each picture track without a full result.
+pub fn without_superseded_previews(mut offers: Vec<Offer>) -> Vec<Offer> {
+    let mut latest: std::collections::HashMap<String, u64> = std::collections::HashMap::new();
+    for offer in &offers {
+        if let Some((full, version)) = opening_preview_version(&offer.key) {
+            let entry = latest.entry(full.into()).or_default();
+            *entry = (*entry).max(version);
+        } else if offer.key.starts_with("ocr-") {
+            latest.insert(offer.key.clone(), u64::MAX);
+        }
+    }
+    offers.retain(|offer| {
+        opening_preview_version(&offer.key)
+            .is_none_or(|(full, version)| latest.get(full) == Some(&version))
+    });
+    offers
+}
+
 /// One track a player can be offered, without its cues.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Offer {
@@ -125,7 +173,7 @@ pub fn offers(manifest: &super::Manifest) -> Vec<Offer> {
         .filter(|t| is_valid_key(&t.key))
         .map(Offer::of)
         .collect();
-    in_household_order(offers)
+    in_household_order(without_superseded_previews(offers))
 }
 
 /// English names for the language tags ffprobe reports most (ISO 639-2, both
@@ -334,5 +382,73 @@ mod tests {
                 "xyz",
             ]
         );
+    }
+
+    #[test]
+    fn opening_preview_keys_round_trip_and_validate() {
+        assert_eq!(opening_ocr_key("ocr-3").as_deref(), Some("opening-ocr-3"));
+        assert_eq!(opening_ocr_key("ocr-12").as_deref(), Some("opening-ocr-12"));
+        assert!(is_valid_key("opening-ocr-12"));
+        assert_eq!(full_key_for_opening_preview("opening-ocr-3"), Some("ocr-3"));
+        assert_eq!(
+            full_key_for_opening_preview("opening-ocr-12"),
+            Some("ocr-12")
+        );
+        for bad in [
+            "emb-3",
+            "ocr-",
+            "ocr-a",
+            "opening-ocr-3",
+            "opening-emb-3",
+            "",
+        ] {
+            assert!(opening_ocr_key(bad).is_none(), "{bad}");
+        }
+        for bad in [
+            "ocr-3",
+            "emb-3",
+            "opening-ocr-",
+            "opening-ocr-x",
+            "opening-emb-3",
+            "opening-ocr-3-extra",
+            "",
+        ] {
+            assert!(full_key_for_opening_preview(bad).is_none(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn superseded_opening_previews_are_filtered_when_full_track_is_offered() {
+        let mut preview3 = offer("opening-ocr-3", Some("eng"), None);
+        preview3.source = "ocr";
+        preview3.forced = true;
+        let mut preview4 = offer("opening-ocr-4", Some("eng"), None);
+        preview4.source = "ocr";
+        let mut full3 = offer("ocr-3", Some("eng"), None);
+        full3.source = "ocr";
+        full3.forced = true;
+
+        // Without full ocr-3, preview remains listed.
+        let only_preview =
+            without_superseded_previews(vec![offer("emb-2", Some("eng"), None), preview3.clone()]);
+        let keys: Vec<&str> = only_preview.iter().map(|o| o.key.as_str()).collect();
+        assert_eq!(keys, ["emb-2", "opening-ocr-3"]);
+
+        let mut revised = preview3.clone();
+        revised.key = "opening-ocr-3-r5000".into();
+        let only_revision = without_superseded_previews(vec![revised.clone(), preview3.clone()]);
+        assert_eq!(only_revision, [revised.clone()]);
+
+        // Once full ocr-3 arrives, opening-ocr-3 is hidden while unrelated
+        // opening-ocr-4 stays listed.
+        let with_full = without_superseded_previews(vec![
+            offer("emb-2", Some("eng"), None),
+            preview3,
+            preview4,
+            full3,
+            revised,
+        ]);
+        let keys: Vec<&str> = with_full.iter().map(|o| o.key.as_str()).collect();
+        assert_eq!(keys, ["emb-2", "opening-ocr-4", "ocr-3"]);
     }
 }

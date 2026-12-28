@@ -1022,6 +1022,94 @@ pub(crate) fn extract_args(input: &str, outputs: &[(i64, ImageCodec, PathBuf)]) 
     args
 }
 
+const PREVIEW_STREAM_BYTES: u64 = 2 * 1024 * 1024;
+
+fn preview_extract_args(
+    input: &str,
+    outputs: &[(i64, ImageCodec, PathBuf)],
+    preview_index: Option<i64>,
+) -> Vec<String> {
+    let mut args = extract_args(input, outputs);
+    if let Some(preview_index) = preview_index
+        && let Some((_, codec, destination)) =
+            outputs.iter().find(|(index, _, _)| *index == preview_index)
+    {
+        if *codec == ImageCodec::Pgs {
+            if let Some(at) = args
+                .iter()
+                .position(|arg| arg == destination.to_string_lossy().as_ref())
+            {
+                args.splice(at..at, ["-flush_packets".into(), "1".into()]);
+            }
+        } else {
+            // Matroska keeps the final picture in an open cluster until the
+            // next one arrives. NUT writes each packet as it arrives. Keep
+            // the complete Matroska output for its per-packet durations.
+            let encoder = if *codec == ImageCodec::Dvb {
+                "dvdsub"
+            } else {
+                "copy"
+            };
+            args.extend([
+                "-map".into(),
+                format!("0:{preview_index}"),
+                "-c:s".into(),
+                encoder.into(),
+                "-f".into(),
+                "nut".into(),
+                "-flush_packets".into(),
+                "1".into(),
+                "-fs".into(),
+                PREVIEW_STREAM_BYTES.to_string(),
+                destination
+                    .with_extension("nut")
+                    .to_string_lossy()
+                    .into_owned(),
+            ]);
+        }
+    }
+    args
+}
+
+async fn remux_picture_preview(
+    tools: &OcrTools,
+    source: &Path,
+    output: &Path,
+) -> Result<bool, OcrError> {
+    let args = [
+        "-hide_banner",
+        "-nostdin",
+        "-v",
+        "error",
+        "-y",
+        "-copyts",
+        "-protocol_whitelist",
+        "file",
+        "-format_whitelist",
+        "nut",
+        "-f",
+        "nut",
+        "-i",
+        &launch::file_arg(&source.to_string_lossy()),
+        "-map",
+        "0:s:0",
+        "-c:s",
+        "copy",
+        "-f",
+        "matroska",
+        &output.to_string_lossy(),
+    ];
+    let mut cmd = launch::niced(Tool::Ffmpeg, &tools.ffmpeg_bin, &args)?;
+    cmd.stdin(std::process::Stdio::null());
+    cmd.stdout(std::process::Stdio::null());
+    cmd.stderr(std::process::Stdio::piped());
+    Ok(
+        run_within(&tools.background, &mut cmd, Duration::from_secs(2))
+            .await
+            .is_some_and(|result| result.status.success()),
+    )
+}
+
 fn tesseract_command(bin: &str) -> Command {
     let mut cmd = crate::langid::niced(bin);
     cmd.stdin(std::process::Stdio::null());
@@ -1080,6 +1168,8 @@ fn render_pages(
     codec: ImageCodec,
     dir: &Path,
     opts: &OcrOptions,
+    opening_only: bool,
+    after_ms: Option<u64>,
 ) -> std::io::Result<(Vec<PendingCue>, usize, usize)> {
     let mut cues: Vec<PendingCue> = Vec::new();
     // Identical pictures (a repeated line, a chorus) share one page. Keyed by
@@ -1088,6 +1178,9 @@ fn render_pages(
     let mut pages = 0usize;
     let mut pictures = 0usize;
     let mut add = |cue: ImageCue| -> std::io::Result<()> {
+        if after_ms.is_some_and(|previous| cue.start_ms <= previous) {
+            return Ok(());
+        }
         let mut refs = Vec::new();
         let mut italic = true;
         for region in &cue.regions {
@@ -1133,7 +1226,7 @@ fn render_pages(
                     add(cue)?;
                 }
             }
-            if let Some(cue) = decoder.finish() {
+            if !opening_only && let Some(cue) = decoder.finish() {
                 add(cue)?;
             }
         }
@@ -1141,7 +1234,12 @@ fn render_pages(
             let bytes = std::fs::read(extracted)?;
             let mkv = vobsub::parse_mkv(&bytes);
             let header = vobsub::parse_idx(&mkv.codec_private);
-            for timing in vobsub::cue_times(&mkv) {
+            let timings = if opening_only {
+                vobsub::prefix_cue_times(&mkv)
+            } else {
+                vobsub::cue_times(&mkv)
+            };
+            for timing in timings {
                 if let Some(cue) = vobsub::decode_cue(&mkv, &header, &timing) {
                     add(cue)?;
                 }
@@ -1149,6 +1247,26 @@ fn render_pages(
         }
     }
     Ok((cues, pages, pictures))
+}
+
+#[cfg(test)]
+#[test]
+fn pgs_opening_prefix_omits_the_unclosed_last_caption() {
+    use crate::subs::pgs::testkit::{clear, show};
+    let work = WorkDir::new().unwrap();
+    let sup = work.0.join("track.sup");
+    let bitmap = [1u8, 1, 1, 0, 1, 1, 1, 0, 1, 1, 1, 0];
+    let mut bytes = show(90_000, &bitmap, 4, 10, 10);
+    bytes.extend(clear(180_000));
+    bytes.extend(show(270_000, &bitmap, 4, 10, 10));
+    std::fs::write(&sup, bytes).unwrap();
+    let opts = OcrOptions::default();
+    let (preview, _, _) = render_pages(&sup, ImageCodec::Pgs, &work.0, &opts, true, None).unwrap();
+    assert_eq!(preview.len(), 1);
+    assert_eq!((preview[0].start_ms, preview[0].end_ms), (1_000, 2_000));
+    let (full, _, _) = render_pages(&sup, ImageCodec::Pgs, &work.0, &opts, false, None).unwrap();
+    assert_eq!(full.len(), 2);
+    assert_eq!(full[1].start_ms, 3_000);
 }
 
 fn page_hash(page: &Gray, salt: u8) -> u64 {
@@ -1203,6 +1321,8 @@ pub async fn read_image_track_with(
 
 /// Image streams copied out of a file by [`extract`]; removed on drop.
 pub struct ExtractedStreams {
+    opening_only: bool,
+    after_ms: Option<u64>,
     dir: WorkDir,
     streams: Vec<(i64, ImageCodec)>,
 }
@@ -1248,14 +1368,45 @@ pub async fn extract(
     streams: &[(i64, ImageCodec)],
 ) -> Result<ExtractedStreams, OcrError> {
     let out = ExtractedStreams {
+        opening_only: false,
+        after_ms: None,
         dir: WorkDir::new()?,
         streams: streams.to_vec(),
     };
-    let outputs: Vec<_> = streams
+    extract_into(tools, input, &out, None, None).await?;
+    Ok(out)
+}
+
+async fn extract_into(
+    tools: &OcrTools,
+    input: &Path,
+    out: &ExtractedStreams,
+    preview_index: Option<i64>,
+    clock: Option<&Path>,
+) -> Result<(), OcrError> {
+    let outputs: Vec<_> = out
+        .streams
         .iter()
         .map(|(index, codec)| (*index, *codec, out.path(*index)))
         .collect();
-    let args = extract_args(&input.to_string_lossy(), &outputs);
+    let mut args = preview_extract_args(&input.to_string_lossy(), &outputs, preview_index);
+    if let Some(clock) = clock {
+        // The subtitle mux's next packet may be minutes ahead. Inspect the
+        // copied video's actual DTS before committing a blank caption interval.
+        args.extend([
+            "-map".into(),
+            "0:v:0".into(),
+            "-c:v".into(),
+            "copy".into(),
+            "-f".into(),
+            "framecrc".into(),
+            "-flush_packets".into(),
+            "1".into(),
+            "-fs".into(),
+            "16777216".into(),
+            clock.to_string_lossy().into_owned(),
+        ]);
+    }
     let mut cmd = launch::niced(Tool::Ffmpeg, &tools.ffmpeg_bin, &args)?;
     cmd.stdin(std::process::Stdio::null());
     cmd.stdout(std::process::Stdio::null());
@@ -1266,7 +1417,246 @@ pub async fn extract(
     if !done.status.success() {
         return Err(OcrError::Extract(first_line(&done.stderr)));
     }
+    Ok(())
+}
+
+/// Observe the subtitle-only output of the same full extraction. This is
+/// useful when the opening prefix did not reach the first forced picture.
+pub(crate) async fn extract_with_picture_preview<Fut: std::future::Future<Output = ()> + Send>(
+    tools: &OcrTools,
+    input: &Path,
+    streams: &[(i64, ImageCodec)],
+    index: i64,
+    language: Option<&str>,
+    coverage: Option<&std::sync::atomic::AtomicU64>,
+    publish: impl FnMut(Vec<Cue>) -> Fut + Send,
+) -> Result<ExtractedStreams, OcrError> {
+    let out = ExtractedStreams {
+        opening_only: false,
+        after_ms: None,
+        dir: WorkDir::new()?,
+        streams: streams.to_vec(),
+    };
+    if let Some(&stream) = streams
+        .iter()
+        .find(|(stream_index, _)| *stream_index == index)
+    {
+        let clock = coverage.map(|_| out.dir.0.join("picture-clock.crc"));
+        let mut extraction = std::pin::pin!(extract_into(
+            tools,
+            input,
+            &out,
+            Some(index),
+            clock.as_deref()
+        ));
+        let path = out.path(index);
+        let path = if stream.1 == ImageCodec::Pgs {
+            path
+        } else {
+            path.with_extension("nut")
+        };
+        let preview = preview_growing_pictures(
+            tools,
+            path,
+            stream,
+            language,
+            coverage.zip(clock.as_deref()),
+            publish,
+        );
+        tokio::select! {
+            result = &mut extraction => result?,
+            _ = preview => extraction.as_mut().await?,
+        }
+    } else {
+        extract_into(tools, input, &out, None, None).await?;
+    }
     Ok(out)
+}
+
+async fn scanned_picture_ms(path: &Path) -> Option<u64> {
+    use tokio::io::{AsyncReadExt, AsyncSeekExt};
+    let mut file = tokio::fs::File::open(path).await.ok()?;
+    let len = file.metadata().await.ok()?.len();
+    let mut header = Vec::new();
+    (&mut file).take(1024).read_to_end(&mut header).await.ok()?;
+    let header = std::str::from_utf8(&header).ok()?;
+    let timebase = header
+        .lines()
+        .find_map(|line| line.strip_prefix("#tb 0: "))?;
+    let (numerator, denominator) = timebase.split_once('/')?;
+    let numerator: u64 = numerator.parse().ok()?;
+    let denominator: u64 = denominator.parse().ok()?;
+    file.seek(std::io::SeekFrom::Start(len.saturating_sub(4096)))
+        .await
+        .ok()?;
+    let mut tail = Vec::new();
+    file.take(4096).read_to_end(&mut tail).await.ok()?;
+    let (complete, _) = std::str::from_utf8(&tail).ok()?.rsplit_once('\n')?;
+    let dts: u64 = complete
+        .lines()
+        .next_back()?
+        .split(',')
+        .nth(1)?
+        .trim()
+        .parse()
+        .ok()?;
+    // Keep a margin for packet interleaving between the two mux outputs.
+    Some(
+        dts.saturating_mul(numerator)
+            .saturating_mul(1000)
+            .checked_div(denominator)?
+            .saturating_sub(2500),
+    )
+}
+
+async fn preview_growing_pictures<Fut: std::future::Future<Output = ()> + Send>(
+    tools: &OcrTools,
+    path: PathBuf,
+    stream: (i64, ImageCodec),
+    language: Option<&str>,
+    progress: Option<(&std::sync::atomic::AtomicU64, &Path)>,
+    mut publish: impl FnMut(Vec<Cue>) -> Fut + Send,
+) -> Result<(), OcrError> {
+    use tokio::io::AsyncReadExt;
+    const MAX_UPDATES: usize = 64;
+    let (index, codec) = stream;
+    let mut seen_len = 0;
+    let mut last_start = None;
+    let mut prepared = Vec::new();
+    let mut updates = 0;
+    let mut open_from = None;
+    let work = WorkDir::new()?;
+    while updates < MAX_UPDATES {
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        let scanned = match progress {
+            Some((_, clock)) => scanned_picture_ms(clock).await,
+            None => None,
+        };
+        let Ok(file) = tokio::fs::File::open(&path).await else {
+            continue;
+        };
+        let len = file.metadata().await?.len();
+        if len > PREVIEW_STREAM_BYTES {
+            return Ok(());
+        }
+        if len == seen_len {
+            if let (Some((coverage, _)), Some(scanned)) = (progress, scanned) {
+                coverage.fetch_max(
+                    scanned.min(open_from.unwrap_or(u64::MAX)),
+                    Ordering::Release,
+                );
+            }
+            continue;
+        }
+        seen_len = len;
+        let mut bytes = Vec::new();
+        file.take(len).read_to_end(&mut bytes).await?;
+        if codec != ImageCodec::Pgs {
+            let source = work.0.join("snapshot.nut");
+            let destination = work.0.join("snapshot.mkv");
+            tokio::fs::write(&source, bytes).await?;
+            if !remux_picture_preview(tools, &source, &destination).await? {
+                continue;
+            }
+            bytes = tokio::fs::read(destination).await?;
+        }
+        let measure_coverage = progress.is_some();
+        let (unclosed, ready) = tokio::task::spawn_blocking(move || {
+            let (latest, unclosed) = match codec {
+                ImageCodec::Pgs => {
+                    let mut decoder = pgs::Decoder::new();
+                    let mut input = std::io::Cursor::new(&bytes);
+                    let mut latest = last_start;
+                    while let Ok(Some(segment)) = pgs::read_segment(&mut input) {
+                        if let Some(cue) = decoder.push(&segment) {
+                            latest = latest.max(Some(cue.start_ms));
+                        }
+                    }
+                    (latest, decoder.unclosed_start_ms())
+                }
+                ImageCodec::VobSub | ImageCodec::Dvb => {
+                    let mkv = vobsub::parse_mkv(&bytes);
+                    let closed = vobsub::prefix_cue_times(&mkv)
+                        .last()
+                        .map(|cue| cue.start_ms);
+                    let final_picture = if measure_coverage {
+                        vobsub::cue_times(&mkv).last().map(|cue| cue.start_ms)
+                    } else {
+                        None
+                    };
+                    (closed, final_picture.filter(|start| Some(*start) > closed))
+                }
+            };
+            (unclosed, (latest > last_start).then_some((latest, bytes)))
+        })
+        .await
+        .map_err(|error| OcrError::Engine(error.to_string()))?;
+        open_from = unclosed;
+        if let Some((latest, bytes)) = ready {
+            let snapshot = ExtractedStreams {
+                opening_only: true,
+                after_ms: last_start,
+                dir: WorkDir::new()?,
+                streams: vec![stream],
+            };
+            tokio::fs::write(snapshot.path(index), bytes).await?;
+            let codec_name = if codec == ImageCodec::Pgs {
+                "pgs"
+            } else {
+                "dvd_subtitle"
+            };
+            let cues = snapshot.read(tools, index, codec_name, language).await?;
+            last_start = latest;
+            if !cues.is_empty() {
+                prepared.extend(cues);
+                publish(prepared.clone()).await;
+                updates += 1;
+            }
+        }
+        if let (Some((coverage, _)), Some(scanned)) = (progress, scanned) {
+            coverage.fetch_max(
+                scanned.min(open_from.unwrap_or(u64::MAX)),
+                Ordering::Release,
+            );
+        }
+    }
+    Ok(())
+}
+
+/// Read only closed cues from a bounded Matroska or transport stream prefix. Sparse subtitles
+/// can make a time-limited FFmpeg command read all the way to the next cue.
+pub(crate) async fn read_opening_images(
+    tools: &OcrTools,
+    input: &Path,
+    index: i64,
+    codec_name: &str,
+    language: Option<&str>,
+) -> Result<Vec<Cue>, OcrError> {
+    // A high-bitrate container can need tens of MiB before the first
+    // caption's clear packet. Keep this independent of the title's size.
+    const OPENING_PREFIX_BYTES: usize = 48 * 1024 * 1024;
+    let background = tools
+        .background
+        .as_ref()
+        .ok_or_else(|| OcrError::Unavailable("opening captions require a bounded reader".into()))?;
+    let codec = ImageCodec::from_name(codec_name)
+        .ok_or_else(|| OcrError::UnsupportedCodec(codec_name.into()))?;
+    let extension = input
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .map(str::to_ascii_lowercase);
+    let extension = match extension.as_deref() {
+        Some(ext @ ("mkv" | "ts" | "m2ts" | "mts")) => ext,
+        _ => return Ok(Vec::new()),
+    };
+    let scratch = WorkDir::new()?;
+    let prefix = scratch.0.join(format!("opening.{extension}"));
+    background
+        .copy_prefix(input, &prefix, OPENING_PREFIX_BYTES)
+        .await?;
+    let mut extracted = extract(tools, &prefix, &[(index, codec)]).await?;
+    extracted.opening_only = true;
+    extracted.read(tools, index, codec_name, language).await
 }
 
 async fn read(
@@ -1317,8 +1707,17 @@ async fn read(
 
     let dir = work.0.clone();
     let page_opts = opts.clone();
+    let opening_only = source.is_some_and(|s| s.opening_only);
+    let after_ms = source.and_then(|s| s.after_ms);
     let (cues, pages, pictures) = tokio::task::spawn_blocking(move || {
-        render_pages(&extracted, image_codec, &dir, &page_opts)
+        render_pages(
+            &extracted,
+            image_codec,
+            &dir,
+            &page_opts,
+            opening_only,
+            after_ms,
+        )
     })
     .await
     .map_err(|e| OcrError::Engine(format!("page rendering aborted: {e}")))??;
@@ -1849,6 +2248,42 @@ mod tests {
                 cue(5000, 6000, "Later")
             ]
         );
+    }
+
+    #[tokio::test]
+    async fn picture_clock_uses_the_last_complete_video_record() {
+        let work = WorkDir::new().unwrap();
+        let clock = work.0.join("scan.crc");
+        tokio::fs::write(
+            &clock,
+            "#tb 0: 1/1000\n0, 10000, 10300, 40, 184, 0x0\n0, 22000, 22040, 40, 184, 0x1\n0, 96000",
+        )
+        .await
+        .unwrap();
+        assert_eq!(scanned_picture_ms(&clock).await, Some(19_500));
+    }
+
+    #[test]
+    fn picture_preview_flushes_only_the_observed_output_with_safe_args() {
+        for codec in [ImageCodec::VobSub, ImageCodec::Dvb] {
+            let args = preview_extract_args(
+                "/movies/picture.mkv",
+                &[
+                    (2, ImageCodec::Pgs, "/scratch/2.sup".into()),
+                    (3, codec, "/scratch/3.mkv".into()),
+                ],
+                Some(3),
+            );
+            media_core::launch::check(Tool::Ffmpeg, &args).unwrap();
+            assert_eq!(
+                args.iter().filter(|arg| *arg == "-flush_packets").count(),
+                1
+            );
+            assert!(
+                args.join(" ")
+                    .ends_with("-f nut -flush_packets 1 -fs 2097152 /scratch/3.nut")
+            );
+        }
     }
 
     #[test]

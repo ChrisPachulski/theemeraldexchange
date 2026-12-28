@@ -436,13 +436,47 @@ pub struct ImageReader<'a> {
 
 impl<'a> ImageReader<'a> {
     pub async fn open(tools: &'a OcrTools, source: &'a Path, streams: &[SubtitleTrack]) -> Self {
-        let wanted: Vec<(i64, ImageCodec)> = streams
+        let wanted = Self::wanted(streams);
+        Self::from_extraction(tools, source, ocr::extract(tools, source, &wanted).await)
+    }
+
+    pub(crate) async fn open_with_picture_preview<Fut: std::future::Future<Output = ()> + Send>(
+        tools: &'a OcrTools,
+        source: &'a Path,
+        streams: &[SubtitleTrack],
+        track: &SubtitleTrack,
+        coverage: Option<&std::sync::atomic::AtomicU64>,
+        publish: impl FnMut(Vec<crate::subs::Cue>) -> Fut + Send,
+    ) -> Self {
+        let wanted = Self::wanted(streams);
+        let result = ocr::extract_with_picture_preview(
+            tools,
+            source,
+            &wanted,
+            track.index,
+            track.language.as_deref(),
+            coverage,
+            publish,
+        )
+        .await;
+        Self::from_extraction(tools, source, result)
+    }
+
+    fn wanted(streams: &[SubtitleTrack]) -> Vec<(i64, ImageCodec)> {
+        streams
             .iter()
-            .filter_map(|s| Some((s.index, image_codec(s)?)))
-            .collect();
+            .filter_map(|track| Some((track.index, image_codec(track)?)))
+            .collect()
+    }
+
+    fn from_extraction(
+        tools: &'a OcrTools,
+        source: &'a Path,
+        result: Result<ocr::ExtractedStreams, OcrError>,
+    ) -> Self {
         // One stream that cannot be copied fails the shared pass; the others
         // are then read on their own.
-        let shared = match ocr::extract(tools, source, &wanted).await {
+        let shared = match result {
             Ok(streams) => Some(streams),
             Err(e) => {
                 tracing::warn!(path = %source.display(), error = %e, "image subtitles not copied out together");

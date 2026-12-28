@@ -4,6 +4,7 @@ import { rememberShowSubtitle, showTrackMemory, startupSubtitleIndex, usePlaybac
 import {
   findPickedTrack,
   grantSubtitleTracks,
+  isOpeningOcrTrack,
   mergeSubtitleTracks,
   pollSubtitleTracks,
   subtitleLabels,
@@ -175,6 +176,7 @@ export function useSubtitles({
     if (!grant || !subtitlesUrl) return undefined
     pollingRef.current = true
     const stop = pollSubtitleTracks({
+      opening: Boolean(grant.forcedPictureSubtitleLanguages?.length),
       fetchList: (signal) => mediaApi.subtitleTracks(subtitlesUrl, { signal }),
       onList: (update) => {
         if (!update.pending) pollingRef.current = false
@@ -282,14 +284,18 @@ export function useSubtitles({
   }, [tracks])
 
   const status: SubtitleStatus = current?.status ?? 'idle'
-  const ocrCount = offered.filter((track) => track.source === 'ocr').length
+  const ocrCount = offered.filter((track) => track.source === 'ocr' && !isOpeningOcrTrack(track)).length
+  const hasOpeningOcr = offered.some(isOpeningOcrTrack)
   const pictureCount = grant?.pictureSubtitleCount ?? 0
   const picturesUnavailable = pictureCount > ocrCount
   const unpreparedPictures = pictureCount > 0 && ocrCount === 0
-  const activePrepare =
+  const prepareStatus =
     unpreparedPictures && prepareState?.grant === grant && prepareState.accountScope === accountScope
       ? prepareState.status
       : undefined
+  const activePrepare = status === 'idle' && hasOpeningOcr && prepareStatus === 'done'
+    ? 'failed'
+    : prepareStatus
   const canPreparePicture =
     grant != null && pictureKind != null && id != null && subtitlesUrl != null && current != null &&
     unpreparedPictures && activePrepare !== 'done' && activePrepare !== 'disabled' && activePrepare !== 'unavailable'

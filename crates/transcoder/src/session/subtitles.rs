@@ -28,6 +28,129 @@ impl SessionManager {
         crate::subs_manifest::subs_playlist(duration)
     }
 
+    pub async fn enable_native_picture(
+        &self,
+        id: &str,
+        track: &media_core::models::SubtitleTrack,
+    ) -> bool {
+        let (subs, duration, fmp4) = {
+            let guard = self.sessions.lock().await;
+            let Some(s) = guard.get(id) else { return false };
+            if s.start_secs != 0 {
+                return false;
+            }
+            let fmp4 = matches!(
+                &s.plan,
+                TranscodePlan::Transcode {
+                    segment_format: SegmentFormat::Fmp4,
+                    ..
+                }
+            );
+            let Some(duration) = s
+                .duration_secs
+                .filter(|d| crate::vod_manifest::usable_duration(*d as f64))
+            else {
+                return false;
+            };
+            (s.subs.clone(), duration as u64, fmp4)
+        };
+        let mut picture = subs.native_picture.lock().await;
+        if picture.is_some() {
+            return false;
+        }
+        *picture = Some({
+            crate::subs_manifest::NativePicture::new(
+                Offer {
+                    key: crate::subs::prepare::image_key(track.index),
+                    language: track.language.clone(),
+                    title: track.title.clone(),
+                    forced: true,
+                    sdh: false,
+                    source: "ocr",
+                    shifted: false,
+                },
+                duration,
+                fmp4,
+            )
+        });
+        true
+    }
+
+    pub(crate) async fn clear_native_picture(&self, id: &str) {
+        let subs = self.sessions.lock().await.get(id).map(|s| s.subs.clone());
+        if let Some(subs) = subs {
+            *subs.native_picture.lock().await = None;
+        }
+    }
+
+    pub(crate) async fn native_picture_rendition(
+        &self,
+        id: &str,
+    ) -> Option<(String, crate::subs_manifest::SubtitleRendition)> {
+        let subs = self.sessions.lock().await.get(id)?.subs.clone();
+        let picture = subs.native_picture.lock().await;
+        let picture = picture.as_ref()?;
+        Some((picture.key.clone(), picture.rendition.clone()))
+    }
+
+    pub async fn native_picture_playlist(&self, id: &str) -> Option<String> {
+        let (subs, input) = {
+            let guard = self.sessions.lock().await;
+            let s = guard.get(id)?;
+            (s.subs.clone(), s.input_path.clone())
+        };
+        let (key, announced) = {
+            let state = subs.native_picture.lock().await;
+            let picture = state.as_ref()?;
+            (picture.key.clone(), picture.is_announced())
+        };
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(6);
+        let (pending, coverage, manifest) = loop {
+            let coverage = self
+                .image_reads
+                .lock()
+                .unwrap_or_else(|err| err.into_inner())
+                .get(&input)
+                .cloned();
+            let pending = coverage.is_some();
+            let coverage_ms = coverage.map_or(0, |value| value.load(Ordering::Acquire));
+            let manifest = self.cached_subtitles(&input).await.unwrap_or_default();
+            let any_pictures = manifest.offered().any(|track| {
+                track.key == key
+                    || crate::subs::offer::full_key_for_opening_preview(&track.key) == Some(&key)
+            });
+            if announced || !pending || any_pictures || tokio::time::Instant::now() >= deadline {
+                break (pending, coverage_ms, manifest);
+            }
+            tokio::time::sleep(Duration::from_millis(250)).await;
+        };
+        let full = manifest.offered().find(|track| track.key == key);
+        let latest = full.or_else(|| {
+            manifest
+                .offered()
+                .filter_map(|track| {
+                    let (base, version) = crate::subs::offer::opening_preview_version(&track.key)?;
+                    (base == key).then_some((version, track))
+                })
+                .max_by_key(|(version, _)| *version)
+                .map(|(_, track)| track)
+        });
+        let mut picture = subs.native_picture.lock().await;
+        let picture = picture.as_mut()?;
+        picture.append(
+            latest.map(|track| track.vtt.as_str()).unwrap_or(""),
+            coverage,
+            full.is_some() || !pending,
+        );
+        Some(picture.playlist())
+    }
+
+    pub async fn native_picture_segment(&self, id: &str, index: usize) -> Option<Vec<u8>> {
+        let subs = self.sessions.lock().await.get(id)?.subs.clone();
+        let picture = subs.native_picture.lock().await;
+        picture.as_ref()?.segment(index)
+    }
+
     /// The subtitle tracks `id` can serve right now, in the order they became
     /// available, and whether an extraction is still adding to them. `None`
     /// for an unknown session.
@@ -61,7 +184,7 @@ impl SessionManager {
         self.image_reads
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .contains(path)
+            .contains_key(path)
     }
 
     /// Replace how picture subtitles are read during playback.
@@ -336,9 +459,10 @@ impl SessionManager {
         policy: PlayOcrPolicy,
         verify_file: bool,
     ) -> PictureReadOutcome {
+        let coverage = Arc::new(std::sync::atomic::AtomicU64::new(0));
         {
             let mut reads = self.image_reads.lock().unwrap_or_else(|e| e.into_inner());
-            if reads.contains(path) {
+            if reads.contains_key(path) {
                 return PictureReadOutcome::AlreadyRunning;
             }
             {
@@ -351,7 +475,7 @@ impl SessionManager {
             if reads.len() >= MAX_IMAGE_READS {
                 return PictureReadOutcome::Busy;
             }
-            reads.insert(path.to_string());
+            reads.insert(path.to_string(), coverage.clone());
         }
         let guard = ImageRead {
             reads: self.image_reads.clone(),
@@ -386,7 +510,7 @@ impl SessionManager {
             };
             // Dropping the read kills its process, wherever it was.
             tokio::select! {
-                failed = mgr.read_images(path, &unread, &tools, policy.max_file_bytes, verify_file) => {
+                failed = mgr.read_images(path, &unread, &tools, policy.max_file_bytes, verify_file, &coverage) => {
                     if failed {
                         mgr.note_image_retry(path);
                     }
@@ -410,6 +534,7 @@ impl SessionManager {
         tools: &crate::subs::ocr::OcrTools,
         max_file_bytes: Option<u64>,
         verify_file: bool,
+        coverage: &std::sync::atomic::AtomicU64,
     ) -> bool {
         let source = std::path::Path::new(path);
         let Ok(_slot) = self.image_slot.clone().acquire_owned().await else {
@@ -424,7 +549,55 @@ impl SessionManager {
             return false;
         };
         let cache_root = self.subtitle_cache_root();
-        let reader = crate::subs::prepare::ImageReader::open(tools, source, unread).await;
+        let native = self.sessions.lock().await.values().any(|session| {
+            session.input_path == path
+                && session
+                    .subs
+                    .native_picture
+                    .try_lock()
+                    .is_ok_and(|picture| picture.is_some())
+        });
+        let opening_attempt = verify_file && made_from.2 > QUICK_OCR_MAX_BYTES;
+        if opening_attempt && !native {
+            self.prepare_opening_pictures(source, unread, tools, made_from)
+                .await;
+        }
+        let cached = if opening_attempt {
+            self.cached_subtitles(path).await
+        } else {
+            None
+        };
+        let observe = opening_attempt && !cached.as_ref().is_some_and(|m| m.complete);
+        let preview_track = observe
+            .then(|| {
+                unread.iter().find(|track| {
+                    track.forced
+                        && track
+                            .codec
+                            .as_deref()
+                            .map(str::trim)
+                            .and_then(crate::subs::ocr::ImageCodec::from_name)
+                            .is_some()
+                })
+            })
+            .flatten();
+        let reader = match preview_track {
+            Some(track) => {
+                crate::subs::prepare::ImageReader::open_with_picture_preview(
+                    tools,
+                    source,
+                    unread,
+                    track,
+                    native.then_some(coverage),
+                    move |cues| async move {
+                        self.cache_opening_pictures(source, track, cues, made_from)
+                            .await;
+                    },
+                )
+                .await
+            }
+            None => crate::subs::prepare::ImageReader::open(tools, source, unread).await,
+        };
         let mut any_failed = false;
         for stream in unread {
             let (track, failed) = reader.read(stream).await;
@@ -444,6 +617,96 @@ impl SessionManager {
         any_failed
     }
 
+    async fn prepare_opening_pictures(
+        &self,
+        source: &std::path::Path,
+        tracks: &[media_core::models::SubtitleTrack],
+        tools: &crate::subs::ocr::OcrTools,
+        identity: crate::subcache::SourceIdentity,
+    ) {
+        use crate::subs::ocr;
+        let Some((track, codec)) = tracks
+            .iter()
+            .filter(|track| track.forced)
+            .find_map(|track| {
+                let codec = track.codec.as_deref()?.trim();
+                ocr::ImageCodec::from_name(codec)?;
+                Some((track, codec))
+            })
+        else {
+            return;
+        };
+        let Some(key) =
+            crate::subs::offer::opening_ocr_key(&crate::subs::prepare::image_key(track.index))
+        else {
+            return;
+        };
+        let root = self.subtitle_cache_root();
+        if crate::subcache::load_manifest(&root, source)
+            .await
+            .is_some_and(|m| {
+                m.tracks.iter().any(|t| {
+                    crate::subs::offer::full_key_for_opening_preview(&t.key)
+                        == crate::subs::offer::full_key_for_opening_preview(&key)
+                })
+            })
+        {
+            return;
+        }
+        let attempt =
+            ocr::read_opening_images(tools, source, track.index, codec, track.language.as_deref());
+        let Ok(Ok(cues)) = tokio::time::timeout(Duration::from_secs(8), attempt).await else {
+            return;
+        };
+        self.cache_opening_pictures(source, track, cues, identity)
+            .await;
+    }
+
+    async fn cache_opening_pictures(
+        &self,
+        source: &std::path::Path,
+        track: &media_core::models::SubtitleTrack,
+        cues: Vec<crate::subs::Cue>,
+        identity: crate::subcache::SourceIdentity,
+    ) {
+        use crate::subs::{Manifest, PreparedTrack, SyncVerdict, TrackSource, vtt};
+        if cues.is_empty() {
+            return;
+        }
+        let Some(key) =
+            crate::subs::offer::opening_ocr_key(&crate::subs::prepare::image_key(track.index))
+        else {
+            return;
+        };
+        let key = format!(
+            "{key}-r{}",
+            cues.iter().map(|cue| cue.end_ms).max().unwrap_or(0)
+        );
+        let opening = PreparedTrack {
+            key,
+            source: TrackSource::Ocr { index: track.index },
+            language: track.language.clone(),
+            title: track.title.clone(),
+            forced: track.forced,
+            sdh: crate::subs::embedded::title_marks_sdh(track.title.as_deref()),
+            sync: SyncVerdict::Unchecked {
+                reason: "source timestamps".into(),
+            },
+            cues: cues.len(),
+            vtt: vtt::write(&cues),
+        };
+        crate::subcache::merge_manifest(
+            &self.subtitle_cache_root(),
+            source,
+            Manifest {
+                tracks: vec![opening],
+                ..Manifest::default()
+            },
+            identity,
+        )
+        .await;
+    }
+
     /// The file of the ready subtitle track `key` of session `id`. `None` for
     /// an unknown session, a malformed key, or a track that is not ready:
     /// only names this session itself published resolve to a path.
@@ -454,9 +717,7 @@ impl SessionManager {
         let guard = self.sessions.lock().await;
         let s = guard.get(id)?;
         s.subs
-            .ready()
-            .iter()
-            .any(|o| o.key == key)
+            .has_key(key)
             .then(|| s.dir.join(track_file_name(key)))
     }
 

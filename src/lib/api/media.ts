@@ -323,6 +323,7 @@ export type PlaybackGrant = {
   videoCopied?: boolean
   watchEpoch?: number
   pictureSubtitleCount?: number
+  forcedPictureSubtitleLanguages?: Array<string | null>
   /** Absolute, token-bearing stream/manifest URL. */
   url: string
   durationSecs: number | null
@@ -803,6 +804,7 @@ type RawPlaybackGrant = {
   videoCopied?: boolean
   watchEpoch?: number
   pictureSubtitleCount?: number
+  forcedPictureSubtitleLanguages?: unknown
   url: string
   durationSecs: number | null
   heartbeatUrl?: string | null
@@ -854,16 +856,54 @@ export function absolutizeSubtitleTracks(
   return out
 }
 
+const MAX_FORCED_PICTURE_SUBTITLE_LANGUAGES = 32
+const ISO_SUBTITLE_LANGUAGE = /^[a-z]{2,3}(?:-[a-z0-9]{2,8}){0,3}$/
+
+function parseForcedPictureSubtitleLanguages(raw: unknown): Array<string | null> | undefined {
+  if (!Array.isArray(raw)) return undefined
+  const out: Array<string | null> = []
+  const seen = new Set<string | null>()
+  for (const entry of raw) {
+    if (out.length >= MAX_FORCED_PICTURE_SUBTITLE_LANGUAGES) break
+    let value: string | null
+    if (entry === null) {
+      value = null
+    } else if (typeof entry === 'string') {
+      const normalized = entry.trim().toLowerCase()
+      if (
+        !normalized ||
+        normalized.length > 32 ||
+        normalized === 'und' ||
+        normalized.startsWith('und-') ||
+        !ISO_SUBTITLE_LANGUAGE.test(normalized)
+      ) {
+        continue
+      }
+      value = normalized
+    } else {
+      continue
+    }
+    if (seen.has(value)) continue
+    seen.add(value)
+    out.push(value)
+  }
+  return out.length > 0 ? out : undefined
+}
+
 // The grant's url/heartbeatUrl are returned root-relative; resolve them through
 // apiUrl so the <video>/hls.js element loads them from the API origin (which in
 // prod is a different host than the SPA). The embedded ?t= token is preserved.
 function absolutizeGrant(g: RawPlaybackGrant): PlaybackGrant {
+  const forcedPictureSubtitleLanguages = parseForcedPictureSubtitleLanguages(
+    g.forcedPictureSubtitleLanguages,
+  )
   return {
     delivery: g.delivery,
     ...(g.delivery === 'hls' && g.videoCopied === true && { videoCopied: true }),
     ...(g.watchEpoch != null && Number.isSafeInteger(g.watchEpoch) && g.watchEpoch > 0 && { watchEpoch: g.watchEpoch }),
     ...(g.pictureSubtitleCount != null && Number.isSafeInteger(g.pictureSubtitleCount) && g.pictureSubtitleCount > 0
       && { pictureSubtitleCount: g.pictureSubtitleCount }),
+    ...(forcedPictureSubtitleLanguages && { forcedPictureSubtitleLanguages }),
     url: g.url.startsWith('/') ? apiUrl(g.url) : g.url,
     durationSecs: g.durationSecs ?? null,
     heartbeatUrl: g.heartbeatUrl

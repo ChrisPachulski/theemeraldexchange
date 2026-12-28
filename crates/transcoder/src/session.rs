@@ -109,6 +109,7 @@ fn track_file_name(key: &str) -> String {
 #[derive(Debug, Default)]
 pub(crate) struct SessionSubs {
     ready: std::sync::Mutex<Vec<Offer>>,
+    native_picture: Mutex<Option<crate::subs_manifest::NativePicture>>,
     /// An extraction for this session is still running.
     pending: std::sync::atomic::AtomicBool,
 }
@@ -116,7 +117,17 @@ pub(crate) struct SessionSubs {
 impl SessionSubs {
     fn ready(&self) -> Vec<Offer> {
         let ready = self.ready.lock().unwrap_or_else(|e| e.into_inner()).clone();
-        crate::subs::offer::in_household_order(ready)
+        crate::subs::offer::in_household_order(crate::subs::offer::without_superseded_previews(
+            ready,
+        ))
+    }
+
+    fn has_key(&self, key: &str) -> bool {
+        self.ready
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .any(|o| o.key == key)
     }
 
     fn add(&self, offer: Offer) {
@@ -303,9 +314,11 @@ enum ReadTurn {
     Stop,
 }
 
+type ImageReads = Arc<std::sync::Mutex<HashMap<String, Arc<std::sync::atomic::AtomicU64>>>>;
+
 /// A file's entry in `image_reads`, removed however its reading ends.
 struct ImageRead {
-    reads: Arc<std::sync::Mutex<std::collections::HashSet<String>>>,
+    reads: ImageReads,
     path: String,
 }
 
@@ -1550,7 +1563,7 @@ pub struct SessionManager {
     /// First-play reading of image subtitles: one file at a time, and the
     /// files running or waiting (see [`Self::spawn_image_subtitles`]).
     image_slot: Arc<tokio::sync::Semaphore>,
-    image_reads: Arc<std::sync::Mutex<std::collections::HashSet<String>>>,
+    image_reads: ImageReads,
     /// When a viewer without a session last asked for a file's tracks, keyed
     /// per `(path, principal_sub)` (`None` in unverified dev mode).
     image_asked: Arc<std::sync::Mutex<DirectViewerTimes>>,
@@ -1601,7 +1614,7 @@ impl SessionManager {
             quick_subs: Arc::new(std::sync::Mutex::new(std::collections::HashSet::new())),
             quick_tried: Arc::new(std::sync::Mutex::new(HashMap::new())),
             image_slot: Arc::new(tokio::sync::Semaphore::new(1)),
-            image_reads: Arc::new(std::sync::Mutex::new(std::collections::HashSet::new())),
+            image_reads: Arc::default(),
             image_asked: Arc::new(std::sync::Mutex::new(HashMap::new())),
             image_retry: Arc::new(std::sync::Mutex::new(HashMap::new())),
             play_ocr: PlayOcrPolicy::from_setting(

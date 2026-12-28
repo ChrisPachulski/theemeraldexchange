@@ -36,14 +36,105 @@ describe('grantSubtitleTracks', () => {
     expect(grantSubtitleTracks({ subtitle: null })).toEqual([])
     expect(grantSubtitleTracks(null)).toEqual([])
   })
+
+  it('keeps an opening OCR preview alone, and drops it if its matching full track is also in the grant', () => {
+    const preview = track('opening-ocr-0', { source: 'ocr' })
+    const full = track('ocr-0', { source: 'ocr' })
+    expect(grantSubtitleTracks({ subtitles: [preview], subtitle: null })).toEqual([preview])
+    expect(grantSubtitleTracks({ subtitles: [preview, full], subtitle: null })).toEqual([full])
+  })
 })
 
 describe('mergeSubtitleTracks', () => {
+  it('updates a selected partial track while ignoring a stale poll', () => {
+    const first = track('opening-ocr-4-r15000', { source: 'ocr' })
+    const next = track('opening-ocr-4-r19000', { source: 'ocr' })
+    const complete = track('ocr-4', { source: 'ocr' })
+    expect(mergeSubtitleTracks([first], [next])).toEqual([next])
+    expect(mergeSubtitleTracks([next], [first])).toEqual([next])
+    expect(findPickedTrack([next], first)).toBe(next)
+    expect(mergeSubtitleTracks([next], [complete])).toEqual([complete])
+  })
+
   it('takes the server order, keeps known tracks as they are, and never drops one', () => {
     const known = [track('emb-3'), track('emb-2')]
     const merged = mergeSubtitleTracks(known, [track('emb-1'), track('emb-2', { url: 'http://api.test/new' })])
     expect(merged.map((t) => t.key)).toEqual(['emb-1', 'emb-2', 'emb-3'])
     expect(merged[1]).toBe(known[1])
+  })
+
+  it('keeps an opening OCR preview until its matching full track arrives, then removes it', () => {
+    const preview0 = track('opening-ocr-0', { source: 'ocr' })
+    const preview12 = track('opening-ocr-12', { source: 'ocr' })
+    const keptOnEmpty = mergeSubtitleTracks([preview0], [])
+    expect(keptOnEmpty).toEqual([preview0])
+    expect(keptOnEmpty[0]).toBe(preview0)
+
+    const keptOnSame = mergeSubtitleTracks([preview0], [track('opening-ocr-0', { source: 'ocr', url: 'http://api.test/new' })])
+    expect(keptOnSame[0]).toBe(preview0)
+
+    const replaced = mergeSubtitleTracks([preview0, preview12], [track('ocr-0', { source: 'ocr' })])
+    expect(replaced.map((t) => t.key)).toEqual(['ocr-0', 'opening-ocr-12'])
+    expect(replaced[1]).toBe(preview12)
+
+    const finished = mergeSubtitleTracks(replaced, [track('ocr-0', { source: 'ocr' }), track('ocr-12', { source: 'ocr' })])
+    expect(finished.map((t) => t.key)).toEqual(['ocr-0', 'ocr-12'])
+    expect(finished[0]).toBe(replaced[0])
+  })
+
+  it('replaces only the matching preview among multiple same-language tracks and retains ordinary tracks', () => {
+    const embedded = track('emb-1', { language: 'eng' })
+    const preview2 = track('opening-ocr-2', { language: 'eng', source: 'ocr' })
+    const preview5 = track('opening-ocr-5', { language: 'eng', source: 'ocr' })
+    const merged = mergeSubtitleTracks(
+      [embedded, preview2, preview5],
+      [track('emb-1', { language: 'eng', url: 'http://api.test/new' }), track('ocr-2', { language: 'eng', source: 'ocr' })],
+    )
+    expect(merged.map((t) => t.key)).toEqual(['emb-1', 'ocr-2', 'opening-ocr-5'])
+    expect(merged[0]).toBe(embedded)
+    expect(merged[2]).toBe(preview5)
+  })
+
+  it('drops a superseded preview listed beside its full track and ignores a stale preview after full arrived', () => {
+    const full = track('ocr-2', { source: 'ocr' })
+    const both = mergeSubtitleTracks([], [track('opening-ocr-2', { source: 'ocr' }), full])
+    expect(both).toEqual([full])
+
+    const stale = mergeSubtitleTracks([full], [track('opening-ocr-2', { source: 'ocr' })])
+    expect(stale).toEqual([full])
+    expect(stale[0]).toBe(full)
+  })
+
+  it('ignores non-ocr sources and arbitrary keys that do not match the exact preview/full syntax', () => {
+    const nonOcrPreview = track('opening-ocr-2', { source: 'embedded' })
+    const malformed = [
+      track('opening-ocr-', { source: 'ocr' }),
+      track('opening-ocr--2', { source: 'ocr' }),
+      track('opening-ocr-+2', { source: 'ocr' }),
+      track('opening-ocr-2a', { source: 'ocr' }),
+      track('x-opening-ocr-2', { source: 'ocr' }),
+    ]
+    const merged = mergeSubtitleTracks([nonOcrPreview, ...malformed], [track('ocr-2', { source: 'ocr' })])
+    expect(merged.map((t) => t.key)).toEqual([
+      'ocr-2',
+      'opening-ocr-2',
+      'opening-ocr-',
+      'opening-ocr--2',
+      'opening-ocr-+2',
+      'opening-ocr-2a',
+      'x-opening-ocr-2',
+    ])
+
+    const realPreview = track('opening-ocr-2', { source: 'ocr' })
+    const nonMatchingFulls = [
+      track('ocr-2', { source: 'embedded' }),
+      track('ocr-2a', { source: 'ocr' }),
+      track('ocr--2', { source: 'ocr' }),
+      track('x-ocr-2', { source: 'ocr' }),
+    ]
+    const kept = mergeSubtitleTracks([realPreview], nonMatchingFulls)
+    expect(kept.map((t) => t.key)).toEqual(['ocr-2', 'ocr-2a', 'ocr--2', 'x-ocr-2', 'opening-ocr-2'])
+    expect(kept[kept.length - 1]).toBe(realPreview)
   })
 })
 
@@ -55,6 +146,37 @@ describe('findPickedTrack', () => {
     expect(findPickedTrack(list, track('legacy', { forced: true }))?.key).toBe('c')
     expect(findPickedTrack(list, track('legacy', { language: 'fr' }))).toBeNull()
     expect(findPickedTrack(list, track('legacy', { language: null }))).toBeNull()
+  })
+
+  it('prefers the matching full OCR track when the viewer picked its preview, even among same-language tracks', () => {
+    const preview2 = track('opening-ocr-2', { language: 'eng', source: 'ocr' })
+    const preview5 = track('opening-ocr-5', { language: 'eng', source: 'ocr' })
+    const emb = track('emb-1', { language: 'eng' })
+    const full1 = track('ocr-1', { language: 'eng', source: 'ocr' })
+    const full2 = track('ocr-2', { language: 'eng', source: 'ocr' })
+
+    // Still on preview before full arrives
+    expect(findPickedTrack([emb, preview2, preview5], preview2)?.key).toBe('opening-ocr-2')
+    // Switches to matching full over earlier same-language embedded and OCR tracks
+    expect(findPickedTrack([emb, full1, full2, preview5], preview2)?.key).toBe('ocr-2')
+    // Prefers matching full even if preview is still present in the list
+    expect(findPickedTrack([preview2, full2], preview2)?.key).toBe('ocr-2')
+    // Works when source is omitted on a minimal SubtitlePick
+    const minimalPick = { key: 'opening-ocr-2', language: 'eng', forced: false, sdh: false }
+    expect(findPickedTrack([emb, full1, full2], minimalPick)?.key).toBe('ocr-2')
+  })
+
+  it('does not upgrade non-ocr or malformed preview picks to a full track', () => {
+    const emb = track('emb-1', { language: 'eng' })
+    const full2 = track('ocr-2', { language: 'eng', source: 'ocr' })
+    const nonOcrFull2 = track('ocr-2', { language: 'eng', source: 'embedded' })
+    const ocrPreview2 = track('opening-ocr-2', { language: 'eng', source: 'ocr' })
+    const nonOcrPreview2 = track('opening-ocr-2', { language: 'eng', source: 'embedded' })
+
+    expect(findPickedTrack([emb, full2], nonOcrPreview2)?.key).toBe('emb-1')
+    expect(findPickedTrack([emb, nonOcrFull2], ocrPreview2)?.key).toBe('emb-1')
+    expect(findPickedTrack([ocrPreview2, nonOcrFull2], ocrPreview2)?.key).toBe('opening-ocr-2')
+    expect(findPickedTrack([emb, full2], track('opening-ocr-2a', { language: 'eng', source: 'ocr' }))?.key).toBe('emb-1')
   })
 })
 
@@ -92,9 +214,39 @@ describe('subtitleLabels', () => {
       { name: 'English', origin: 'Auto-generated' },
     ])
   })
+
+  it('labels valid OCR opening previews without changing full OCR or non-matching labels', () => {
+    expect(
+      subtitleLabels([
+        track('opening-ocr-2', { source: 'ocr' }),
+        track('opening-ocr-5', { source: 'ocr' }),
+        track('ocr-2', { source: 'ocr' }),
+        track('opening-ocr-2', { source: 'embedded' }),
+        track('opening-ocr-foo', { source: 'ocr' }),
+      ]),
+    ).toEqual([
+      { name: 'English', origin: 'Opening captions' },
+      { name: 'English 2', origin: 'Opening captions' },
+      { name: 'English', origin: 'Read from images' },
+      { name: 'English', origin: null },
+      { name: 'English 2', origin: 'Read from images' },
+    ])
+  })
 })
 
 describe('pollSubtitleTracks', () => {
+  it('checks once a second for thirty seconds even when an unrelated track is available', async () => {
+    const fetchList = vi.fn().mockResolvedValue({ tracks: [track('emb-1')], pending: true })
+    const stop = pollSubtitleTracks({ fetchList, onList: vi.fn(), opening: true })
+    await vi.advanceTimersByTimeAsync(30_000)
+    expect(fetchList).toHaveBeenCalledTimes(31)
+    await vi.advanceTimersByTimeAsync(999)
+    expect(fetchList).toHaveBeenCalledTimes(31)
+    await vi.advanceTimersByTimeAsync(1)
+    expect(fetchList).toHaveBeenCalledTimes(32)
+    stop()
+  })
+
   beforeEach(() => vi.useFakeTimers())
   afterEach(() => vi.useRealTimers())
   const none = { tracks: [], pending: false }
@@ -112,6 +264,31 @@ describe('pollSubtitleTracks', () => {
     await vi.advanceTimersByTimeAsync(3_600_000)
     expect(fetchList).toHaveBeenCalledTimes(1)
     expect(onList).toHaveBeenCalledExactlyOnceWith(none)
+  })
+
+  it('delivers an opening preview while pending, then replaces it with the full track when ready', async () => {
+    const preview = track('opening-ocr-2', { source: 'ocr' })
+    const full = track('ocr-2', { source: 'ocr' })
+    const fetchList = vi
+      .fn()
+      .mockResolvedValueOnce({ tracks: [preview], pending: true })
+      .mockResolvedValueOnce({ tracks: [full], pending: false })
+    let known: PlaybackSubtitleTrack[] = []
+    const updates: Array<{ keys: string[]; pending: boolean }> = []
+    pollSubtitleTracks({
+      fetchList,
+      onList: (update) => {
+        known = mergeSubtitleTracks(known, update.tracks)
+        updates.push({ keys: known.map((t) => t.key), pending: update.pending })
+      },
+    })
+    await vi.advanceTimersByTimeAsync(2_000)
+    expect(fetchList).toHaveBeenCalledTimes(2)
+    expect(updates).toEqual([
+      { keys: ['opening-ocr-2'], pending: true },
+      { keys: ['ocr-2'], pending: false },
+    ])
+    expect(findPickedTrack(known, preview)?.key).toBe('ocr-2')
   })
 
   it('is bounded while the server stays pending, and marks the end exhausted', async () => {

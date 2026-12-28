@@ -172,7 +172,12 @@ impl SessionManager {
                 crate::codec_string::variant_codecs(&s.plan, &s.audio_tracks),
             )
         };
-        let subtitles = Self::advertisable_subtitles(subtitle).await;
+        let mut subtitles = Self::advertisable_subtitles(subtitle).await;
+        if let Some((key, picture)) = self.native_picture_rendition(id).await {
+            let complete = crate::subs_manifest::track_playlist_name(&key);
+            subtitles.retain(|track| track.uri != complete);
+            subtitles.push(picture);
+        }
         // The I-frame rendition is real here (re-encode ⇒ the thumbnail pass runs
         // on the same gate). Alternate audio joins it when the flag is on.
         Some(crate::codec_string::with_codecs(
@@ -191,6 +196,8 @@ impl SessionManager {
     /// So it does for an HDR copy whose video cannot be declared in full.
     /// Served to NATIVE clients only; web keeps the EVENT playlist + `<track>`.
     pub async fn native_master(&self, id: &str) -> Option<String> {
+        let native_picture = self.native_picture_rendition(id).await;
+        let has_native_picture = native_picture.is_some();
         let (subtitle, audio, bandwidth_bps, codecs, hdr_copy) = {
             let guard = self.sessions.lock().await;
             let s = guard.get(id)?;
@@ -199,7 +206,7 @@ impl SessionManager {
             let audio = s.alt_audio_renditions();
             // No rendition group to advertise ⇒ no master; fall through to the
             // plain media playlist (unchanged serving path).
-            if !has_subtitles && audio.is_empty() {
+            if !has_subtitles && audio.is_empty() && !has_native_picture {
                 return None;
             }
             // An HDR copy gets a master only with its video declared.
@@ -243,7 +250,12 @@ impl SessionManager {
                 hdr_copy,
             )
         };
-        let subtitles = Self::advertisable_subtitles(subtitle).await;
+        let mut subtitles = Self::advertisable_subtitles(subtitle).await;
+        if let Some((key, picture)) = native_picture {
+            let complete = crate::subs_manifest::track_playlist_name(&key);
+            subtitles.retain(|track| track.uri != complete);
+            subtitles.push(picture);
+        }
         // Subtitles that are not extracted yet leave nothing to advertise:
         // same fall-through as a session that never had any.
         if subtitles.is_empty() && audio.is_empty() {
@@ -252,7 +264,9 @@ impl SessionManager {
         // The master's variant points at media.m3u8, which serves vod_manifest —
         // only advertise the master when that will actually resolve. No I-frame
         // rendition: this path has no thumbnail pass (copy-remux / trick-play off).
-        self.vod_manifest(id).await?;
+        if self.vod_manifest(id).await.is_none() && !has_native_picture {
+            return None;
+        }
         let master = crate::trickplay::master(bandwidth_bps, None, false, &subtitles, &audio);
         let Some((variant, input, audio_codecs, dolby_vision)) = hdr_copy else {
             return Some(crate::codec_string::with_codecs(master, codecs.as_deref()));
@@ -288,6 +302,11 @@ impl SessionManager {
         loop {
             let mut ready = Vec::new();
             for offer in subs.ready() {
+                // Native HLS clients can keep the initial master for the whole
+                // title. Only the web track list can replace an opening track.
+                if crate::subs::offer::full_key_for_opening_preview(&offer.key).is_some() {
+                    continue;
+                }
                 if tokio::fs::try_exists(dir.join(track_file_name(&offer.key)))
                     .await
                     .unwrap_or(false)
@@ -309,5 +328,49 @@ impl SessionManager {
             tokio::time::sleep(MASTER_SUBTITLE_POLL).await;
             waited += MASTER_SUBTITLE_POLL;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn native_master_advertises_the_full_track_once_it_is_ready() {
+        let directory = tempfile::tempdir().unwrap();
+        let subs = Arc::new(SessionSubs::default());
+        let mut track = Offer {
+            key: "opening-ocr-3".into(),
+            language: Some("eng".into()),
+            title: None,
+            forced: true,
+            sdh: false,
+            source: "ocr",
+            shifted: false,
+        };
+        std::fs::write(
+            directory.path().join(track_file_name(&track.key)),
+            "WEBVTT\n",
+        )
+        .unwrap();
+        subs.add(track.clone());
+        let input = || (None, subs.clone(), directory.path().to_owned());
+        assert!(
+            SessionManager::advertisable_subtitles(input())
+                .await
+                .is_empty()
+        );
+
+        track.key = "ocr-3".into();
+        std::fs::write(
+            directory.path().join(track_file_name(&track.key)),
+            "WEBVTT\n",
+        )
+        .unwrap();
+        subs.add(track);
+        assert_eq!(
+            SessionManager::advertisable_subtitles(input()).await.len(),
+            1
+        );
     }
 }

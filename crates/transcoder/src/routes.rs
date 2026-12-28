@@ -1212,14 +1212,45 @@ async fn grant(
         .await
     {
         Ok(session_id) => {
-            state
-                .sessions
-                .spawn_image_subtitles(
-                    &source_path,
-                    &probed_subtitles,
-                    state.subtitle_tools.ocr.as_ref(),
-                )
-                .await;
+            let native_picture = if caps.native_hls && start_secs == 0 {
+                crate::subs::prepare::image_streams_at_play(&probed_subtitles)
+                    .into_iter()
+                    .find(|track| track.forced)
+            } else {
+                None
+            };
+            if let Some(track) = native_picture {
+                let installed = state
+                    .sessions
+                    .enable_native_picture(&session_id, &track)
+                    .await;
+                let outcome = state
+                    .sessions
+                    .request_image_subtitles(
+                        &source_path,
+                        &probed_subtitles,
+                        state.subtitle_tools.ocr.as_ref(),
+                        claims.as_ref().map(|Extension(c)| c),
+                    )
+                    .await;
+                if installed
+                    && !matches!(
+                        outcome,
+                        PictureReadOutcome::Started | PictureReadOutcome::AlreadyRunning
+                    )
+                {
+                    state.sessions.clear_native_picture(&session_id).await;
+                }
+            } else {
+                state
+                    .sessions
+                    .spawn_image_subtitles(
+                        &source_path,
+                        &probed_subtitles,
+                        state.subtitle_tools.ocr.as_ref(),
+                    )
+                    .await;
+            }
             // Served from the pre-encode store (no ffmpeg, no slot)? Counted
             // either way so the share of pre-encoded plays is measurable.
             let preencoded = state.sessions.is_preencoded(&session_id).await;
@@ -1486,9 +1517,31 @@ async fn session_segment(
     // flag; the I-frame rendition stays flag-gated with the master that
     // advertises it.
     if segment == crate::trickplay::MEDIA_PLAYLIST_NAME {
-        return match state.sessions.vod_manifest(&id).await {
+        if let Some(body) = state.sessions.vod_manifest(&id).await {
+            return m3u8_response(body);
+        }
+        if state.sessions.native_picture_rendition(&id).await.is_some()
+            && let Some(Ok(bytes)) = state.sessions.media_playlist(&id).await
+            && let Ok(body) = String::from_utf8(bytes)
+        {
+            return m3u8_response(body.replacen(
+                "#EXTM3U\n",
+                "#EXTM3U\n#EXT-X-START:TIME-OFFSET=0,PRECISE=YES\n",
+                1,
+            ));
+        }
+        return session_not_found();
+    }
+    if segment == crate::subs_manifest::NATIVE_PICTURE_PLAYLIST {
+        return match state.sessions.native_picture_playlist(&id).await {
             Some(body) => m3u8_response(body),
-            None => session_not_found(),
+            None => subtitle_not_found(),
+        };
+    }
+    if let Some(index) = crate::subs_manifest::native_picture_segment(&segment) {
+        return match state.sessions.native_picture_segment(&id, index).await {
+            Some(body) => vtt_response(body, "private, max-age=31536000, immutable"),
+            None => subtitle_not_found(),
         };
     }
     // The subtitle media playlist referenced by the masters' subs group.
