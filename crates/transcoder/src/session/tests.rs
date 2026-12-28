@@ -4245,6 +4245,37 @@ async fn dolby_vision_copy_master_declares_its_hdr10_base_and_its_record() {
 }
 
 #[tokio::test]
+async fn dolby_vision_copy_uses_complete_subtitles_instead_of_growing_picture_track() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (mgr, src) = manager_with_header_probe(&tmp, DOLBY_VISION_HEADER).await;
+    let mut opts = dolby_vision_copy(&src, 1, 8);
+    let sidecar = opts.subtitle.take().unwrap();
+    let id = mgr.start(opts).await.unwrap();
+    let picture = media_core::models::SubtitleTrack {
+        index: 3,
+        codec: Some("hdmv_pgs_subtitle".into()),
+        language: Some("eng".into()),
+        title: None,
+        forced: true,
+    };
+
+    assert!(!mgr.enable_native_picture(&id, &picture).await);
+    assert!(mgr.native_picture_rendition(&id).await.is_none());
+    assert!(mgr.vod_manifest(&id).await.is_some());
+
+    let mut opts = dolby_vision_copy(&src, 1, 9);
+    opts.subtitle = Some(sidecar);
+    let (prepared, master) = started_master(&mgr, opts).await;
+    let master = master.expect("a complete subtitle still gets a Dolby Vision master");
+    assert!(master.contains("subs.m3u8"), "{master}");
+    assert!(master.contains("SUPPLEMENTAL-CODECS"), "{master}");
+    assert!(!master.contains("native-picture.m3u8"), "{master}");
+
+    mgr.stop(&id).await;
+    mgr.stop(&prepared).await;
+}
+
+#[tokio::test]
 async fn hdr_master_switched_off_serves_an_hdr_copy_without_a_master() {
     let tmp = tempfile::tempdir().unwrap();
     let (mgr, src) = manager_with_header_probe(&tmp, HDR10_HEADER).await;
@@ -5657,6 +5688,27 @@ async fn hevc_crash_respawn_appends_to_the_fmp4_timeline() {
         "{m}"
     );
     kill_child(&mut child, &id).await;
+    mgr.stop(&id).await;
+}
+
+#[tokio::test]
+async fn trickplay_master_omits_variant_without_a_native_vod_playlist() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mgr = manager_with_stub(&tmp, write_stub(tmp.path(), "run"));
+    let id = mgr
+        .start(StartOpts {
+            duration_secs: Some(600),
+            ..encode_opts_id("/lib/h264.mkv", 8)
+        })
+        .await
+        .unwrap();
+
+    assert!(mgr.vod_manifest(&id).await.is_some());
+    assert!(mgr.trickplay_master(&id).await.is_some());
+    mgr.sessions.lock().await.get_mut(&id).unwrap().on_grid = false;
+    assert!(mgr.vod_manifest(&id).await.is_none());
+    assert!(mgr.trickplay_master(&id).await.is_none());
+
     mgr.stop(&id).await;
 }
 

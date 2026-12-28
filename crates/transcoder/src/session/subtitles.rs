@@ -38,6 +38,13 @@ impl SessionManager {
         let (subs, duration, fmp4, resume, uses_title_playlist) = {
             let guard = self.sessions.lock().await;
             let Some(s) = guard.get(id) else { return false };
+            // AVPlayer can hold a copied Dolby Vision title at zero when
+            // its complete video playlist advertises a still-growing forced
+            // picture track. Let OCR finish as usual and offer the complete
+            // track through the prepared subtitle path instead.
+            if s.plan.copied_dolby_vision().is_some() {
+                return false;
+            }
             let fmp4 = matches!(
                 &s.plan,
                 TranscodePlan::Transcode {

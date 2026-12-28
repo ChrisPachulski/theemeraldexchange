@@ -153,7 +153,14 @@ impl SessionManager {
         let (bandwidth_bps, subtitle, audio, codecs) = {
             let guard = self.sessions.lock().await;
             let s = guard.get(id)?;
-            if !s.plan.reencodes_video() || s.duration_secs.filter(|d| *d > 0).is_none() {
+            // The master's video child is synthesized only for on-grid sessions.
+            // Off-grid starts use the growing media playlist instead.
+            if !s.plan.reencodes_video()
+                || !s.on_grid
+                || !s
+                    .duration_secs
+                    .is_some_and(|d| crate::vod_manifest::usable_duration(d as f64))
+            {
                 return None;
             }
             // Advertise the source's average bitrate as the variant BANDWIDTH (a
