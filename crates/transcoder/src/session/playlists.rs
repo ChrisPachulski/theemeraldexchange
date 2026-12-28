@@ -153,10 +153,11 @@ impl SessionManager {
         let (bandwidth_bps, subtitle, audio, codecs) = {
             let guard = self.sessions.lock().await;
             let s = guard.get(id)?;
-            // The master's video child is synthesized only for on-grid sessions.
-            // Off-grid starts use the growing media playlist instead.
+            // The video child is either a finished pre-encode or is
+            // synthesized for an on-grid live transcode. Off-grid live
+            // transcodes keep their growing media playlist instead.
             if !s.plan.reencodes_video()
-                || !s.on_grid
+                || (!s.on_grid && !s.is_preencoded())
                 || !s
                     .duration_secs
                     .is_some_and(|d| crate::vod_manifest::usable_duration(d as f64))
