@@ -1008,13 +1008,21 @@ fn output_args(stream_index: i64, codec: ImageCodec, out: &Path) -> Vec<String> 
     args
 }
 
-/// The arguments of [`extract`]: every listed stream into its own file.
-pub(crate) fn extract_args(input: &str, outputs: &[(i64, ImageCodec, PathBuf)]) -> Vec<String> {
+fn picture_input_args(input: &str, seek: Option<u64>) -> Vec<String> {
     let mut args = ["-hide_banner", "-nostdin", "-v", "error", "-y"]
         .map(String::from)
         .to_vec();
     args.extend(media_core::local_input::LOCAL_INPUT.map(String::from));
+    if let Some(seconds) = seek {
+        args.extend(["-ss".into(), seconds.to_string()]);
+    }
     args.extend(["-i".into(), launch::file_arg(input)]);
+    args
+}
+
+/// The arguments of [`extract`]: every listed stream into its own file.
+pub(crate) fn extract_args(input: &str, outputs: &[(i64, ImageCodec, PathBuf)]) -> Vec<String> {
+    let mut args = picture_input_args(input, None);
     for (index, codec, out) in outputs {
         args.extend(output_args(*index, *codec, out));
     }
@@ -1645,16 +1653,7 @@ pub(crate) async fn read_resume_images(
         streams: vec![(index, codec)],
     };
     let file = snapshot.path(index);
-    let mut args = ["-hide_banner", "-nostdin", "-v", "error", "-y"]
-        .map(String::from)
-        .to_vec();
-    args.extend(media_core::local_input::LOCAL_INPUT.map(String::from));
-    args.extend([
-        "-ss".into(),
-        start_secs.to_string(),
-        "-i".into(),
-        launch::file_arg(&input.to_string_lossy()),
-    ]);
+    let mut args = picture_input_args(&input.to_string_lossy(), Some(start_secs));
     let mut subtitle = output_args(index, codec, &file);
     subtitle.splice(
         subtitle.len() - 1..subtitle.len() - 1,

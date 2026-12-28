@@ -98,6 +98,33 @@ impl SessionManager {
         Some((picture.key.clone(), picture.rendition.clone()))
     }
 
+    fn native_ocr_is_yielding_to_load(&self) -> bool {
+        self.play_ocr
+            .and_then(PlayOcrPolicy::on_demand)
+            .is_some_and(|policy| {
+                crate::subs::background::load().is_some_and(|load| load >= policy.rules.max_load)
+            })
+    }
+
+    /// An optional, cold rendition cannot be allowed to hold video startup
+    /// when the OCR worker must yield to server load.
+    pub(super) async fn native_picture_for_master(
+        &self,
+        id: &str,
+    ) -> Option<(String, crate::subs_manifest::SubtitleRendition)> {
+        let subs = self.sessions.lock().await.get(id)?.subs.clone();
+        let mut picture = subs.native_picture.lock().await;
+        let picture = picture.as_mut()?;
+        if !picture.master_advertised
+            && picture.resume_window.is_none()
+            && self.native_ocr_is_yielding_to_load()
+        {
+            return None;
+        }
+        picture.master_advertised = true;
+        Some((picture.key.clone(), picture.rendition.clone()))
+    }
+
     pub async fn native_picture_playlist(&self, id: &str) -> Option<String> {
         let (subs, input) = {
             let guard = self.sessions.lock().await;
@@ -182,10 +209,14 @@ impl SessionManager {
                 .to_owned()
         };
         let window_coverage = picture.resume_window.as_ref().map_or(0, |(_, ms)| *ms);
+        let no_caption_progress = !picture.is_announced()
+            && coverage == 0
+            && vtt.is_empty()
+            && self.native_ocr_is_yielding_to_load();
         picture.append(
             &vtt,
             coverage.max(window_coverage),
-            full.is_some() || !pending,
+            full.is_some() || !pending || no_caption_progress,
         );
         Some(picture.playlist())
     }

@@ -173,7 +173,7 @@ impl SessionManager {
             )
         };
         let mut subtitles = Self::advertisable_subtitles(subtitle).await;
-        if let Some((key, picture)) = self.native_picture_rendition(id).await {
+        if let Some((key, picture)) = self.native_picture_for_master(id).await {
             let complete = crate::subs_manifest::track_playlist_name(&key);
             subtitles.retain(|track| track.uri != complete);
             subtitles.push(picture);
@@ -196,7 +196,7 @@ impl SessionManager {
     /// So it does for an HDR copy whose video cannot be declared in full.
     /// Served to NATIVE clients only; web keeps the EVENT playlist + `<track>`.
     pub async fn native_master(&self, id: &str) -> Option<String> {
-        let native_picture = self.native_picture_rendition(id).await;
+        let native_picture = self.native_picture_for_master(id).await;
         let has_native_picture = native_picture.is_some();
         let (subtitle, audio, bandwidth_bps, codecs, hdr_copy) = {
             let guard = self.sessions.lock().await;
