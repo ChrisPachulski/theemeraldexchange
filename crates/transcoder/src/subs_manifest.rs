@@ -15,8 +15,14 @@
 //! ```
 //!
 //! Both timelines cover the FULL title from 0 (the media playlist declares the
-//! whole duration even on resume; the sidecar extraction never `-ss`-seeks), so
-//! cue times align without an `X-TIMESTAMP-MAP`.
+//! whole duration even on resume, and every resumed/backfilled ffmpeg child
+//! preserves title-time segment timestamps via `-output_ts_offset`; the sidecar
+//! extraction never `-ss`-seeks). fMP4 fragments start `tfdt` at 0 (or
+//! `start_secs` on resume), so WebVTT cues align directly without an
+//! `X-TIMESTAMP-MAP`; MPEG-TS segments start at ffmpeg's default 1.4 s muxdelay
+//! (`126000` 90 kHz ticks), so native clients on MPEG-TS sessions receive an
+//! `X-TIMESTAMP-MAP=LOCAL:00:00:00.000,MPEGTS:126000` header (see
+//! [`with_mpegts_timestamp_map`]).
 //!
 //! Web (hls.js) never sees any of this — it keeps the proven EVENT playlist and
 //! `<track>` sidecar byte-for-byte.
@@ -277,6 +283,54 @@ pub(crate) fn track_playlist(total_duration_secs: f64, key: &str) -> Option<Stri
     playlist_for(total_duration_secs, &format!("subs/{key}.vtt"))
 }
 
+/// ffmpeg's default MPEG-TS muxer initial PTS offset: `2 * mux_delay`
+/// (`2 * 0.7 s = 1.4 s = 126000` ticks on the 90 kHz MPEG-TS clock).
+const MPEGTS_INITIAL_PTS_TICKS: u64 = 126_000;
+
+/// Inject `X-TIMESTAMP-MAP=LOCAL:00:00:00.000,MPEGTS:126000` into a WebVTT
+/// document so native HLS players (AVPlayer) align cue times to ffmpeg's
+/// 1.4 s MPEG-TS initial PTS rather than presenting cues 1.4 s early.
+///
+/// Idempotent when the WebVTT header block already carries an `X-TIMESTAMP-MAP`
+/// line, and leaves non-WebVTT bytes untouched.
+pub(crate) fn with_mpegts_timestamp_map(vtt: Vec<u8>) -> Vec<u8> {
+    let Ok(text) = std::str::from_utf8(&vtt) else {
+        return vtt;
+    };
+    let trimmed = text.strip_prefix('\u{feff}').unwrap_or(text);
+    if !trimmed.starts_with("WEBVTT") {
+        return vtt;
+    }
+    let Some(first_nl) = text.find('\n') else {
+        return vtt;
+    };
+    let rest = &text[first_nl + 1..];
+    // Header block ends at the first blank line (immediately after `WEBVTT\n`,
+    // or after header lines via `\n\n` / `\r\n\r\n`).
+    let header_end = if rest.starts_with('\n') || rest.starts_with("\r\n") {
+        0
+    } else {
+        rest.find("\n\n")
+            .or_else(|| rest.find("\r\n\r\n"))
+            .unwrap_or(rest.len())
+    };
+    if rest[..header_end].contains("X-TIMESTAMP-MAP") {
+        return vtt;
+    }
+    let eol = if text[..first_nl].ends_with('\r') {
+        "\r\n"
+    } else {
+        "\n"
+    };
+    let map_line =
+        format!("X-TIMESTAMP-MAP=LOCAL:00:00:00.000,MPEGTS:{MPEGTS_INITIAL_PTS_TICKS}{eol}");
+    let mut out = Vec::with_capacity(vtt.len() + map_line.len());
+    out.extend_from_slice(&vtt[..first_nl + 1]);
+    out.extend_from_slice(map_line.as_bytes());
+    out.extend_from_slice(&vtt[first_nl + 1..]);
+    out
+}
+
 fn playlist_for(total_duration_secs: f64, vtt_uri: &str) -> Option<String> {
     if !crate::vod_manifest::usable_duration(total_duration_secs) {
         return None;
@@ -515,5 +569,42 @@ mod tests {
             assert!(line.contains("NAME=\"The Director's cut\""), "{line}");
             assert_eq!(line.matches('\n').count(), 1, "{line}");
         }
+    }
+
+    #[test]
+    fn mpegts_timestamp_map_injects_once_and_preserves_bom_and_crlf() {
+        let plain = b"WEBVTT\n\n00:01.000 --> 00:02.000\nHello\n".to_vec();
+        let mapped = String::from_utf8(with_mpegts_timestamp_map(plain)).unwrap();
+        assert_eq!(
+            mapped,
+            "WEBVTT\nX-TIMESTAMP-MAP=LOCAL:00:00:00.000,MPEGTS:126000\n\n00:01.000 --> 00:02.000\nHello\n"
+        );
+        // Idempotent on already-mapped WebVTT.
+        assert_eq!(
+            with_mpegts_timestamp_map(mapped.as_bytes().to_vec()),
+            mapped.as_bytes()
+        );
+
+        // UTF-8 BOM + CRLF preserved.
+        let bom_crlf = "\u{feff}WEBVTT\r\n\r\n00:01.000 --> 00:02.000\r\nHi\r\n"
+            .as_bytes()
+            .to_vec();
+        let mapped_bom = String::from_utf8(with_mpegts_timestamp_map(bom_crlf)).unwrap();
+        assert_eq!(
+            mapped_bom,
+            "\u{feff}WEBVTT\r\nX-TIMESTAMP-MAP=LOCAL:00:00:00.000,MPEGTS:126000\r\n\r\n00:01.000 --> 00:02.000\r\nHi\r\n"
+        );
+
+        // Non-WebVTT bytes are left untouched.
+        let raw = b"not a vtt\n".to_vec();
+        assert_eq!(with_mpegts_timestamp_map(raw.clone()), raw);
+
+        // Literal "X-TIMESTAMP-MAP" inside a cue body does not suppress header injection.
+        let in_cue = b"WEBVTT\n\n00:01.000 --> 00:02.000\nX-TIMESTAMP-MAP\n".to_vec();
+        let mapped_cue = String::from_utf8(with_mpegts_timestamp_map(in_cue)).unwrap();
+        assert!(
+            mapped_cue.starts_with("WEBVTT\nX-TIMESTAMP-MAP=LOCAL:00:00:00.000,MPEGTS:126000\n\n"),
+            "{mapped_cue}"
+        );
     }
 }

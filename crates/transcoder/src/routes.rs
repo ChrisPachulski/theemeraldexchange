@@ -1683,6 +1683,20 @@ async fn session_segment(
     } else {
         "video/mp2t"
     };
+    // Legacy sidecar WebVTT for native HLS on MPEG-TS sessions needs the 1.4 s
+    // MPEG-TS initial PTS timestamp map so AVPlayer does not show cues early.
+    if segment == SIDECAR_SUBTITLE_NAME
+        && is_native_hls_client(&headers)
+        && state.sessions.is_mpegts(&id).await
+        && let Ok(body) = tokio::fs::read(&path).await
+        && !body.is_empty()
+    {
+        state.sessions.note_segment_served(&id, &segment).await;
+        return vtt_response_vary_ua(
+            crate::subs_manifest::with_mpegts_timestamp_map(body),
+            "public, max-age=31536000, immutable",
+        );
+    }
     // A copied Dolby Vision title gets its record in the init segment here;
     // ffmpeg leaves it out (see crate::dovi).
     if segment == "init.mp4"
@@ -1808,6 +1822,19 @@ fn vtt_response(body: Vec<u8>, cache_control: &'static str) -> Response {
         .into_response()
 }
 
+fn vtt_response_vary_ua(body: Vec<u8>, cache_control: &'static str) -> Response {
+    (
+        StatusCode::OK,
+        [
+            (axum::http::header::CONTENT_TYPE, "text/vtt"),
+            (axum::http::header::CACHE_CONTROL, cache_control),
+            (axum::http::header::VARY, "User-Agent"),
+        ],
+        body,
+    )
+        .into_response()
+}
+
 fn subtitle_not_found() -> Response {
     (
         StatusCode::NOT_FOUND,
@@ -1823,6 +1850,7 @@ fn subtitle_not_found() -> Response {
 async fn session_subtitle_track(
     State(state): State<AppState>,
     claims: Option<Extension<InternalClaims>>,
+    headers: HeaderMap,
     Path((id, file)): Path<(String, String)>,
 ) -> Response {
     let claims = claims.map(|Extension(c)| c);
@@ -1842,8 +1870,21 @@ async fn session_subtitle_track(
     state.sessions.heartbeat(&id).await;
     match tokio::fs::read(&path).await {
         // Published complete by one rename and never rewritten, and the URL is
-        // per session: as cacheable as a segment.
-        Ok(body) => vtt_response(body, "public, max-age=31536000, immutable"),
+        // per session: as cacheable as a segment. Native clients on MPEG-TS
+        // sessions receive the 1.4 s MPEG-TS initial-PTS timestamp map so
+        // AVPlayer aligns cues with ffmpeg's TS clock.
+        Ok(body) => {
+            let native_mpegts =
+                is_native_hls_client(&headers) && state.sessions.is_mpegts(&id).await;
+            if native_mpegts {
+                vtt_response_vary_ua(
+                    crate::subs_manifest::with_mpegts_timestamp_map(body),
+                    "public, max-age=31536000, immutable",
+                )
+            } else {
+                vtt_response_vary_ua(body, "public, max-age=31536000, immutable")
+            }
+        }
         Err(_) => subtitle_not_found(),
     }
 }
@@ -4986,6 +5027,26 @@ esac
             get(&app, format!("/api/transcode/session/{sid}/subtitles.vtt")).await;
         assert_eq!(status, StatusCode::OK);
         assert!(legacy.contains("stream 0:3"), "{legacy}");
+        assert!(
+            !legacy.contains("X-TIMESTAMP-MAP"),
+            "web <track> must not get MPEGTS timestamp map: {legacy}"
+        );
+        // Native AppleCoreMedia clients on MPEG-TS sessions get the 1.4 s
+        // X-TIMESTAMP-MAP header on both prepared tracks and legacy sidecar.
+        let (st_native_track, native_track) =
+            native_get(&app, format!("/api/transcode/session/{sid}/subs/emb-2.vtt")).await;
+        assert_eq!(st_native_track, StatusCode::OK);
+        assert!(
+            native_track.contains("X-TIMESTAMP-MAP=LOCAL:00:00:00.000,MPEGTS:126000"),
+            "{native_track}"
+        );
+        let (st_native_legacy, native_legacy) =
+            native_get(&app, format!("/api/transcode/session/{sid}/subtitles.vtt")).await;
+        assert_eq!(st_native_legacy, StatusCode::OK);
+        assert!(
+            native_legacy.contains("X-TIMESTAMP-MAP=LOCAL:00:00:00.000,MPEGTS:126000"),
+            "{native_legacy}"
+        );
         let (_, _, list) = get(&app, format!("/api/transcode/session/{sid}/subtitles")).await;
         assert_eq!(
             serde_json::from_str::<Value>(&list).unwrap()["pending"],

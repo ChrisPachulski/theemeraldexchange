@@ -319,34 +319,36 @@ pub(crate) fn set_hls_time(args: &mut [String], secs: f64) {
     }
 }
 
-/// mov-muxer options (`-hls_segment_options`) for a RE-ENCODED fMP4 session.
+/// mov-muxer options (`-hls_segment_options`) for every fMP4 session (copy-remux
+/// and re-encode alike).
 ///
 /// By default ffmpeg's fMP4 HLS output starts every track's first `tfdt` at
-/// zero and records how the tracks line up (the encoder's B-frame delay, and
-/// after a `-ss` resume the lead of a COPIED audio track, which starts at the
-/// demuxer's seek point up to a whole source GOP before the re-encoded video)
-/// ONLY in the init segment's edit lists. Two things go wrong with that:
+/// zero and records how the tracks line up (the encoder's B-frame delay, a
+/// `-output_ts_offset` resume offset, and after a `-ss` resume the lead of a
+/// COPIED audio track) ONLY in the init segment's edit lists. Three things go
+/// wrong with that:
 /// * hls.js and browser MSE ignore edit lists, so they would play such a
-///   session out of sync by exactly that lead (measured 0.47 s on a resumed
+///   session out of sync by that lead (measured 0.47 s on a resumed
 ///   libx265 + copied-AAC session, against 0 for the same resume in MPEG-TS,
 ///   which carries real PTS);
-/// * the init segment then DEPENDS on where the child started, so a seek or
-///   crash respawn rewrites `init.mp4` with different edit lists under the
+/// * the init segment then DEPENDS on where the child started, so a backfill
+///   or crash respawn rewrites `init.mp4` with different edit lists under the
 ///   same (immutably cached) URL, mis-timing whichever segments a player
-///   pairs with the other copy.
+///   pairs with the other copy;
+/// * on a resumed HEVC copy, `-output_ts_offset` would land only in `elst`
+///   instead of each fragment's `tfdt`, breaking AVPlayer's WebVTT subtitle
+///   alignment across resume and backfill.
 ///
-/// These options make the fragments self-describing instead, as CMAF does:
+/// These options make every fragment self-describing instead, as CMAF does:
 /// * `frag_discont` + `use_editlist=0`: `tfdt` holds each track's real
 ///   decode time and no edit list is written;
 /// * `negative_cts_offsets`: `trun` v1 signed composition offsets, so the
 ///   first video frame is presented at its `tfdt` rather than a B-frame delay
 ///   later.
 ///
-/// The init segment is then a pure function of the encoder settings: byte
-/// identical for a fresh start, a resume and a crash respawn (all three, and
-/// the A/V alignment against the MPEG-TS path, are checked with real encodes
-/// in `tests/real_ffmpeg.rs`).
-pub(crate) const FMP4_REENCODE_SEGMENT_OPTIONS: &str =
+/// The init segment is then a pure function of the stream parameters: byte
+/// identical for a fresh start, a resume, a backfill and a crash respawn.
+pub(crate) const FMP4_SEGMENT_OPTIONS: &str =
     "movflags=+frag_discont+negative_cts_offsets:use_editlist=0";
 
 /// Output timestamp offset (`-output_ts_offset`) shared by the main pipeline
@@ -760,9 +762,10 @@ pub fn ffmpeg_args_for(spec: &ArgSpec<'_>) -> Vec<String> {
 
     // Seek BEFORE input for fast keyframe seek (§4.2). Omit at 0. A copy-remux
     // resume seeks just short of its keyframe (see COPY_SEEK_BACKOFF_SECS).
-    if let Some(seek) = input_seek(start_secs, start_millis, keyframe_secs) {
+    let seek_arg = input_seek(start_secs, start_millis, keyframe_secs);
+    if let Some(seek) = &seek_arg {
         push(&mut a, "-ss");
-        a.push(seek);
+        a.push(seek.clone());
     }
 
     // Real-time input pacing (`-re`) is for LIVE sources ONLY. A live remux
@@ -1158,11 +1161,24 @@ pub fn ffmpeg_args_for(spec: &ArgSpec<'_>) -> Vec<String> {
         push(&mut a, "webvtt");
     }
 
-    // Alternate-audio renditions are separate ffmpeg outputs; share their
-    // timestamp origin (see ALT_AUDIO_TS_OFFSET_SECS). Absent otherwise.
+    // Output timestamp offset:
+    // * On an `alt_audio` (hls.js) session, both the main pipeline and its
+    //   separate audio rendition pass share `ALT_AUDIO_TS_OFFSET_SECS`.
+    // * Otherwise, any non-live resumed/backfilled/respawned child (`-ss`)
+    //   restores the exact seek offset via `-output_ts_offset` so segment
+    //   PTS/tfdt stay on the title's `[0, duration]` timeline instead of
+    //   resetting to 0. Native AVPlayer maps full-title WebVTT cues against
+    //   segment media timestamps, so resetting to 0 shifts subtitles by
+    //   `start_secs` (and breaks again on backward backfill). hls.js rebases
+    //   on the first fragment's PTS, so web playback is unaffected.
     if !alt_audio.is_empty() {
         push(&mut a, "-output_ts_offset");
         a.push(ALT_AUDIO_TS_OFFSET_SECS.to_string());
+    } else if !is_live_media_kind(media_kind)
+        && let Some(seek) = &seek_arg
+    {
+        push(&mut a, "-output_ts_offset");
+        a.push(seek.clone());
     }
 
     // Copy-remux resume: copy nothing that precedes the seek point, so the
@@ -1220,12 +1236,11 @@ pub fn ffmpeg_args_for(spec: &ArgSpec<'_>) -> Vec<String> {
         push(&mut a, "fmp4");
         push(&mut a, "-hls_fmp4_init_filename");
         push(&mut a, "init.mp4");
-        // RE-ENCODED fMP4 only (the HEVC copy path keeps its proven argv):
-        // carry every timestamp in the fragments, none in the init segment.
-        if reencode.is_some() {
-            push(&mut a, "-hls_segment_options");
-            push(&mut a, FMP4_REENCODE_SEGMENT_OPTIONS);
-        }
+        // Carry every timestamp in the fragments (`tfdt`), none in edit lists,
+        // so `init.mp4` stays identical across start/resume/backfill/respawn
+        // and `-output_ts_offset` lands in `tfdt` for both copy and re-encode.
+        push(&mut a, "-hls_segment_options");
+        push(&mut a, FMP4_SEGMENT_OPTIONS);
     }
     push(&mut a, "-hls_segment_filename");
     a.push(format!(
@@ -2310,7 +2325,12 @@ mod tests {
         for start in [3, 5] {
             let j =
                 ffmpeg_args(&padded_plan(), "/in.mkv", "/tmp/s", start, HwEncoder::Cpu).join(" ");
-            assert!(j.contains("-map 0:v:0 -c:v copy -f hls "), "{j}");
+            assert!(
+                j.contains(&format!(
+                    "-map 0:v:0 -c:v copy -output_ts_offset {start} -f hls "
+                )),
+                "{j}"
+            );
             assert!(!j.contains("0:a:"), "{j}");
             assert!(!j.contains("apad"), "{j}");
         }
@@ -3892,7 +3912,7 @@ mod tests {
         assert!(j.contains("format=nv12,hwupload"), "{j}");
     }
 
-    const PLANS_AND_ARGS: u64 = 0x5948_36e9_5eec_4379;
+    const PLANS_AND_ARGS: u64 = 0xa0f6_58f4_22a8_08d1;
 
     /// Every plan and argv of a matrix of files, clients, encoders and
     /// offsets, hashed. A feature a client has to ask for must not move this.
@@ -4415,9 +4435,11 @@ mod reencode_codec_tests {
     }
 
     #[test]
-    fn hevc_copy_fmp4_argv_keeps_its_muxer_options() {
-        // The self-describing-fragment options are for RE-ENCODED fMP4 only;
-        // the HEVC copy path's argv is unchanged.
+    fn hevc_copy_fmp4_argv_uses_self_describing_fragments_and_preserves_resume_offset() {
+        // Every fMP4 session (copy and re-encode alike) carries timestamps in
+        // fragment `tfdt` boxes rather than `init.mp4` edit lists, so `init.mp4`
+        // stays identical across fresh/resume/backfill/respawn and resumed
+        // `-output_ts_offset` aligns native AVPlayer WebVTT subtitles.
         let copy = TranscodePlan::Transcode {
             video: VideoOp::Copy,
             audio: AudioOp::Copy,
@@ -4428,17 +4450,46 @@ mod reencode_codec_tests {
             alt_audio: Vec::new(),
             reason: "t".into(),
         };
-        let got = ffmpeg_args_for(&spec(&copy, HwEncoder::Vaapi)).join(" ");
+        let fresh = ffmpeg_args_for(&spec(&copy, HwEncoder::Vaapi)).join(" ");
         assert!(
-            got.ends_with(
+            fresh.ends_with(
                 "-c:v copy -tag:v hvc1 -c:a copy -f hls -hls_time 2 -hls_list_size 0 \
                  -hls_flags append_list -hls_playlist_type event -hls_segment_type fmp4 \
-                 -hls_fmp4_init_filename init.mp4 -hls_segment_filename /s/seg_%05d.m4s \
-                 /s/index.m3u8"
+                 -hls_fmp4_init_filename init.mp4 -hls_segment_options \
+                 movflags=+frag_discont+negative_cts_offsets:use_editlist=0 \
+                 -hls_segment_filename /s/seg_%05d.m4s /s/index.m3u8"
             ),
-            "{got}"
+            "{fresh}"
         );
-        assert!(!got.contains("-hls_segment_options"), "{got}");
+        assert!(!fresh.contains("-output_ts_offset"), "{fresh}");
+
+        let resumed = ffmpeg_args_for(&ArgSpec {
+            start_secs: 1446,
+            keyframe_secs: Some(1445.444),
+            start_number: 361,
+            ..spec(&copy, HwEncoder::Vaapi)
+        })
+        .join(" ");
+        assert!(resumed.contains(" -ss 1445.442 "), "{resumed}");
+        assert!(
+            resumed.contains(" -output_ts_offset 1445.442 "),
+            "{resumed}"
+        );
+        assert!(
+            resumed.contains(
+                "-hls_segment_options movflags=+frag_discont+negative_cts_offsets:use_editlist=0"
+            ),
+            "{resumed}"
+        );
+
+        // Live streams never emit `-output_ts_offset`.
+        let live = ffmpeg_args_for(&ArgSpec {
+            media_kind: "live",
+            start_secs: 10,
+            ..spec(&copy, HwEncoder::Vaapi)
+        })
+        .join(" ");
+        assert!(!live.contains("-output_ts_offset"), "{live}");
     }
 
     #[test]

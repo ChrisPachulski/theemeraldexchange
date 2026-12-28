@@ -721,6 +721,22 @@ impl SessionManager {
             .then(|| s.dir.join(track_file_name(key)))
     }
 
+    /// Whether `id` serves MPEG-TS segments (as opposed to fMP4). Used to
+    /// inject the 1.4 s `X-TIMESTAMP-MAP` header when serving WebVTT to native
+    /// HLS clients on MPEG-TS sessions.
+    pub async fn is_mpegts(&self, id: &str) -> bool {
+        let guard = self.sessions.lock().await;
+        guard.get(id).is_some_and(|s| {
+            matches!(
+                s.plan,
+                TranscodePlan::Transcode {
+                    segment_format: SegmentFormat::MpegTs,
+                    ..
+                }
+            )
+        })
+    }
+
     /// The media playlist (`subs_<key>.m3u8`) of one ready track, or `None`
     /// when the track is not ready or the session has no known duration.
     pub async fn subtitle_track_playlist(&self, id: &str, key: &str) -> Option<String> {

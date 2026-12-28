@@ -1888,6 +1888,26 @@ mod reencode_codecs {
             std::fs::read(hevc_resumed.join("init.mp4")).unwrap(),
             "init.mp4 must be identical for a fresh and a resumed child"
         );
+
+        // Resumed segments carry their real title timestamps in `tfdt` / PTS
+        // (even with `-ignore_editlist`) rather than resetting to 0, so native
+        // AVPlayer WebVTT subtitles stay aligned across resume and backfill.
+        let hevc_resumed_pts = {
+            let joined = hevc_resumed.join("pts_check.mp4");
+            let mut bytes = std::fs::read(hevc_resumed.join("init.mp4")).unwrap();
+            bytes.extend_from_slice(&std::fs::read(hevc_resumed.join(&hevc_resumed_seg)).unwrap());
+            std::fs::write(&joined, bytes).unwrap();
+            first_pts(&joined, "v:0")
+        };
+        assert!(
+            (hevc_resumed_pts - 4.0).abs() < 0.25,
+            "resumed HEVC fMP4 first segment must start at ~4 s, got {hevc_resumed_pts}"
+        );
+        let h264_resumed_pts = first_pts(&h264_resumed.join(&h264_resumed_seg), "v:0");
+        assert!(
+            (h264_resumed_pts - 5.4).abs() < 0.25,
+            "resumed H.264 MPEG-TS first segment must start at ~5.4 s (4 s + 1.4 s muxdelay), got {h264_resumed_pts}"
+        );
     }
 
     /// NTSC frame rates do not land on whole seconds. The forced keyframe is
