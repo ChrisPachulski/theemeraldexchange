@@ -13,7 +13,7 @@ import {
 import { tmpdir } from 'node:os'
 
 const repo = resolve(dirname(fileURLToPath(import.meta.url)), '../..')
-const KEY = 'tskey-auth-kStub0CNTRL-NotARealKeyNotARealKey'
+const KEY = 'tskey-stub-not-a-real-key'
 const LINK = 'https://login.tailscale.com/a/0123456789ab'
 
 const dirs: string[] = []
