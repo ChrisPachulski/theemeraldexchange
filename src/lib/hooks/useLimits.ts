@@ -80,15 +80,31 @@ const DEFAULT_LIMITS: Limits = {
   musicEnabled: false,
 }
 
+async function fetchLimits(signal: AbortSignal, fallback?: Limits): Promise<Limits> {
+  const response = await fetch(apiUrl('/api/limits'), { credentials: 'include', signal })
+  if (!response.ok) {
+    if (fallback) return fallback
+    throw new Error('Could not read server capabilities.')
+  }
+  return (await response.json()) as Limits
+}
+
 export function useLimits() {
   return useQuery({
     queryKey: ['limits'],
-    queryFn: async (): Promise<Limits> => {
-      const r = await fetch(apiUrl('/api/limits'), { credentials: 'include' })
-      if (!r.ok) return DEFAULT_LIMITS
-      return (await r.json()) as Limits
-    },
+    queryFn: ({ signal }) => fetchLimits(signal, DEFAULT_LIMITS),
     staleTime: 60 * 60 * 1000,
     placeholderData: DEFAULT_LIMITS,
+  })
+}
+
+// The first-run checklist needs reported capabilities. Navigation can keep its
+// older-server defaults while this query exposes failures and missing flags.
+export function useSetupLimits(enabled: boolean) {
+  return useQuery({
+    queryKey: ['setup-limits'],
+    queryFn: ({ signal }) => fetchLimits(signal),
+    enabled,
+    retry: false,
   })
 }

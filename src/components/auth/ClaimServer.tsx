@@ -1,6 +1,7 @@
 import { useState, type FormEvent } from 'react'
 import { Kraken } from '../atmosphere/Kraken'
 import { passwordError, postJson, usernameError, PASSWORD_MIN, USERNAME_RULE } from '../../lib/auth'
+import { requestSetupChecklist } from '../../lib/setupChecklistFlag'
 import '../walkthrough/Walkthrough.css'
 import './EmailSignIn.css'
 import './ClaimServer.css'
@@ -60,7 +61,8 @@ export function ClaimServer({ onClaimed }: { onClaimed?: () => void }) {
         password,
       })
       if (r.status === 200) {
-        // The session cookie is set: reload into the app as the owner.
+        // The session cookie is set. Keep the setup checklist visible after reload.
+        requestSetupChecklist()
         if (onClaimed) onClaimed()
         else window.location.assign('/')
         return
