@@ -153,6 +153,8 @@ type Props = {
    *  note in the footer where a play button would otherwise sit — callers
    *  are expected to suppress playUrl/onPlayDirect alongside setting it. */
   unavailableNote?: string | null
+  /** The current member’s last request status, while the title is unplayable. */
+  requestStatus?: ReactNode
   /** Admin-only "Advanced" power-user actions surface (Sonarr/Radarr). When
    *  provided, the footer gains an "Advanced" toggle that reveals this node
    *  as a body section. The caller (a tab) owns all the queries/mutations/
@@ -209,6 +211,7 @@ export function DetailModal({
   playCheck,
   playDirectLabel,
   unavailableNote,
+  requestStatus,
   advanced,
   autoShowAdvanced,
   reviewFiltersHref,
@@ -379,6 +382,7 @@ export function DetailModal({
                     {unavailableNote}
                   </span>
                 )}
+                {inLibrary && unavailableNote && !onPlayDirect && !playUrl && requestStatus}
                 {onPlayDirect && (
                   <button
                     type="button"

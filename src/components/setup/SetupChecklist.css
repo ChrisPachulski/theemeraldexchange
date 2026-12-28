@@ -97,10 +97,21 @@
   background: var(--surface-2);
   color: var(--text-subtle);
 }
-.setup-checklist__how {
-  grid-column: 1 / -1;
-  font-family: var(--font-mono);
-  font-size: var(--t-xs);
-  color: var(--text-subtle);
+.setup-checklist__state--partial,
+.setup-checklist__state--unknown {
+  background: var(--surface-2);
+  color: var(--text-muted);
+}
+.setup-checklist__detail {
+  grid-column: 2;
+  color: var(--text-muted);
+  font-size: var(--t-sm);
   overflow-wrap: anywhere;
+}
+.setup-checklist__detail a {
+  color: var(--emerald);
+  text-decoration: underline;
+}
+.setup-checklist__service + .setup-checklist__service {
+  margin-inline-start: var(--s-2);
 }

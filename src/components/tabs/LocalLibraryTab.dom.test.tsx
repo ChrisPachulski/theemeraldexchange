@@ -3,13 +3,19 @@ import '@testing-library/jest-dom/vitest'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { OPEN_POLICY, type Policy } from '../../lib/parentalGate'
 
-const { api } = vi.hoisted(() => ({
-  api: { allMovies: vi.fn(), allShows: vi.fn(), episodes: vi.fn(), watch: vi.fn(), scanStatus: vi.fn(), startScan: vi.fn() },
+const { api, confirmedPolicy } = vi.hoisted(() => ({
+  api: {
+    allMovies: vi.fn(), allShows: vi.fn(), episodes: vi.fn(), watch: vi.fn(),
+    scanStatus: vi.fn(), startScan: vi.fn(), collections: vi.fn(), collection: vi.fn(),
+  },
+  confirmedPolicy: vi.fn<() => Policy | undefined>(),
 }))
 vi.mock('../../lib/api/media', () => ({ mediaApi: api }))
-vi.mock('../../lib/auth', () => ({ useAuth: () => ({ isAdmin: true }) }))
+vi.mock('../../lib/auth', () => ({ useAuth: () => ({ isAdmin: true, role: 'admin', user: { sub: 'local:owner' } }) }))
 vi.mock('../../lib/hooks/usePolicy', () => ({
+  useConfirmedPolicy: confirmedPolicy,
   useRatingGate: () => ({ allows: (rating?: string | null) => rating !== 'R' }),
 }))
 vi.mock('../media/MediaPlayer', () => ({
@@ -31,6 +37,8 @@ const title = (id: number, name: string, over = {}) => ({
 })
 
 beforeEach(() => {
+  confirmedPolicy.mockReturnValue(undefined)
+  api.collections.mockResolvedValue([])
   api.watch.mockResolvedValue({ items: [], total: 0 })
   api.scanStatus.mockResolvedValue({ scanning: false, unreadable: 0, unreadableSample: null })
 })
@@ -53,6 +61,21 @@ describe('LocalLibraryTab', () => {
     api.episodes.mockResolvedValue({ items: [{ id: 70, showId: 7, season: 1, episode: 2, title: 'Dusk' }], total: 1 })
     mount('tv')
     fireEvent.click(await screen.findByRole('button', { name: /Paper Lanterns/ }))
+    fireEvent.click(await screen.findByRole('button', { name: /Dusk/ }))
+    expect(screen.getByRole('dialog', { name: /Dusk/ })).toHaveTextContent('episode 70')
+  })
+
+  it('plays episodes after opening a show from an imported collection', async () => {
+    confirmedPolicy.mockReturnValue(OPEN_POLICY)
+    api.allShows.mockResolvedValue([title(7, 'Paper Lanterns'), title(8, 'Harbor')])
+    api.collections.mockResolvedValue([{ id: 5, name: 'Weekend TV', itemCount: 2, showCount: 1 }])
+    api.collection.mockResolvedValue([{ mediaKind: 'show', mediaId: 7 }, { mediaKind: 'movie', mediaId: 8 }])
+    api.episodes.mockResolvedValue({ items: [{ id: 70, showId: 7, season: 1, episode: 2, title: 'Dusk' }], total: 1 })
+
+    mount('tv')
+    fireEvent.click(await screen.findByRole('button', { name: 'Weekend TV' }))
+    fireEvent.click(await screen.findByRole('button', { name: /Paper Lanterns/ }))
+    expect(screen.queryByRole('button', { name: /Harbor/ })).toBeNull()
     fireEvent.click(await screen.findByRole('button', { name: /Dusk/ }))
     expect(screen.getByRole('dialog', { name: /Dusk/ })).toHaveTextContent('episode 70')
   })

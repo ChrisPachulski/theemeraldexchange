@@ -1,5 +1,6 @@
 import { throwApiError } from './errors'
 import { apiUrl } from './base'
+import { withTimeout, type RequestOpts } from './timeout'
 
 // Mirror of server's GrabEvent type (server/services/grabLog.ts). Kept in
 // sync by hand; grabs.driftguard.test.ts asserts this union matches the
@@ -36,14 +37,17 @@ export type GrabEvent = {
   error?: string
 }
 
-async function get<T>(path: string, params?: Record<string, string | number>): Promise<T> {
-  const res = await fetch(apiUrl(path, params), { credentials: 'include' })
+async function get<T>(path: string, params: Record<string, string | number>, req?: RequestOpts): Promise<T> {
+  const res = await fetch(apiUrl(path, params), {
+    credentials: 'include',
+    ...(req ? { signal: withTimeout(req).signal } : {}),
+  })
   if (!res.ok) await throwApiError(res, path)
   return res.json() as Promise<T>
 }
 
 export const grabs = {
   recent: (limit = 20) => get<GrabEvent[]>('/api/grabs/recent', { limit }),
-  byItem: (app: 'sonarr' | 'radarr', itemId: number, limit = 20) =>
-    get<GrabEvent[]>('/api/grabs/by-item', { app, itemId, limit }),
+  byItem: (app: 'sonarr' | 'radarr', itemId: number, limit = 20, req?: RequestOpts) =>
+    get<GrabEvent[]>('/api/grabs/by-item', { app, itemId, limit }, req),
 }

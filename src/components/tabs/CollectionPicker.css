@@ -1,0 +1,155 @@
+/* Compact horizontal pill strip for read-only household collections.
+   Uses locked Emerald tokens from src/styles/tokens.css. */
+
+.collection-picker {
+  display: flex;
+  align-items: center;
+  gap: var(--s-3);
+  padding: 0 var(--s-5);
+  max-width: var(--library-max);
+  margin: 0 auto;
+  width: 100%;
+  min-width: 0;
+}
+
+.collection-picker__label {
+  font-family: var(--font-display);
+  font-size: var(--t-xs);
+  font-weight: var(--w-ui);
+  letter-spacing: var(--tr-eyebrow);
+  text-transform: uppercase;
+  color: var(--text-subtle);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.collection-picker__strip {
+  display: flex;
+  align-items: center;
+  gap: var(--s-2);
+  overflow-x: auto;
+  scrollbar-width: none;
+  min-width: 0;
+  padding: var(--s-1) 0;
+}
+
+.collection-picker__strip::-webkit-scrollbar {
+  display: none;
+}
+
+.collection-picker__chip {
+  display: inline-flex;
+  align-items: center;
+  min-height: 36px;
+  padding: 0 var(--s-4);
+  max-width: 240px;
+  flex-shrink: 0;
+  font-family: var(--font-display);
+  font-size: var(--t-xs);
+  font-weight: var(--w-ui);
+  letter-spacing: var(--tr-eyebrow);
+  text-transform: uppercase;
+  color: var(--text-muted);
+  background: color-mix(in oklch, var(--surface) 78%, transparent);
+  border: 1px solid var(--border);
+  border-radius: var(--r-pod, 999px);
+  box-shadow:
+    inset 0 1px 0 var(--frost),
+    0 12px 24px -18px var(--ink);
+  cursor: pointer;
+  transition:
+    border-color var(--dur-fast) var(--ease),
+    background-color var(--dur-fast) var(--ease),
+    color var(--dur-fast) var(--ease);
+}
+
+.collection-picker__chip-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.collection-picker__chip:hover {
+  border-color: var(--emerald);
+  color: var(--text);
+}
+
+.collection-picker__chip:focus-visible,
+.collection-picker__action:focus-visible {
+  outline: 2px solid var(--emerald);
+  outline-offset: 2px;
+}
+
+.collection-picker__chip--active {
+  background: var(--emerald-bg);
+  border-color: var(--emerald);
+  color: var(--text);
+  box-shadow:
+    inset 0 1px 0 var(--frost-stronger),
+    0 12px 24px -18px var(--ink);
+}
+
+.collection-picker__error {
+  margin: 0 auto;
+  width: calc(100% - var(--s-5) * 2);
+}
+
+.collection-picker__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s-2);
+  margin-top: var(--s-2);
+}
+
+.collection-picker__action {
+  display: inline-flex;
+  align-items: center;
+  min-height: 36px;
+  padding: 0 var(--s-4);
+  font-family: var(--font-display);
+  font-size: var(--t-xs);
+  font-weight: var(--w-ui);
+  letter-spacing: var(--tr-eyebrow);
+  text-transform: uppercase;
+  color: var(--text);
+  background: var(--emerald);
+  border: 1px solid var(--emerald);
+  border-radius: var(--r-pod, 999px);
+  cursor: pointer;
+  transition:
+    background-color var(--dur-fast) var(--ease),
+    border-color var(--dur-fast) var(--ease);
+}
+
+.collection-picker__action:hover {
+  background: var(--emerald-dim);
+  border-color: var(--emerald-dim);
+}
+
+.collection-picker__action--secondary {
+  background: var(--surface-2);
+  border-color: var(--border);
+}
+
+.collection-picker__action--secondary:hover {
+  background: var(--border);
+  border-color: var(--border);
+}
+
+@media (pointer: coarse) {
+  .collection-picker__chip,
+  .collection-picker__action {
+    min-height: 44px;
+  }
+}
+
+@media (max-width: 520px) {
+  .collection-picker {
+    padding: 0 var(--s-3);
+    gap: var(--s-2);
+  }
+
+  .collection-picker__error {
+    width: calc(100% - var(--s-3) * 2);
+  }
+}
