@@ -246,7 +246,8 @@ here: `--plex-user "Kim=kim"` (once per person; they need an account here first)
 
 - **What comes over:** watched titles and when, where you stopped in a title played in the last
   16 weeks (`--plex-old-positions` brings older ones), and movie and TV collections in Plex's
-  order. Play counts, ratings, playlists and smart collections do not.
+  order. On a local-library install, find imported collections under Movies and TV Shows.
+  Play counts, ratings, playlists and smart collections do not come over.
 - **How titles are matched:** by TMDB, TheTVDB or IMDb id, else by the same file, else by exact
   title and year. Anything unclear is listed with the reason, never guessed; the full list is in
   `plex-import-report.txt` in the data folder.

@@ -986,6 +986,14 @@ async function fetchAllPages<R, T>(
   return out
 }
 
+type RawCollectionSummary = {
+  id: number
+  name: string
+  item_count: number
+  movie_count?: number
+  show_count?: number
+}
+
 // ── Public API ───────────────────────────────────────────────────────
 
 export const mediaApi = {
@@ -1004,6 +1012,16 @@ export const mediaApi = {
   /** Every local show (paged) — for the show "Watch episodes" index. */
   allShows: (req?: RequestOpts): Promise<MediaShow[]> =>
     fetchAllPages<RawShowRow, MediaShow>('/shows', normShow, req),
+  collections: (req?: RequestOpts) =>
+    get<{ items: RawCollectionSummary[] }>('/collections', undefined, req).then(({ items }) =>
+      items.map(({ id, name, item_count, movie_count, show_count }) => ({
+        id, name, itemCount: item_count, movieCount: movie_count, showCount: show_count,
+      })),
+    ),
+  collection: (id: number, req?: RequestOpts) =>
+    get<{ items: Array<{ media_kind: string; media_id: number }> }>(`/collections/${id}`, undefined, req).then(({ items }) =>
+      items.map(({ media_kind, media_id }) => ({ mediaKind: media_kind, mediaId: media_id })),
+    ),
   /** The library scan as an administrator sees it. */
   scanStatus: (req?: RequestOpts): Promise<ScanStatus> =>
     get<{ state: string; last_report?: { unreadable?: number; unreadable_sample?: string | null } | null }>(
