@@ -440,7 +440,7 @@ impl<'a> ImageReader<'a> {
         Self::from_extraction(tools, source, ocr::extract(tools, source, &wanted).await)
     }
 
-    pub(crate) async fn open_with_pgs_preview<Fut: std::future::Future<Output = ()> + Send>(
+    pub(crate) async fn open_with_picture_preview<Fut: std::future::Future<Output = ()> + Send>(
         tools: &'a OcrTools,
         source: &'a Path,
         streams: &[SubtitleTrack],
@@ -448,7 +448,7 @@ impl<'a> ImageReader<'a> {
         publish: impl FnMut(Vec<crate::subs::Cue>) -> Fut + Send,
     ) -> Self {
         let wanted = Self::wanted(streams);
-        let result = ocr::extract_with_pgs_preview(
+        let result = ocr::extract_with_picture_preview(
             tools,
             source,
             &wanted,

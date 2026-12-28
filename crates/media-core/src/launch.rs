@@ -130,6 +130,7 @@ const VALUED: &[&str] = &[
     "fps_mode",
     "fpsprobesize",
     "frames",
+    "fs",
     "g",
     "global_quality",
     "hls_flags",
@@ -218,6 +219,10 @@ fn check_input(
             .ok_or_else(|| "a piped input that is not plain MPEG-TS".into());
     }
     if value.starts_with('/') || value.starts_with("file:") {
+        // A private OCR snapshot can be read as NUT with only the file protocol.
+        if (format, containers, list) == (Some("nut"), Some("nut"), "file") {
+            return Ok(());
+        }
         if containers != Some(LOCAL_INPUT[3]) {
             return Err("a file input without local_input::LOCAL_INPUT".into());
         }
@@ -385,6 +390,26 @@ mod tests {
 
     fn ffmpeg(args: &[&str]) -> Result<(), String> {
         check(Tool::Ffmpeg, args)
+    }
+
+    #[test]
+    fn nut_snapshot_demux_is_confined_to_local_files() {
+        let mut args = [
+            "-protocol_whitelist",
+            "file",
+            "-format_whitelist",
+            "nut",
+            "-f",
+            "nut",
+            "-i",
+            "/scratch/preview.nut",
+        ];
+        assert!(ffmpeg(&args).is_ok());
+        args[1] = "file,http";
+        assert!(ffmpeg(&args).is_err());
+        args[1] = "file";
+        args[7] = "http://example.invalid/preview.nut";
+        assert!(ffmpeg(&args).is_err());
     }
 
     #[test]

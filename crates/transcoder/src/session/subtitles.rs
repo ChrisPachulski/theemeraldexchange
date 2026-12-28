@@ -435,7 +435,7 @@ impl SessionManager {
             None
         };
         let observe = opening_attempt && !cached.as_ref().is_some_and(|m| m.complete);
-        let pgs = observe
+        let preview_track = observe
             .then(|| {
                 unread.iter().find(|track| {
                     track.forced
@@ -444,13 +444,13 @@ impl SessionManager {
                             .as_deref()
                             .map(str::trim)
                             .and_then(crate::subs::ocr::ImageCodec::from_name)
-                            == Some(crate::subs::ocr::ImageCodec::Pgs)
+                            .is_some()
                 })
             })
             .flatten();
-        let reader = match pgs {
+        let reader = match preview_track {
             Some(track) => {
-                crate::subs::prepare::ImageReader::open_with_pgs_preview(
+                crate::subs::prepare::ImageReader::open_with_picture_preview(
                     tools,
                     source,
                     unread,

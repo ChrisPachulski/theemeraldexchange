@@ -1022,6 +1022,94 @@ pub(crate) fn extract_args(input: &str, outputs: &[(i64, ImageCodec, PathBuf)]) 
     args
 }
 
+const PREVIEW_STREAM_BYTES: u64 = 2 * 1024 * 1024;
+
+fn preview_extract_args(
+    input: &str,
+    outputs: &[(i64, ImageCodec, PathBuf)],
+    preview_index: Option<i64>,
+) -> Vec<String> {
+    let mut args = extract_args(input, outputs);
+    if let Some(preview_index) = preview_index
+        && let Some((_, codec, destination)) =
+            outputs.iter().find(|(index, _, _)| *index == preview_index)
+    {
+        if *codec == ImageCodec::Pgs {
+            if let Some(at) = args
+                .iter()
+                .position(|arg| arg == destination.to_string_lossy().as_ref())
+            {
+                args.splice(at..at, ["-flush_packets".into(), "1".into()]);
+            }
+        } else {
+            // Matroska keeps the final picture in an open cluster until the
+            // next one arrives. NUT writes each packet as it arrives. Keep
+            // the complete Matroska output for its per-packet durations.
+            let encoder = if *codec == ImageCodec::Dvb {
+                "dvdsub"
+            } else {
+                "copy"
+            };
+            args.extend([
+                "-map".into(),
+                format!("0:{preview_index}"),
+                "-c:s".into(),
+                encoder.into(),
+                "-f".into(),
+                "nut".into(),
+                "-flush_packets".into(),
+                "1".into(),
+                "-fs".into(),
+                PREVIEW_STREAM_BYTES.to_string(),
+                destination
+                    .with_extension("nut")
+                    .to_string_lossy()
+                    .into_owned(),
+            ]);
+        }
+    }
+    args
+}
+
+async fn remux_picture_preview(
+    tools: &OcrTools,
+    source: &Path,
+    output: &Path,
+) -> Result<bool, OcrError> {
+    let args = [
+        "-hide_banner",
+        "-nostdin",
+        "-v",
+        "error",
+        "-y",
+        "-copyts",
+        "-protocol_whitelist",
+        "file",
+        "-format_whitelist",
+        "nut",
+        "-f",
+        "nut",
+        "-i",
+        &launch::file_arg(&source.to_string_lossy()),
+        "-map",
+        "0:s:0",
+        "-c:s",
+        "copy",
+        "-f",
+        "matroska",
+        &output.to_string_lossy(),
+    ];
+    let mut cmd = launch::niced(Tool::Ffmpeg, &tools.ffmpeg_bin, &args)?;
+    cmd.stdin(std::process::Stdio::null());
+    cmd.stdout(std::process::Stdio::null());
+    cmd.stderr(std::process::Stdio::piped());
+    Ok(
+        run_within(&tools.background, &mut cmd, Duration::from_secs(2))
+            .await
+            .is_some_and(|result| result.status.success()),
+    )
+}
+
 fn tesseract_command(bin: &str) -> Command {
     let mut cmd = crate::langid::niced(bin);
     cmd.stdin(std::process::Stdio::null());
@@ -1285,7 +1373,7 @@ pub async fn extract(
         dir: WorkDir::new()?,
         streams: streams.to_vec(),
     };
-    extract_into(tools, input, &out, false).await?;
+    extract_into(tools, input, &out, None).await?;
     Ok(out)
 }
 
@@ -1293,24 +1381,14 @@ async fn extract_into(
     tools: &OcrTools,
     input: &Path,
     out: &ExtractedStreams,
-    flush_packets: bool,
+    preview_index: Option<i64>,
 ) -> Result<(), OcrError> {
     let outputs: Vec<_> = out
         .streams
         .iter()
         .map(|(index, codec)| (*index, *codec, out.path(*index)))
         .collect();
-    let mut args = extract_args(&input.to_string_lossy(), &outputs);
-    if flush_packets {
-        for (_, _, destination) in outputs.iter().rev() {
-            if let Some(at) = args
-                .iter()
-                .position(|arg| arg == destination.to_string_lossy().as_ref())
-            {
-                args.splice(at..at, ["-flush_packets".into(), "1".into()]);
-            }
-        }
-    }
+    let args = preview_extract_args(&input.to_string_lossy(), &outputs, preview_index);
     let mut cmd = launch::niced(Tool::Ffmpeg, &tools.ffmpeg_bin, &args)?;
     cmd.stdin(std::process::Stdio::null());
     cmd.stdout(std::process::Stdio::null());
@@ -1326,7 +1404,7 @@ async fn extract_into(
 
 /// Observe the subtitle-only output of the same full extraction. This is
 /// useful when the opening prefix did not reach the first forced picture.
-pub(crate) async fn extract_with_pgs_preview<Fut: std::future::Future<Output = ()> + Send>(
+pub(crate) async fn extract_with_picture_preview<Fut: std::future::Future<Output = ()> + Send>(
     tools: &OcrTools,
     input: &Path,
     streams: &[(i64, ImageCodec)],
@@ -1340,31 +1418,43 @@ pub(crate) async fn extract_with_pgs_preview<Fut: std::future::Future<Output = (
         dir: WorkDir::new()?,
         streams: streams.to_vec(),
     };
+    if let Some(&stream) = streams
+        .iter()
+        .find(|(stream_index, _)| *stream_index == index)
     {
-        let mut extraction = std::pin::pin!(extract_into(tools, input, &out, true));
-        let preview = preview_growing_pgs(tools, out.path(index), index, language, publish);
+        let mut extraction = std::pin::pin!(extract_into(tools, input, &out, Some(index)));
+        let path = out.path(index);
+        let path = if stream.1 == ImageCodec::Pgs {
+            path
+        } else {
+            path.with_extension("nut")
+        };
+        let preview = preview_growing_pictures(tools, path, stream, language, publish);
         tokio::select! {
             result = &mut extraction => result?,
             _ = preview => extraction.as_mut().await?,
         }
+    } else {
+        extract_into(tools, input, &out, None).await?;
     }
     Ok(out)
 }
 
-async fn preview_growing_pgs<Fut: std::future::Future<Output = ()> + Send>(
+async fn preview_growing_pictures<Fut: std::future::Future<Output = ()> + Send>(
     tools: &OcrTools,
     path: PathBuf,
-    index: i64,
+    stream: (i64, ImageCodec),
     language: Option<&str>,
     mut publish: impl FnMut(Vec<Cue>) -> Fut + Send,
 ) -> Result<(), OcrError> {
     use tokio::io::AsyncReadExt;
-    const PREVIEW_STREAM_BYTES: u64 = 2 * 1024 * 1024;
     const MAX_UPDATES: usize = 64;
+    let (index, codec) = stream;
     let mut seen_len = 0;
     let mut last_start = None;
     let mut prepared = Vec::new();
     let mut updates = 0;
+    let work = WorkDir::new()?;
     while updates < MAX_UPDATES {
         tokio::time::sleep(Duration::from_millis(500)).await;
         let Ok(file) = tokio::fs::File::open(&path).await else {
@@ -1380,15 +1470,35 @@ async fn preview_growing_pgs<Fut: std::future::Future<Output = ()> + Send>(
         seen_len = len;
         let mut bytes = Vec::new();
         file.take(len).read_to_end(&mut bytes).await?;
-        let ready = tokio::task::spawn_blocking(move || {
-            let mut decoder = pgs::Decoder::new();
-            let mut input = std::io::Cursor::new(&bytes);
-            let mut latest = last_start;
-            while let Ok(Some(segment)) = pgs::read_segment(&mut input) {
-                if let Some(cue) = decoder.push(&segment) {
-                    latest = latest.max(Some(cue.start_ms));
-                }
+        if codec != ImageCodec::Pgs {
+            let source = work.0.join("snapshot.nut");
+            let destination = work.0.join("snapshot.mkv");
+            tokio::fs::write(&source, bytes).await?;
+            if !remux_picture_preview(tools, &source, &destination).await? {
+                continue;
             }
+            bytes = tokio::fs::read(destination).await?;
+        }
+        let ready = tokio::task::spawn_blocking(move || {
+            let latest = match codec {
+                ImageCodec::Pgs => {
+                    let mut decoder = pgs::Decoder::new();
+                    let mut input = std::io::Cursor::new(&bytes);
+                    let mut latest = last_start;
+                    while let Ok(Some(segment)) = pgs::read_segment(&mut input) {
+                        if let Some(cue) = decoder.push(&segment) {
+                            latest = latest.max(Some(cue.start_ms));
+                        }
+                    }
+                    latest
+                }
+                ImageCodec::VobSub | ImageCodec::Dvb => {
+                    let mkv = vobsub::parse_mkv(&bytes);
+                    vobsub::prefix_cue_times(&mkv)
+                        .last()
+                        .map(|cue| cue.start_ms)
+                }
+            };
             (latest > last_start).then_some((latest, bytes))
         })
         .await
@@ -1398,10 +1508,15 @@ async fn preview_growing_pgs<Fut: std::future::Future<Output = ()> + Send>(
                 opening_only: true,
                 after_ms: last_start,
                 dir: WorkDir::new()?,
-                streams: vec![(index, ImageCodec::Pgs)],
+                streams: vec![stream],
             };
             tokio::fs::write(snapshot.path(index), bytes).await?;
-            let cues = snapshot.read(tools, index, "pgs", language).await?;
+            let codec_name = if codec == ImageCodec::Pgs {
+                "pgs"
+            } else {
+                "dvd_subtitle"
+            };
+            let cues = snapshot.read(tools, index, codec_name, language).await?;
             last_start = latest;
             if !cues.is_empty() {
                 prepared.extend(cues);
@@ -2038,6 +2153,29 @@ mod tests {
                 cue(5000, 6000, "Later")
             ]
         );
+    }
+
+    #[test]
+    fn picture_preview_flushes_only_the_observed_output_with_safe_args() {
+        for codec in [ImageCodec::VobSub, ImageCodec::Dvb] {
+            let args = preview_extract_args(
+                "/movies/picture.mkv",
+                &[
+                    (2, ImageCodec::Pgs, "/scratch/2.sup".into()),
+                    (3, codec, "/scratch/3.mkv".into()),
+                ],
+                Some(3),
+            );
+            media_core::launch::check(Tool::Ffmpeg, &args).unwrap();
+            assert_eq!(
+                args.iter().filter(|arg| *arg == "-flush_packets").count(),
+                1
+            );
+            assert!(
+                args.join(" ")
+                    .ends_with("-f nut -flush_packets 1 -fs 2097152 /scratch/3.nut")
+            );
+        }
     }
 
     #[test]
