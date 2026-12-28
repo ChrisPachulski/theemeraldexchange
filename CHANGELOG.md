@@ -4,7 +4,20 @@ All notable changes to The Emerald Exchange are documented in this file. The
 format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The
 project has shipped continuously from a single working branch since its first
 commit on 2026-05-08, so this history is organized by month rather than by
-per-feature release. The current package version is 0.11.1.
+per-feature release. The current package version is 0.11.2.
+
+## [0.11.2]
+
+### Fixed
+
+- Let native Dolby Vision Profile 8 playback start while picture subtitles
+  are prepared. Completed picture and text tracks remain available.
+- Serve native trick-play playlists only when the video rendition is available.
+
+### Changed
+
+- Verify anonymous public installations for both Docker layouts on amd64
+  and arm64.
 
 ## [0.11.1]
 

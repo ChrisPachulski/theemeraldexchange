@@ -369,7 +369,7 @@ jobs:
           if-no-files-found: error
           retention-days: 7
       - name: Collect the signed release files and smoke client for comparison after publication
-        if: github.event_name == 'push' && matrix.platform.arch == 'amd64'
+        if: github.event_name == 'push'
         run: |
           mkdir "$RUNNER_TEMP/public-check"
           cp target/release/eex-release-smoke crates/release-smoke/public-install.sh \
@@ -377,9 +377,9 @@ jobs:
             "$RUNNER_TEMP/release"/docker-compose*.yml "$RUNNER_TEMP/release"/release-manifest.json{,.sig} \
             "$RUNNER_TEMP/public-check/"
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
-        if: github.event_name == 'push' && matrix.platform.arch == 'amd64'
+        if: github.event_name == 'push'
         with:
-          name: public-check
+          name: public-check-${{ matrix.platform.arch }}
           path: ${{ runner.temp }}/public-check
           if-no-files-found: error
           retention-days: 7
@@ -429,16 +429,21 @@ jobs:
     if: github.event_name == 'push'
     needs: publish
     permissions: {}
-    runs-on: ubuntu-latest
+    runs-on: ${{ matrix.platform.runner }}
     timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
         bundle: [one, services]
+        platform:
+          - arch: amd64
+            runner: ubuntu-latest
+          - arch: arm64
+            runner: ubuntu-24.04-arm
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: public-check
+          name: public-check-${{ matrix.platform.arch }}
           path: ${{ runner.temp }}/public-check
       - name: Install the public release and verify the downloaded files and running version
         run: |
