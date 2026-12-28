@@ -558,6 +558,11 @@ struct Session {
     _permit: Option<Permit>,
     /// The leased store entry this session is served from, if any.
     preencoded: Option<preencode_hook::Preencoded>,
+    /// True when the detached native alternate-audio rendition passes were
+    /// spawned (or exist in the pre-encoded store entry) for this session.
+    /// Prevents advertising `audio_{n}.m3u8` if a session started off-grid
+    /// without spawning those passes.
+    audio_renditions_spawned: bool,
     plan: TranscodePlan,
     input_path: String,
     /// Source video codec, carried for the supervisor respawn so the full-HW
@@ -753,7 +758,10 @@ impl Session {
     /// [`SessionManager::spawn_audio_renditions`]. The two never collide —
     /// [`crate::plan::plan_extra_audio`] excludes the primary index.
     fn alt_audio_renditions(&self) -> Vec<AudioRendition> {
-        if !crate::trickplay::alt_audio_enabled() || !alt_audio_advertisable(self.start_secs) {
+        if !crate::trickplay::alt_audio_enabled()
+            || !self.audio_renditions_spawned
+            || !alt_audio_advertisable(self.on_grid, self.is_preencoded(), &self.info_kind)
+        {
             return Vec::new();
         }
         let TranscodePlan::Transcode {
@@ -836,23 +844,17 @@ fn dedupe_rendition_names(renditions: &mut [AudioRendition]) {
     }
 }
 
-/// Whether an alternate-audio group is coherent to advertise for a session at
-/// this resume offset. The rendition passes ([`crate::trickplay::audio_rendition_args`])
-/// deliberately carry NO `-ss` — each covers the WHOLE title from 0 with
-/// source-rooted timestamps — but a RESUMED (`-ss`) video variant re-stamps its
-/// PTS from ~0 while sitting at an absolute playlist position, so at the resume
-/// point the video segment carries PTS ~0 and the audio rendition segment
-/// carries PTS ~`start_secs`. RFC 8216 requires renditions played together to
-/// share a timeline, so that full-resume-distance disagreement leaves AVPlayer
-/// no consistent cross-rendition sync anchor (offset audio / refused switch /
-/// stall). A from-start session (`start_secs == 0`) aligns because both pipelines
-/// then start their mux clocks identically. Until the main pipeline is taught to
-/// keep absolute PTS on resume (`-output_ts_offset`) AND that is validated on a
-/// real Apple TV, suppress the group on any resumed (or post-seek) session — the
-/// primary stays muxed in-band, so resume playback is unaffected; only the extra
-/// language picker is withheld until a from-start play.
-fn alt_audio_advertisable(start_secs: u64) -> bool {
-    start_secs == 0
+/// Whether an alternate-audio group is coherent to advertise for a native
+/// session. The rendition passes ([`crate::trickplay::audio_rendition_args`])
+/// cover the whole title from 0 with source-rooted timestamps; every non-live
+/// VOD session on the synthesized grid (including resumed and backfilled ones,
+/// which preserve title-time PTS/tfdt via `-output_ts_offset`) and every
+/// pre-encoded entry shares that timeline, so AVPlayer switches cleanly at any
+/// offset. Off-grid sessions (copy-remux without a cached keyframe map, which
+/// fall back to the on-disk EVENT playlist) and live streams have no finite
+/// master and skip the detached passes.
+fn alt_audio_advertisable(on_grid: bool, preencoded: bool, media_kind: &str) -> bool {
+    (on_grid || preencoded) && !crate::args::is_live_media_kind(media_kind)
 }
 
 /// Build one [`AudioRendition`] from an optional source [`AudioTrack`]. `NAME`

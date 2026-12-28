@@ -2131,22 +2131,29 @@ fn blank_language_falls_through_to_title() {
 }
 
 #[test]
-fn alt_audio_suppressed_on_resumed_sessions() {
-    // From-start plays advertise the group; any resumed (or post-seek)
-    // offset suppresses it, because the from-0 renditions' source-rooted
-    // timestamps disagree with the -ss video variant's re-stamped PTS by the
-    // full resume distance (no cross-rendition sync anchor for AVPlayer).
+fn alt_audio_advertisable_on_vod_grid_and_preencoded_only() {
+    // Non-live sessions on the VOD grid (fresh or resumed, since resumed
+    // children preserve title timestamps via `-output_ts_offset`) and
+    // pre-encoded entries advertise native alternate-audio renditions.
     assert!(
-        alt_audio_advertisable(0),
-        "from-start must advertise alt-audio"
+        alt_audio_advertisable(true, false, "movie"),
+        "on-grid VOD session (fresh or resumed) must advertise alt-audio"
     );
     assert!(
-        !alt_audio_advertisable(1),
-        "any resume offset must suppress"
+        alt_audio_advertisable(true, false, "episode"),
+        "on-grid episode session must advertise alt-audio"
     );
     assert!(
-        !alt_audio_advertisable(2400),
-        "a 40min resume must suppress alt-audio"
+        alt_audio_advertisable(false, true, "movie"),
+        "pre-encoded entry must advertise alt-audio"
+    );
+    assert!(
+        !alt_audio_advertisable(false, false, "movie"),
+        "off-grid copy-remux without keyframe cache has no master and must suppress"
+    );
+    assert!(
+        !alt_audio_advertisable(true, false, "live"),
+        "live streams must never advertise VOD alt-audio renditions"
     );
 }
 

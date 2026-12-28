@@ -585,24 +585,6 @@ impl SessionManager {
             self.spawn_trickplay_thumbs(&session_id, &opts.input_path, &dir);
         }
 
-        // Alternate-audio renditions (experimental; TRANSCODER_ALT_AUDIO, default
-        // OFF): for each EXTRA audio track the plan selected, a detached one-shot
-        // segments that track into its own `audio_{n}.m3u8` rendition beside the
-        // segments — the URI the native master advertises. The primary stays
-        // muxed in-band, so the main stream is untouched; a failed pass just
-        // drops that one language from the picker. Native + multi-track only
-        // (empty `extra_audio` otherwise). See [`crate::trickplay`].
-        // Skip the passes entirely on a resumed session: the from-0 renditions
-        // would not align with the -ss video variant's re-stamped PTS, so the
-        // native master suppresses the group (alt_audio_advertisable) and the
-        // segments would just be wasted CPU on the NAS.
-        if crate::trickplay::alt_audio_enabled()
-            && alt_audio_advertisable(opts.start_secs)
-            && let TranscodePlan::Transcode { extra_audio, .. } = &opts.plan
-        {
-            self.spawn_audio_renditions(&session_id, &opts.input_path, &dir, extra_audio);
-        }
-
         // Native full-timeline VOD alignment (see `grid_start`); off the grid,
         // a raw `-ss` + start_number 0 matching the on-disk (EVENT) fallback.
         let grid = self
@@ -617,6 +599,27 @@ impl SessionManager {
             grid.as_ref().map_or((opts.start_secs, 0, None, None), |g| {
                 (g.secs, g.number, g.keyframe_secs, g.hls_secs)
             });
+
+        // Alternate-audio renditions (experimental; TRANSCODER_ALT_AUDIO, default
+        // OFF): for each EXTRA audio track the plan selected, a detached one-shot
+        // segments that track into its own `audio_{n}.m3u8` rendition beside the
+        // segments — the URI the native master advertises. The primary stays
+        // muxed in-band, so the main stream is untouched; a failed pass just
+        // drops that one language from the picker. Native + multi-track only
+        // (empty `extra_audio` otherwise). See [`crate::trickplay`].
+        // Resumed VOD sessions on the grid preserve title-rooted PTS/tfdt via
+        // `-output_ts_offset`, so from-0 renditions align at any resume offset;
+        // off-grid copy-remuxes and live streams have no finite master and skip
+        // the detached passes (`alt_audio_advertisable`).
+        let mut audio_renditions_spawned = false;
+        if crate::trickplay::alt_audio_enabled()
+            && alt_audio_advertisable(grid.is_some(), false, &opts.media_kind)
+            && let TranscodePlan::Transcode { extra_audio, .. } = &opts.plan
+            && !extra_audio.is_empty()
+        {
+            self.spawn_audio_renditions(&session_id, &opts.input_path, &dir, extra_audio);
+            audio_renditions_spawned = true;
+        }
 
         let child = self
             .spawn_child(
@@ -689,6 +692,7 @@ impl SessionManager {
             ctl: ctl_tx,
             _permit: Some(permit),
             preencoded: None,
+            audio_renditions_spawned,
             plan: opts.plan,
             input_path: opts.input_path,
             source_codec: opts.source_codec,

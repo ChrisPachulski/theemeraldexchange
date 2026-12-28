@@ -284,6 +284,7 @@ impl SessionManager {
                 lease,
                 resume_secs: opts.start_secs,
             }),
+            audio_renditions_spawned: true,
             plan: opts.plan,
             input_path: opts.input_path,
             source_codec: opts.source_codec,
