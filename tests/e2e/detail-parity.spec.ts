@@ -387,3 +387,25 @@ test("end card after a show's last episode: Done closes the player", async ({ pa
   await card.getByRole('button', { name: 'Done' }).click()
   await expect(page.getByRole('dialog', { name: /Breaking Bad/ })).toHaveCount(0)
 })
+
+test('a missing movie shows only the signed-in member’s latest request status', async ({ page }) => {
+  await setup(page)
+  await page.route('**/api/radarr/api/v3/movie', (r) => r.fulfill(json([{ ...MATRIX, hasFile: false }])))
+  await page.route('**/api/grabs/by-item?*', (route) => {
+    const params = new URL(route.request().url()).searchParams
+    expect(params.get('app')).toBe('radarr')
+    expect(params.get('itemId')).toBe(String(MATRIX.id))
+    const sameTitle = { itemId: MATRIX.id, app: 'radarr' }
+    return route.fulfill(json([
+      { ...sameTitle, ts: '2026-12-27T18:02:00Z', type: 'grab_failed', sub: 'local:another-member' },
+      { ...sameTitle, ts: '2026-12-27T18:01:00Z', type: 'grab_succeeded', release: { title: 'Older unattributed release' } },
+      { ...sameTitle, ts: '2026-12-27T18:00:00Z', type: 'no_matching_releases', sub: REGULAR_USER.sub },
+    ]))
+  })
+
+  await page.goto('/#/movies/7')
+  const detail = page.getByRole('dialog', { name: 'The Matrix' })
+  await expect(detail.getByText('Awaiting download', { exact: true })).toBeVisible()
+  await expect(detail.getByText('No matching release', { exact: true })).toBeVisible()
+  await expect(detail.getByText(/Request sent|couldn't be sent|unattributed release/)).toHaveCount(0)
+})

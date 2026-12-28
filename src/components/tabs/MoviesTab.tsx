@@ -11,6 +11,7 @@ import { LibraryBrowse, type BrowseRow } from '../library/LibraryBrowse'
 import type { Card } from '../home/HomeShelves'
 import { continueWatching } from '../home/shelves'
 import { DetailModal, type DetailMeta } from '../detail/DetailModal'
+import { RequestStatus } from '../detail/RequestStatus'
 import { ArrAdvancedPanel } from '../detail/ArrAdvancedPanel'
 import { AddMovieModal } from '../add/AddMovieModal'
 import { Toast } from '../toast/Toast'
@@ -643,6 +644,9 @@ export function MoviesTab() {
               })
             : null
         }
+        requestStatus={sections.arr && viewing && 'id' in viewing
+          ? <RequestStatus app="radarr" itemId={viewing.id} />
+          : undefined}
         unavailableNote={
           viewingAvailability === 'not_released'
             ? 'Not released yet'

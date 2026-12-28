@@ -1,0 +1,83 @@
+/* Compact member request status pill inside DetailModal's hero action row.
+   Stays non-interactive and visually secondary to play/add actions, using
+   only locked palette tokens from tokens.css (hue 158 neutrals/emerald and
+   the mirror --danger token). */
+
+.request-status {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s-2);
+  max-width: 100%;
+  padding: var(--s-3) var(--s-4);
+  border-radius: var(--r-pod);
+  border: 1px solid var(--border);
+  background: color-mix(in oklch, var(--surface-2) 60%, transparent);
+  color: var(--text-muted);
+  font-family: var(--font-display);
+  font-size: var(--t-xs);
+  font-weight: var(--w-ui);
+  letter-spacing: var(--tr-eyebrow);
+  text-transform: uppercase;
+  line-height: 1;
+  cursor: default;
+}
+
+.request-status__dot {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--text-subtle);
+}
+
+.request-status__label {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.request-status--active {
+  color: var(--text);
+  border-color: var(--hairline-emerald);
+  background: var(--emerald-ghost);
+}
+
+.request-status--active .request-status__dot {
+  background: var(--emerald);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .request-status--active .request-status__dot {
+    animation: request-status-pulse 1.8s var(--ease) infinite;
+  }
+}
+
+@keyframes request-status-pulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.35; }
+}
+
+.request-status--sent {
+  color: var(--text);
+  border-color: var(--emerald-dim);
+  background: var(--emerald-ghost);
+}
+
+.request-status--sent .request-status__dot {
+  background: var(--emerald);
+}
+
+.request-status--muted {
+  color: var(--text-muted);
+  border-color: var(--border);
+  background: color-mix(in oklch, var(--surface-2) 60%, transparent);
+}
+
+.request-status--problem {
+  color: var(--danger);
+  border-color: color-mix(in oklch, var(--danger) 45%, transparent);
+  background: color-mix(in oklch, var(--danger) 10%, transparent);
+}
+
+.request-status--problem .request-status__dot {
+  background: var(--danger);
+}

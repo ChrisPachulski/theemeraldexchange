@@ -9,8 +9,8 @@ import { anyFilterOn, type FamilyFilters } from '../familyFilters'
 const POLICY_KEY = ['policy'] as const
 const POLICY_STALE_MS = 5 * 60 * 1000
 
-async function fetchOwnPolicy(): Promise<Policy> {
-  const r = await fetch(apiUrl('/api/policy'), { credentials: 'include' })
+async function fetchOwnPolicy(signal?: AbortSignal): Promise<Policy> {
+  const r = await fetch(apiUrl('/api/policy'), { credentials: 'include', signal })
   if (!r.ok) await throwApiError(r, 'load policy')
   return (await r.json()) as Policy
 }
@@ -26,11 +26,31 @@ export function usePolicy(): Policy {
   const isAdmin = role === 'admin'
   const q = useQuery({
     queryKey: POLICY_KEY,
-    queryFn: fetchOwnPolicy,
+    queryFn: () => fetchOwnPolicy(),
     enabled: !isAdmin,
     staleTime: POLICY_STALE_MS,
   })
   return isAdmin ? OPEN_POLICY : (q.data ?? OPEN_POLICY)
+}
+
+/** For new surfaces whose metadata is withheld until the member's policy is known. */
+export function useConfirmedPolicy(enabled: boolean): Policy | undefined {
+  const { role, user, sessionState } = useAuth()
+  const sub = sessionState === 'authenticated' ? user?.sub : undefined
+  const query = useQuery({
+    queryKey: [...POLICY_KEY, sub],
+    queryFn: ({ signal }) => fetchOwnPolicy(signal),
+    enabled: enabled && !!sub && role === 'user',
+    staleTime: POLICY_STALE_MS,
+    retry: false,
+  })
+  if (!enabled || !sub) return undefined
+  if (role === 'admin') return OPEN_POLICY
+  if (role !== 'user' || !query.isSuccess) return undefined
+  const policy = query.data
+  if (!policy || typeof policy.kid !== 'boolean' ||
+      (policy.maxContentRating !== null && typeof policy.maxContentRating !== 'string')) return undefined
+  return policy
 }
 
 /** The signed-in person's family filters, or null when none is on (also
@@ -43,7 +63,7 @@ export function useFamilyFilters(): FamilyFilters | null {
   const { role } = useAuth()
   const q = useQuery({
     queryKey: POLICY_KEY,
-    queryFn: fetchOwnPolicy,
+    queryFn: () => fetchOwnPolicy(),
     enabled: role !== null,
     staleTime: POLICY_STALE_MS,
   })

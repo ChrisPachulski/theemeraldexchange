@@ -11,6 +11,7 @@ import { LibraryBrowse, type BrowseRow } from '../library/LibraryBrowse'
 import type { Card } from '../home/HomeShelves'
 import { continueWatching, episodeLabel as resumeEpisodeLabel, titleKey } from '../home/shelves'
 import { DetailModal, type DetailMeta, type SeasonEpisode } from '../detail/DetailModal'
+import { RequestStatus } from '../detail/RequestStatus'
 import { ArrAdvancedPanel } from '../detail/ArrAdvancedPanel'
 import { AddSeriesModal } from '../add/AddSeriesModal'
 import { Toast } from '../toast/Toast'
@@ -712,6 +713,9 @@ export function TvTab() {
               })
             : null
         }
+        requestStatus={sections.arr && viewing && 'id' in viewing
+          ? <RequestStatus app="sonarr" itemId={viewing.id} />
+          : undefined}
         unavailableNote={
           viewingAvailability === 'not_released'
             ? 'Not aired yet'
