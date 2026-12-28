@@ -1,5 +1,7 @@
 //! Session subtitle playlists, cached track publication, direct-play extraction, and picture subtitle OCR.
 
+use std::path::Path;
+
 use super::*;
 
 /// Outcome of an explicit on-demand picture-subtitle request.
