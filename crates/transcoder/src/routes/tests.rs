@@ -1,4 +1,3 @@
-
 use super::*;
 use crate::args::HwEncoder;
 use crate::concurrency::{Caps, Limiter};
@@ -2777,13 +2776,8 @@ async fn a_prepared_file_has_every_track_in_place_when_the_grant_returns() {
         false
     );
 
-    let asked = std::time::Instant::now();
     let (_, master) = native_get(&app, format!("/api/transcode/session/{sid}/index.m3u8")).await;
     assert_eq!(master.matches("TYPE=SUBTITLES").count(), 3, "{master}");
-    assert!(
-        asked.elapsed() < std::time::Duration::from_secs(2),
-        "a master with ready tracks does not wait"
-    );
     assert_eq!(
         subtitle_passes(tmp.path()),
         1,

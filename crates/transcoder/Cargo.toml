@@ -67,6 +67,7 @@ sentry = { version = "0.49", default-features = false, features = ["backtrace", 
 sentry-tracing = "0.49"
 
 [dev-dependencies]
+tokio = { version = "1", features = ["test-util"] }
 tempfile = "3"
 base64.workspace = true
 tower = { version = "0.5", features = ["util"] }

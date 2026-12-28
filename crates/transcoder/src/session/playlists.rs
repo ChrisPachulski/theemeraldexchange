@@ -335,8 +335,8 @@ impl SessionManager {
 mod tests {
     use super::*;
 
-    #[tokio::test]
-    async fn native_master_advertises_the_full_track_once_it_is_ready() {
+    #[tokio::test(start_paused = true)]
+    async fn native_master_waits_only_for_an_unfinished_track() {
         let directory = tempfile::tempdir().unwrap();
         let subs = Arc::new(SessionSubs::default());
         let mut track = Offer {
@@ -355,11 +355,16 @@ mod tests {
         .unwrap();
         subs.add(track.clone());
         let input = || (None, subs.clone(), directory.path().to_owned());
+        subs.pending
+            .store(true, std::sync::atomic::Ordering::Release);
+        let awaiting_track = tokio::time::Instant::now();
         assert!(
             SessionManager::advertisable_subtitles(input())
                 .await
                 .is_empty()
         );
+
+        assert!(awaiting_track.elapsed() >= MASTER_SUBTITLE_WAIT);
 
         track.key = "ocr-3".into();
         std::fs::write(
@@ -368,9 +373,11 @@ mod tests {
         )
         .unwrap();
         subs.add(track);
+        let ready = tokio::time::Instant::now();
         assert_eq!(
             SessionManager::advertisable_subtitles(input()).await.len(),
             1
         );
+        assert_eq!(ready.elapsed(), Duration::ZERO);
     }
 }
