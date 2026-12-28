@@ -445,6 +445,7 @@ impl<'a> ImageReader<'a> {
         source: &'a Path,
         streams: &[SubtitleTrack],
         track: &SubtitleTrack,
+        coverage: Option<&std::sync::atomic::AtomicU64>,
         publish: impl FnMut(Vec<crate::subs::Cue>) -> Fut + Send,
     ) -> Self {
         let wanted = Self::wanted(streams);
@@ -454,6 +455,7 @@ impl<'a> ImageReader<'a> {
             &wanted,
             track.index,
             track.language.as_deref(),
+            coverage,
             publish,
         )
         .await;

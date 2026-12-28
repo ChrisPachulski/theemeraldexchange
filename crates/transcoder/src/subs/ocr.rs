@@ -1373,7 +1373,7 @@ pub async fn extract(
         dir: WorkDir::new()?,
         streams: streams.to_vec(),
     };
-    extract_into(tools, input, &out, None).await?;
+    extract_into(tools, input, &out, None, None).await?;
     Ok(out)
 }
 
@@ -1382,13 +1382,31 @@ async fn extract_into(
     input: &Path,
     out: &ExtractedStreams,
     preview_index: Option<i64>,
+    clock: Option<&Path>,
 ) -> Result<(), OcrError> {
     let outputs: Vec<_> = out
         .streams
         .iter()
         .map(|(index, codec)| (*index, *codec, out.path(*index)))
         .collect();
-    let args = preview_extract_args(&input.to_string_lossy(), &outputs, preview_index);
+    let mut args = preview_extract_args(&input.to_string_lossy(), &outputs, preview_index);
+    if let Some(clock) = clock {
+        // The subtitle mux's next packet may be minutes ahead. Inspect the
+        // copied video's actual DTS before committing a blank caption interval.
+        args.extend([
+            "-map".into(),
+            "0:v:0".into(),
+            "-c:v".into(),
+            "copy".into(),
+            "-f".into(),
+            "framecrc".into(),
+            "-flush_packets".into(),
+            "1".into(),
+            "-fs".into(),
+            "16777216".into(),
+            clock.to_string_lossy().into_owned(),
+        ]);
+    }
     let mut cmd = launch::niced(Tool::Ffmpeg, &tools.ffmpeg_bin, &args)?;
     cmd.stdin(std::process::Stdio::null());
     cmd.stdout(std::process::Stdio::null());
@@ -1410,6 +1428,7 @@ pub(crate) async fn extract_with_picture_preview<Fut: std::future::Future<Output
     streams: &[(i64, ImageCodec)],
     index: i64,
     language: Option<&str>,
+    coverage: Option<&std::sync::atomic::AtomicU64>,
     publish: impl FnMut(Vec<Cue>) -> Fut + Send,
 ) -> Result<ExtractedStreams, OcrError> {
     let out = ExtractedStreams {
@@ -1422,22 +1441,72 @@ pub(crate) async fn extract_with_picture_preview<Fut: std::future::Future<Output
         .iter()
         .find(|(stream_index, _)| *stream_index == index)
     {
-        let mut extraction = std::pin::pin!(extract_into(tools, input, &out, Some(index)));
+        let clock = coverage.map(|_| out.dir.0.join("picture-clock.crc"));
+        let mut extraction = std::pin::pin!(extract_into(
+            tools,
+            input,
+            &out,
+            Some(index),
+            clock.as_deref()
+        ));
         let path = out.path(index);
         let path = if stream.1 == ImageCodec::Pgs {
             path
         } else {
             path.with_extension("nut")
         };
-        let preview = preview_growing_pictures(tools, path, stream, language, publish);
+        let preview = preview_growing_pictures(
+            tools,
+            path,
+            stream,
+            language,
+            coverage.zip(clock.as_deref()),
+            publish,
+        );
         tokio::select! {
             result = &mut extraction => result?,
             _ = preview => extraction.as_mut().await?,
         }
     } else {
-        extract_into(tools, input, &out, None).await?;
+        extract_into(tools, input, &out, None, None).await?;
     }
     Ok(out)
+}
+
+async fn scanned_picture_ms(path: &Path) -> Option<u64> {
+    use tokio::io::{AsyncReadExt, AsyncSeekExt};
+    let mut file = tokio::fs::File::open(path).await.ok()?;
+    let len = file.metadata().await.ok()?.len();
+    let mut header = Vec::new();
+    (&mut file).take(1024).read_to_end(&mut header).await.ok()?;
+    let header = std::str::from_utf8(&header).ok()?;
+    let timebase = header
+        .lines()
+        .find_map(|line| line.strip_prefix("#tb 0: "))?;
+    let (numerator, denominator) = timebase.split_once('/')?;
+    let numerator: u64 = numerator.parse().ok()?;
+    let denominator: u64 = denominator.parse().ok()?;
+    file.seek(std::io::SeekFrom::Start(len.saturating_sub(4096)))
+        .await
+        .ok()?;
+    let mut tail = Vec::new();
+    file.take(4096).read_to_end(&mut tail).await.ok()?;
+    let (complete, _) = std::str::from_utf8(&tail).ok()?.rsplit_once('\n')?;
+    let dts: u64 = complete
+        .lines()
+        .next_back()?
+        .split(',')
+        .nth(1)?
+        .trim()
+        .parse()
+        .ok()?;
+    // Keep a margin for packet interleaving between the two mux outputs.
+    Some(
+        dts.saturating_mul(numerator)
+            .saturating_mul(1000)
+            .checked_div(denominator)?
+            .saturating_sub(2500),
+    )
 }
 
 async fn preview_growing_pictures<Fut: std::future::Future<Output = ()> + Send>(
@@ -1445,6 +1514,7 @@ async fn preview_growing_pictures<Fut: std::future::Future<Output = ()> + Send>(
     path: PathBuf,
     stream: (i64, ImageCodec),
     language: Option<&str>,
+    progress: Option<(&std::sync::atomic::AtomicU64, &Path)>,
     mut publish: impl FnMut(Vec<Cue>) -> Fut + Send,
 ) -> Result<(), OcrError> {
     use tokio::io::AsyncReadExt;
@@ -1454,9 +1524,14 @@ async fn preview_growing_pictures<Fut: std::future::Future<Output = ()> + Send>(
     let mut last_start = None;
     let mut prepared = Vec::new();
     let mut updates = 0;
+    let mut open_from = None;
     let work = WorkDir::new()?;
     while updates < MAX_UPDATES {
         tokio::time::sleep(Duration::from_millis(500)).await;
+        let scanned = match progress {
+            Some((_, clock)) => scanned_picture_ms(clock).await,
+            None => None,
+        };
         let Ok(file) = tokio::fs::File::open(&path).await else {
             continue;
         };
@@ -1465,6 +1540,12 @@ async fn preview_growing_pictures<Fut: std::future::Future<Output = ()> + Send>(
             return Ok(());
         }
         if len == seen_len {
+            if let (Some((coverage, _)), Some(scanned)) = (progress, scanned) {
+                coverage.fetch_max(
+                    scanned.min(open_from.unwrap_or(u64::MAX)),
+                    Ordering::Release,
+                );
+            }
             continue;
         }
         seen_len = len;
@@ -1479,8 +1560,9 @@ async fn preview_growing_pictures<Fut: std::future::Future<Output = ()> + Send>(
             }
             bytes = tokio::fs::read(destination).await?;
         }
-        let ready = tokio::task::spawn_blocking(move || {
-            let latest = match codec {
+        let measure_coverage = progress.is_some();
+        let (unclosed, ready) = tokio::task::spawn_blocking(move || {
+            let (latest, unclosed) = match codec {
                 ImageCodec::Pgs => {
                     let mut decoder = pgs::Decoder::new();
                     let mut input = std::io::Cursor::new(&bytes);
@@ -1490,19 +1572,26 @@ async fn preview_growing_pictures<Fut: std::future::Future<Output = ()> + Send>(
                             latest = latest.max(Some(cue.start_ms));
                         }
                     }
-                    latest
+                    (latest, decoder.unclosed_start_ms())
                 }
                 ImageCodec::VobSub | ImageCodec::Dvb => {
                     let mkv = vobsub::parse_mkv(&bytes);
-                    vobsub::prefix_cue_times(&mkv)
+                    let closed = vobsub::prefix_cue_times(&mkv)
                         .last()
-                        .map(|cue| cue.start_ms)
+                        .map(|cue| cue.start_ms);
+                    let final_picture = if measure_coverage {
+                        vobsub::cue_times(&mkv).last().map(|cue| cue.start_ms)
+                    } else {
+                        None
+                    };
+                    (closed, final_picture.filter(|start| Some(*start) > closed))
                 }
             };
-            (latest > last_start).then_some((latest, bytes))
+            (unclosed, (latest > last_start).then_some((latest, bytes)))
         })
         .await
         .map_err(|error| OcrError::Engine(error.to_string()))?;
+        open_from = unclosed;
         if let Some((latest, bytes)) = ready {
             let snapshot = ExtractedStreams {
                 opening_only: true,
@@ -1523,6 +1612,12 @@ async fn preview_growing_pictures<Fut: std::future::Future<Output = ()> + Send>(
                 publish(prepared.clone()).await;
                 updates += 1;
             }
+        }
+        if let (Some((coverage, _)), Some(scanned)) = (progress, scanned) {
+            coverage.fetch_max(
+                scanned.min(open_from.unwrap_or(u64::MAX)),
+                Ordering::Release,
+            );
         }
     }
     Ok(())
@@ -2153,6 +2248,19 @@ mod tests {
                 cue(5000, 6000, "Later")
             ]
         );
+    }
+
+    #[tokio::test]
+    async fn picture_clock_uses_the_last_complete_video_record() {
+        let work = WorkDir::new().unwrap();
+        let clock = work.0.join("scan.crc");
+        tokio::fs::write(
+            &clock,
+            "#tb 0: 1/1000\n0, 10000, 10300, 40, 184, 0x0\n0, 22000, 22040, 40, 184, 0x1\n0, 96000",
+        )
+        .await
+        .unwrap();
+        assert_eq!(scanned_picture_ms(&clock).await, Some(19_500));
     }
 
     #[test]

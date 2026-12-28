@@ -287,6 +287,12 @@ impl Decoder {
         }
     }
 
+    pub(super) fn unclosed_start_ms(&self) -> Option<u64> {
+        let showing = self.showing.as_ref().map(|value| value.cue.start_ms);
+        let pending = self.pending.as_ref().map(|value| value.pts_ms);
+        showing.into_iter().chain(pending).min()
+    }
+
     /// End of stream: a cue still on screen is closed [`OPEN_CUE_MS`] after
     /// its start (or at the last timestamp seen, if that is later).
     pub fn finish(&mut self) -> Option<ImageCue> {

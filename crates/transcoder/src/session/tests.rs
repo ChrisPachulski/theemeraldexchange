@@ -4930,7 +4930,7 @@ async fn on_demand_ocr_handles_oversized_file_dedupes_honors_off_cancels_caches_
     {
         let mut reads = mgr.image_reads.lock().unwrap();
         for i in 0..MAX_IMAGE_READS {
-            reads.insert(format!("/busy/{i}.mkv"));
+            reads.insert(format!("/busy/{i}.mkv"), Arc::default());
         }
     }
     assert_eq!(

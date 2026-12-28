@@ -129,6 +129,138 @@ pub(crate) fn media_tag(rendition: &SubtitleRendition) -> String {
     )
 }
 
+pub(crate) const NATIVE_PICTURE_PLAYLIST: &str = "native-picture.m3u8";
+const NATIVE_PICTURE_SEGMENT_PREFIX: &str = "native-picture-";
+const PICTURE_SEGMENT_MS: u64 = crate::args::HLS_SEGMENT_SECS as u64 * 1000;
+const INITIAL_PICTURE_SEGMENTS: usize = 2;
+// MPEG-TS uses FFmpeg's default mux offset of 1.4 seconds.
+const PICTURE_VTT_HEADER: &str = "WEBVTT\nX-TIMESTAMP-MAP=LOCAL:00:00:00.000,MPEGTS:126000\n\n";
+
+pub(crate) fn native_picture_segment(name: &str) -> Option<usize> {
+    name.strip_prefix(NATIVE_PICTURE_SEGMENT_PREFIX)?
+        .strip_suffix(".vtt")?
+        .parse()
+        .ok()
+}
+
+/// The native master points at one stable rendition. The EVENT playlist can
+/// append more segments, but the contents of every announced segment are fixed.
+#[derive(Debug)]
+pub(crate) struct NativePicture {
+    pub key: String,
+    pub rendition: SubtitleRendition,
+    duration_ms: u64,
+    segments: Vec<PictureSegment>,
+    finished: bool,
+}
+
+#[derive(Debug)]
+struct PictureSegment {
+    end_ms: u64,
+    body: Option<String>,
+}
+
+impl NativePicture {
+    pub fn new(offer: Offer, duration_secs: u64) -> Self {
+        let key = offer.key.clone();
+        let mut rendition = renditions(&[offer]).remove(0);
+        rendition.uri = NATIVE_PICTURE_PLAYLIST.into();
+        Self {
+            key,
+            rendition,
+            duration_ms: duration_secs * 1000,
+            segments: Vec::new(),
+            finished: false,
+        }
+    }
+
+    pub fn is_announced(&self) -> bool {
+        !self.segments.is_empty()
+    }
+
+    pub fn append(&mut self, vtt: &str, coverage: u64, finished: bool) {
+        if self.finished {
+            return;
+        }
+        let mut cues = crate::subs::vtt::parse(vtt);
+        cues.sort_by_key(|cue| cue.start_ms);
+        let confirmed = cues
+            .iter()
+            .map(|cue| cue.end_ms)
+            .max()
+            .unwrap_or(0)
+            .max(coverage);
+        let available = if finished {
+            self.duration_ms
+        } else if self.segments.is_empty() && confirmed == 0 {
+            PICTURE_SEGMENT_MS * INITIAL_PICTURE_SEGMENTS as u64
+        } else {
+            confirmed
+        }
+        .min(self.duration_ms);
+        let mut start = self.segments.last().map_or(0, |segment| segment.end_ms);
+        let mut first = 0;
+        while start < available {
+            // A short segment ends at the last confirmed cue, so AVPlayer
+            // receives its whole interval and later cues can follow without
+            // rewriting this part of the playlist.
+            let end = (start + PICTURE_SEGMENT_MS).min(available);
+            while cues.get(first).is_some_and(|cue| cue.end_ms <= start) {
+                first += 1;
+            }
+            let selected: Vec<_> = cues[first..]
+                .iter()
+                .take_while(|cue| cue.start_ms < end)
+                .filter(|cue| cue.end_ms > start)
+                .cloned()
+                .collect();
+            let body = (!selected.is_empty()).then(|| {
+                let document = crate::subs::vtt::write(&selected);
+                format!(
+                    "{PICTURE_VTT_HEADER}{}",
+                    document.trim_start_matches("WEBVTT\n\n")
+                )
+            });
+            self.segments.push(PictureSegment { end_ms: end, body });
+            start = end;
+        }
+        self.finished = finished;
+    }
+
+    pub fn playlist(&self) -> String {
+        use std::fmt::Write as _;
+        let target = crate::args::HLS_SEGMENT_SECS;
+        let mut body = format!(
+            "#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:{target}\n#EXT-X-MEDIA-SEQUENCE:0\n#EXT-X-PLAYLIST-TYPE:EVENT\n"
+        );
+        let mut start = 0;
+        for (index, segment) in self.segments.iter().enumerate() {
+            let duration = (segment.end_ms - start) as f64 / 1000.0;
+            let _ = writeln!(
+                body,
+                "#EXTINF:{duration:.3},\n{NATIVE_PICTURE_SEGMENT_PREFIX}{index}.vtt"
+            );
+            start = segment.end_ms;
+        }
+        if self.finished {
+            body.push_str("#EXT-X-ENDLIST\n");
+        }
+        body
+    }
+
+    pub fn segment(&self, index: usize) -> Option<Vec<u8>> {
+        Some(
+            self.segments
+                .get(index)?
+                .body
+                .as_deref()
+                .unwrap_or(PICTURE_VTT_HEADER)
+                .as_bytes()
+                .to_vec(),
+        )
+    }
+}
+
 /// The subtitle MEDIA playlist: one segment — the whole sidecar VTT — spanning
 /// the full title. AVPlayer fetches the file once and windows cues itself.
 /// `None` mirrors `vod_manifest::synthesize` on an unusable duration.
@@ -161,6 +293,61 @@ fn playlist_for(total_duration_secs: f64, vtt_uri: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn native_picture_appends_stable_segments_and_closes_the_playlist() {
+        let mut picture = NativePicture::new(
+            Offer {
+                key: "ocr-2".into(),
+                language: Some("eng".into()),
+                title: None,
+                forced: true,
+                sdh: false,
+                source: "ocr",
+                shifted: false,
+            },
+            19,
+        );
+        picture.append("", 0, false);
+        assert!(picture.playlist().contains("native-picture-1.vtt"));
+        assert!(picture.segment(2).is_none());
+
+        let vtt = "WEBVTT\n\n00:00:02.000 --> 00:00:03.000\nEarly\n\n00:00:12.000 --> 00:00:15.000\nLate\n";
+        picture.append(vtt, 0, false);
+        assert!(
+            !String::from_utf8(picture.segment(1).unwrap())
+                .unwrap()
+                .contains("Early")
+        );
+        assert!(
+            String::from_utf8(picture.segment(6).unwrap())
+                .unwrap()
+                .contains("Late")
+        );
+        assert!(
+            String::from_utf8(picture.segment(7).unwrap())
+                .unwrap()
+                .contains("Late")
+        );
+        assert!(
+            picture
+                .playlist()
+                .contains("#EXTINF:1.000,\nnative-picture-7.vtt")
+        );
+        assert!(picture.segment(8).is_none());
+
+        picture.append(vtt, 0, true);
+        assert!(
+            String::from_utf8(picture.segment(7).unwrap())
+                .unwrap()
+                .contains("Late")
+        );
+        assert!(
+            picture
+                .playlist()
+                .ends_with("#EXTINF:2.000,\nnative-picture-9.vtt\n#EXT-X-ENDLIST\n")
+        );
+    }
 
     /// Fuzz regression: a track's language tag wrote its own playlist line.
     #[test]
