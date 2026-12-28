@@ -267,3 +267,38 @@ test('same-title remakes use their own posters, including a legacy row with no e
     await expect(cards.nth(i).locator('img')).toHaveAttribute('src', new RegExp(`/api/media/images/.*/${poster}\\.jpg`))
   }
 })
+
+test('TV Shows resumes a local series at its saved position from the episode picker', async ({ page }) => {
+  await setup(page, { mediaEnabled: true, sonarrEnabled: false, radarrEnabled: false })
+  await page.route('**/api/media/**', (route) => {
+    const path = new URL(route.request().url()).pathname
+    if (path === '/api/media/shows') {
+      return route.fulfill(json({ items: [{ id: 77, title: 'Weekend Series' }], total: 1 }))
+    }
+    if (path === '/api/media/shows/77/episodes') {
+      return route.fulfill(json({ items: [
+        { id: 8, show_id: 77, season: 1, episode: 1, title: 'Dawn', file_id: 80 },
+        { id: 9, show_id: 77, season: 1, episode: 2, title: 'Dusk', file_id: 81 },
+      ], total: 2 }))
+    }
+    if (path === '/api/media/watch') {
+      return route.fulfill(json({ items: [{
+        media_kind: 'episode', media_id: 9, show_id: 77, position_secs: 300, duration_secs: 1500,
+        watched_at: '2026-12-27T20:00:00Z', completed: 0,
+      }] }))
+    }
+    if (path === '/api/media/playback/episode/9') {
+      return route.fulfill(json({ delivery: 'progressive', url: '/api/media/stream/episode/9', durationSecs: 1500 }))
+    }
+    return route.fulfill(json({ items: [] }))
+  })
+
+  await page.goto('/#/tv')
+  await page.getByRole('button', { name: /Weekend Series/ }).click()
+  const episodes = page.getByRole('dialog', { name: 'Weekend Series episodes' })
+  await expect(episodes.getByRole('button', { name: /Dawn/ })).toBeVisible()
+  const grant = page.waitForRequest((request) => new URL(request.url()).pathname === '/api/media/playback/episode/9')
+  await episodes.getByRole('button', { name: 'Resume S1E2' }).press('Enter')
+  expect((await grant).postDataJSON().start_secs).toBe(300)
+  await expect(page.getByRole('group', { name: 'Resume playback' })).toHaveCount(0)
+})

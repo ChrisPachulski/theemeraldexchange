@@ -17,7 +17,7 @@ import { EmeraldMark } from '../atmosphere/EmeraldMark'
 import { CollectionError, CollectionPicker, type CollectionSummary } from './CollectionPicker'
 import './TvTab.css'
 
-type Playing = { kind: 'movie' | 'episode'; id: number; title: string }
+type Playing = { kind: 'movie' | 'episode'; id: number; title: string; resumeNow?: boolean }
 
 function isKnownEmptyForKind(c: CollectionSummary, kind: 'movies' | 'tv'): boolean {
   const kindCount = kind === 'movies' ? c.movieCount : c.showCount
@@ -187,8 +187,9 @@ export function LocalLibraryTab({ kind }: { kind: 'movies' | 'tv' }) {
         <EpisodePicker
           showId={show.id}
           showTitle={show.title}
+          watch={watch}
           onClose={() => setShow(null)}
-          onPlay={(ep, title) => setPlaying({ kind: 'episode', id: ep.id, title })}
+          onPlay={(ep, title, resumeNow) => setPlaying({ kind: 'episode', id: ep.id, title, resumeNow })}
         />
       )}
       {playing && (
@@ -198,6 +199,7 @@ export function LocalLibraryTab({ kind }: { kind: 'movies' | 'tv' }) {
           id={playing.id}
           title={playing.title}
           startPositionSecs={resumePosition(watch.data?.get(`${playing.kind}:${playing.id}`))}
+          autoResume={playing.resumeNow}
           onClose={() => setPlaying(null)}
         />
       )}
