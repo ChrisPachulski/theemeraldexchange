@@ -28,7 +28,7 @@ describe.skipIf(!compose && !process.env.CI)('self-host settings reach the servi
         MEDIA_SECOND_READING: 'dry-run', MEDIA_IMAGE_CACHE_MB: '2048', MEDIA_SUBTITLE_WINDOW: '', TZ: 'UTC',
       })
       expect(service('transcoder')).toMatchObject({
-        TRANSCODER_PLAY_OCR_MBPS: 'quick', TRANSCODER_HDR_MASTER: '1', TRANSCODER_DV_PASSTHROUGH: '1',
+        TRANSCODER_PLAY_OCR_MBPS: 'quick', TRANSCODER_HDR_MASTER: '1', TRANSCODER_DV_PASSTHROUGH: '1', TRANSCODER_ALT_AUDIO: '1',
       })
       for (const name of ['backend', 'iptv']) {
         expect(service(name)).toMatchObject({ DB_BACKUP_KEEP: '7', DB_BACKUP_CRON: '30 3 * * *' })
@@ -53,7 +53,7 @@ describe.skipIf(!compose && !process.env.CI)('self-host settings reach the servi
       }
       const transcoder = {
         TRANSCODER_PLAY_OCR_MBPS: '24', TRANSCODER_OCR_THREADS: '1', TRANSCODER_SUBCACHE_MAX_MB: '1536',
-        TRANSCODER_REENCODE_CODECS: 'hevc', TRANSCODER_HDR_MASTER: '0', TRANSCODER_DV_PASSTHROUGH: '0',
+        TRANSCODER_REENCODE_CODECS: 'hevc', TRANSCODER_HDR_MASTER: '0', TRANSCODER_DV_PASSTHROUGH: '0', TRANSCODER_ALT_AUDIO: '0',
       }
       const tuner = { ...backup, DVR_ENABLED: '1', IPTV_TUNER_RING_MB: '21', IPTV_TUNER_WARM: '2' }
       const service = render(file, {

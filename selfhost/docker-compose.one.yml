@@ -104,6 +104,7 @@ services:
       MEDIA_SECOND_READING: "${MEDIA_SECOND_READING:-dry-run}"
       TRANSCODER_HDR_MASTER: "${TRANSCODER_HDR_MASTER:-1}"
       TRANSCODER_DV_PASSTHROUGH: "${TRANSCODER_DV_PASSTHROUGH:-1}"
+      TRANSCODER_ALT_AUDIO: "${TRANSCODER_ALT_AUDIO:-1}"
       TRANSCODER_REENCODE_CODECS: "${TRANSCODER_REENCODE_CODECS:-h264}"
       # Scheduled preparation is opt-in. First-play OCR defaults to small files (quick), use off to disable or a MB/s limit for full files.
       MEDIA_SUBTITLE_WINDOW: "${MEDIA_SUBTITLE_WINDOW:-}"
