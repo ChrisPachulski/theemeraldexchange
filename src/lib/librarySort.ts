@@ -1,4 +1,4 @@
-import { stripArticle } from './title'
+import { sortKey } from './title'
 import { matchesWords } from './wordMatch'
 
 // Shared library filter + sort for the Movies/TV tabs. Both tabs text+status
@@ -16,9 +16,9 @@ export interface LibraryItem {
 // Article-stripped title sort (Plex behavior — "The Mandalorian" sorts under M).
 type TitleYear = { title: string; year?: number | null }
 export const byTitleAsc = (a: TitleYear, b: TitleYear): number =>
-  stripArticle(a.title).localeCompare(stripArticle(b.title))
+  sortKey(a.title).localeCompare(sortKey(b.title))
 export const byTitleDesc = (a: TitleYear, b: TitleYear): number =>
-  stripArticle(b.title).localeCompare(stripArticle(a.title))
+  sortKey(b.title).localeCompare(sortKey(a.title))
 export const byYearDesc = (a: TitleYear, b: TitleYear): number =>
   (b.year ?? 0) - (a.year ?? 0) || byTitleAsc(a, b)
 export const byYearAsc = (a: TitleYear, b: TitleYear): number =>

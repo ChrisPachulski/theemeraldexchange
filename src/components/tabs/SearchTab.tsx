@@ -26,7 +26,7 @@ import { channelNumber, isAntenna } from '../../lib/channelNumber'
 import { momentTitle, readsAsLine } from '../../lib/moments'
 import { notUnderstood, ratedUpTo, readsAsRequest, understoodChips } from '../../lib/plainSearch'
 import { rankWords } from '../../lib/wordMatch'
-import { stripArticle } from '../../lib/title'
+import { sortKey } from '../../lib/title'
 import './SearchTab.css'
 
 // Per-section caps, the Apple Search tab's.
@@ -54,7 +54,7 @@ function ranked<T>(items: T[] | undefined, q: string, title: (t: T) => string): 
     if (rank !== null) hits.push({ item, rank })
   }
   return hits
-    .sort((a, b) => a.rank - b.rank || stripArticle(title(a.item)).localeCompare(stripArticle(title(b.item))))
+    .sort((a, b) => a.rank - b.rank || sortKey(title(a.item)).localeCompare(sortKey(title(b.item))))
     .map((h) => h.item)
 }
 
