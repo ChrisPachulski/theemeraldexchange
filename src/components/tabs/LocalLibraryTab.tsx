@@ -6,7 +6,7 @@ import { resumePosition, useMediaWatch } from '../../lib/hooks/useMediaLibrary'
 import { useConfirmedPolicy, useRatingGate } from '../../lib/hooks/usePolicy'
 import { effectiveCap } from '../../lib/parentalGate'
 import { useIntent } from '../../lib/router'
-import { stripArticle } from '../../lib/title'
+import { sortKey } from '../../lib/title'
 import { SearchInput } from '../search/SearchInput'
 import { ResultGrid } from '../search/ResultGrid'
 import { MediaCard } from '../search/MediaCard'
@@ -97,7 +97,7 @@ export function LocalLibraryTab({ kind }: { kind: 'movies' | 'tv' }) {
     }
     return allowedCatalog
       .filter((t) => t.title.toLowerCase().includes(words))
-      .sort((a, b) => stripArticle(a.title).localeCompare(stripArticle(b.title)) || (a.year ?? 0) - (b.year ?? 0))
+      .sort((a, b) => sortKey(a.title).localeCompare(sortKey(b.title)) || (a.year ?? 0) - (b.year ?? 0))
   }, [allowedCatalog, collectionTitles, filter])
 
   const open = (t: MediaMovie | MediaShow) => {

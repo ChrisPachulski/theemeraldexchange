@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { stripArticle } from './title'
+import { sortKey, stripArticle } from './title'
 
 describe('stripArticle', () => {
   it('strips a leading "the "', () => {
@@ -70,5 +70,32 @@ describe('stripArticle', () => {
     )
     // Apple, A Banana, Cat, An Owl, The Zebra
     expect(sorted).toEqual(['Apple', 'A Banana', 'Cat', 'An Owl', 'The Zebra'])
+  })
+})
+
+describe('sortKey', () => {
+  it('sorts by the first letter or digit, past what the title leads with', () => {
+    expect(sortKey('¡Three Amigos!')).toBe('Three Amigos!')
+    expect(sortKey("'71")).toBe('71')
+    expect(sortKey('(500) Days of Summer')).toBe('500) Days of Summer')
+    expect(sortKey('...And Justice for All')).toBe('And Justice for All')
+  })
+
+  it('drops the article before or after the leading marks', () => {
+    expect(sortKey('The Matrix')).toBe('Matrix')
+    expect(sortKey("The 'Burbs")).toBe('Burbs')
+    expect(sortKey('"The Wire"')).toBe('Wire"')
+  })
+
+  it('keeps a title of nothing but marks, and an empty one', () => {
+    expect(sortKey('!!!')).toBe('!!!')
+    expect(sortKey('')).toBe('')
+  })
+
+  it('puts a title with a leading mark among its letter', () => {
+    const titles = ['Toy Story', '¡Three Amigos!', '3:10 to Yuma', 'Thor']
+    expect([...titles].sort((a, b) => sortKey(a).localeCompare(sortKey(b)))).toEqual(
+      ['3:10 to Yuma', 'Thor', '¡Three Amigos!', 'Toy Story'],
+    )
   })
 })
