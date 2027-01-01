@@ -438,9 +438,10 @@ The gateway also connects to Sonarr, Radarr, SABnzbd and TMDB when configured.
   paid key unless the operator explicitly sets `ALLOW_EXTERNAL_RANKING=1` (members can still view
   masked status or clear a saved key). Upgrading an existing install with local
   ranking off falls back to Trending until the operator enables local ranking or sets
-  `ALLOW_EXTERNAL_RANKING=1`. In v0.11.0, when external ranking is explicitly
-  enabled and used with a member's paid key, the server filters the household library,
-  rejections, likes, dislikes, and recent titles locally and sends Anthropic only public
+  `ALLOW_EXTERNAL_RANKING=1`. When external ranking is explicitly enabled and used, requests go
+  to the provider the member chose, or else the household's: Anthropic, or any OpenAI-compatible
+  address, a model on the local network included. The server filters the household library,
+  rejections, likes, dislikes, and recent titles locally and sends that provider only public
   candidates with release years and approximate genre preferences. In v0.10.0, when
   external ranking is opted in and used, it can send library and rejection lists, likes, and
   recent titles (not all dislikes) to Anthropic. Configured TMDB and other external lookups stay
@@ -488,6 +489,25 @@ accounts, requests, downloads, live TV, recording, metadata, recommendations
 and telemetry. `USE_MEDIA_CORE=1` enables the library and transcoding proxies.
 [Origin checks](crates/auth/src/csrf.rs) distinguish browser credentials,
 device pairing and playback URLs.
+
+## Build a client or a server that speaks Emerald
+
+The part of the API that other programs can rely on is a versioned contract.
+
+- **[spec/CONTRACT.md](spec/CONTRACT.md)** has the rules: versions, capabilities, and
+  what the levels Core, Live, Agent and Layout mean. Core is stable. Live has no
+  checks yet, and Agent and Layout are provisional.
+- **[spec/openapi.yaml](spec/openapi.yaml)** describes every Core request and
+  answer. Generate a client from it, or validate against it.
+- **[crates/conformance](crates/conformance)** checks any server over HTTP and
+  prints pass or fail per check, with the section it proves.
+
+```bash
+cargo run -p emerald-conformance -- --base http://localhost:3001 --token "$TOKEN"
+```
+
+`TOKEN` is a [device token](spec/CONTRACT.md#53-signing-in). This repository's own
+gateway has to pass the same checks in `cargo test -p emerald-conformance`.
 
 ## Full-stack development
 

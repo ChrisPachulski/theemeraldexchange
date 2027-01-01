@@ -539,6 +539,35 @@ pub fn rows() -> Vec<Row> {
         row(
             Edge,
             "GET",
+            "/api/settings/ai",
+            Member,
+            "the caller's own AI provider, cap and masked key",
+        ),
+        row(
+            Edge,
+            "PUT",
+            "/api/settings/ai",
+            Member,
+            "chooses the caller's own AI provider and cap",
+        )
+        .body(json!({"provider": "anthropic", "key": "sk-ant-matrix-fixture", "monthlyCapCents": 500})),
+        row(
+            Edge,
+            "DELETE",
+            "/api/settings/ai",
+            Member,
+            "forgets the caller's own AI choice and keys",
+        ),
+        row(
+            Edge,
+            "POST",
+            "/api/settings/ai/test",
+            Member,
+            "tries the AI the caller would use",
+        ),
+        row(
+            Edge,
+            "GET",
             "/api/usage/me",
             Member,
             "the caller's own usage",
@@ -601,6 +630,16 @@ pub fn rows() -> Vec<Row> {
             Admin,
             "the running version and what the self-updater last did",
         ),
+        // No server is named here, so the handler's own check refuses it.
+        row(
+            Edge,
+            "POST",
+            "/api/admin/import/jellyfin",
+            Admin,
+            "imports members' watch state from a Jellyfin server",
+        )
+        .ok(400)
+        .body(json!({})),
         row(
             Edge,
             "GET",
@@ -689,6 +728,136 @@ pub fn rows() -> Vec<Row> {
         row(Edge, "GET", "/api/usage/log", Admin, "raw usage events"),
         row(
             Edge,
+            "PUT",
+            "/api/layout",
+            Admin,
+            "rearranges every app in the household",
+        )
+        .body(json!({"schema": 1})),
+        row(
+            Edge,
+            "GET",
+            "/api/layout/history",
+            Admin,
+            "who changed the apps' layout, and when",
+        ),
+        row(
+            Edge,
+            "POST",
+            "/api/layout/revert",
+            Admin,
+            "puts an earlier layout back",
+        )
+        .body(json!({"rev": 0})),
+        row(
+            Edge,
+            "GET",
+            "/api/agents/tokens",
+            Admin,
+            "the household's agent tokens, without their secrets",
+        ),
+        row(
+            Edge,
+            "POST",
+            "/api/agents/tokens",
+            Admin,
+            "mints an agent token, a bearer credential",
+        )
+        .ok(201)
+        .body(json!({"name": "matrix", "scopes": ["library:read"]})),
+        row(
+            Edge,
+            "DELETE",
+            "/api/agents/tokens/{id}",
+            Admin,
+            "revokes an agent token",
+        )
+        .at("/api/agents/tokens/none")
+        .ok(404),
+        row(
+            Edge,
+            "GET",
+            "/api/agents/changes",
+            Admin,
+            "what agents changed or want to change",
+        ),
+        row(
+            Edge,
+            "POST",
+            "/api/agents/changes/{id}/approve",
+            Admin,
+            "lets an agent's change happen",
+        )
+        .at("/api/agents/changes/none/approve")
+        .ok(404),
+        row(
+            Edge,
+            "POST",
+            "/api/agents/changes/{id}/reject",
+            Admin,
+            "turns an agent's change down",
+        )
+        .at("/api/agents/changes/none/reject")
+        .ok(404),
+        row(
+            Edge,
+            "POST",
+            "/api/agents/changes/{id}/undo",
+            Admin,
+            "takes an agent's change back",
+        )
+        .at("/api/agents/changes/none/undo")
+        .ok(404),
+        row(
+            Edge,
+            "GET",
+            "/api/agents/activity",
+            Admin,
+            "every agent's tool calls and changes",
+        ),
+        // An agent token opens this and nothing else does: no household
+        // caller, signed in or not, gets past the 401.
+        row(
+            Edge,
+            "POST",
+            "/api/mcp",
+            Public,
+            "an agent's tools, under its own token; no session is one",
+        )
+        .ok(401)
+        .body(json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})),
+        row(
+            Edge,
+            "GET",
+            "/api/mcp",
+            Public,
+            "tells an MCP client there is no event stream",
+        )
+        .ok(405),
+        row(
+            Edge,
+            "GET",
+            "/api/settings/ai/household",
+            Admin,
+            "the household's AI defaults, cap and total spending",
+        ),
+        row(
+            Edge,
+            "PUT",
+            "/api/settings/ai/household",
+            Admin,
+            "sets the household's AI, its key and which local addresses it may reach",
+        )
+        .body(json!({"monthlyCapCents": 500})),
+        row(
+            Edge,
+            "POST",
+            "/api/settings/ai/household/test",
+            Admin,
+            "tries the household's AI with the household's key",
+        ),
+        row(
+            Edge,
             "GET",
             "/api/recommender/metrics",
             Admin,
@@ -744,6 +913,13 @@ pub fn rows() -> Vec<Row> {
 
     // ---- discovery: metadata every member browses -------------------------------------
     v.extend([
+        row(
+            Edge,
+            "GET",
+            "/api/layout",
+            Member,
+            "how the apps arrange their tabs and rows",
+        ),
         row(
             Edge,
             "GET",
@@ -1645,6 +1821,9 @@ pub fn rows() -> Vec<Row> {
         m("GET", "/api/media/moments", Admin, "how far the subtitle index has got"),
         m("POST", "/api/media/moments/search", Internal, "lines of any title, for the gateway to put under the cap")
             .body(json!({"query": "never tell me the odds"})),
+        m("POST", "/api/media/import/backup", Internal, "copies media.db before the gateway's import"),
+        m("POST", "/api/media/import/watch", Internal, "writes any member's history, for the gateway's import")
+            .body(json!({"sub": "local:x", "old_positions": false, "plays": []})),
         m("GET", "/api/media/subtitles/coverage", Admin, "how much of the library has subtitles"),
         m("GET", "/api/media/subtitles/schedule", Admin, "when background subtitle preparation may run"),
         m("PUT", "/api/media/subtitles/schedule", Admin, "sets when background subtitle preparation may run")

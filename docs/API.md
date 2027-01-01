@@ -9,6 +9,8 @@
 This reference covers the v0.11.0 [gateway](../crates/gateway/src/app.rs) and
 [authentication routes](../crates/auth/src/lib.rs). Tables use `:id` for a path
 parameter. Availability depends on the server's features and the caller's role.
+Programs outside this repository should rely only on the routes in the
+[Emerald contract](../spec/CONTRACT.md).
 
 | Task | Routes and guidance |
 |---|---|
@@ -18,7 +20,7 @@ parameter. Availability depends on the server's features and the caller's role.
 | Browse and play | [Library](#apimedia) · [Watch history](#watch-history) · [Subtitles](#subtitle-availability) · [Family filters](#what-a-player-needs-for-family-filters) · [HLS sessions](#apitranscode) · [SyncPlay](#apisyncplay) · [Plex](#apiplex) |
 | Watch and record live TV | [IPTV and tuners](#apiiptv) · [DVR](#apidvr) · [Native clients](#antenna-and-recording-for-native-clients) · [Error codes](#error-codes) |
 | Request and download | [Sonarr](#apisonarr) · [Radarr](#apiradarr) · [SABnzbd](#apisab) · [Grabs](#apigrabs) · [Notifications](#apinotifications) |
-| Manage integrations | [Updates](#apiadminupdates) · [Settings](#apisettings) · [Usage](#apiusage) · [Recommender](#apirecommender) · [Telemetry](#apitelemetry) · [SPA fallback](#spa-fallback) |
+| Manage integrations | [Updates](#apiadminupdates) · [Jellyfin import](#apiadminimportjellyfin) · [Settings](#apisettings) · [App layout](#apilayout) · [Usage](#apiusage) · [Agents](#apiagents-apimcp) · [Recommender](#apirecommender) · [Telemetry](#apitelemetry) · [SPA fallback](#spa-fallback) |
 
 ## Reading the access column
 
@@ -103,10 +105,13 @@ Read the flags before offering the corresponding controls.
   `roomCorrection: true` appears only with media-core and
   `ROOM_CORRECTION_ENABLED` set to `1` or `true`. See
   [room correction](../crates/room-correction/README.md).
+- `agents: true` advertises [agent tokens and `/api/mcp`](#apiagents-apimcp).
 - `originalDecoders` lists the original-file formats the Apple app may decode
   (`dts`, `dtsUnpublished`, `truehd`, `dolbyVision7`). It is absent unless
   `ORIGINAL_DECODERS` enables at least one. `dts` covers the published standard.
   `dtsUnpublished` also permits decoding extensions outside that standard.
+- `layout: true` means the server keeps the apps' arrangement. See
+  [app layout](#apilayout).
 - `useLocalRecommender` is true with `USE_LOCAL_RECOMMENDER=1` and takes
   precedence over external ranking. The gateway includes `externalRankingEnabled`
   only when local ranking is off and `ALLOW_EXTERNAL_RANKING=1`. Clients require
@@ -287,6 +292,42 @@ recommender's data, including feedback, impressions and imported watch history.
   or `sent_back`.
 - `waiting` contains `{ version, since, reason }` for a pending update.
 - `problem` explains why updates are unavailable.
+
+</details>
+
+## /api/admin/import/jellyfin
+
+<details>
+<summary>Bring watch history and favourites over from a Jellyfin server</summary>
+
+[`crates/gateway/src/jellyfin_import.rs`](../crates/gateway/src/jellyfin_import.rs) ·
+[Steps for a household](SWITCHING.md)
+
+| Method | Path | Auth | Purpose |
+|---|---|---|---|
+| POST | `/api/admin/import/jellyfin` | admin | Send `{ base_url, api_key, users?, apply?, old_positions? }`. Reports what an import would change, or makes the change with `apply: true`. |
+
+`users` is a list of `{ jellyfin, member }`: a Jellyfin user's name or id, and
+the `sub` of a member here. Without it the answer only lists both sides.
+`apply` is false by default, and applying needs at least one pair.
+`old_positions: true` also carries titles left half-played over 16 weeks ago.
+The server uses the key for this request only and does not store it.
+
+The answer is `{ applied, backup, jellyfin_users, members, results }`. Each
+result has `{ jellyfin_user, member, watch, watchlist, unmatched }`. Every title
+that stays behind is in `unmatched` with `{ what, kind, title, year, season,
+episode, reason, detail }`. `backup` is the copy of the library database made
+before the change. In the five-container install media-core makes that copy and
+writes the history, so `backup` is a path inside its container: the `backups`
+folder beside `media.db`.
+
+| Status | `error` |
+|---|---|
+| 400 | `invalid_body`, `invalid_base_url`, `invalid_api_key`, `users_required`, `unknown_jellyfin_user`, `unknown_member`, `jellyfin_user_named_twice`, `member_named_twice` |
+| 409 | `import_running`, `media_db_not_writable` (the gateway may only read the library database, and `USE_MEDIA_CORE` is off), `media_db_other_version` |
+| 500 | `backup_failed`, `import_stopped` (`results` lists the members already done; run it again to finish) |
+| 502 | `jellyfin_unreachable`, `jellyfin_auth_failed`, `jellyfin_error`, `jellyfin_bad_answer` |
+| 503 | `media_db_unavailable` |
 
 </details>
 
@@ -843,11 +884,19 @@ also set `ALLOW_EXTERNAL_RANKING=1`. Otherwise the gateway requires TMDB
 1. A library with fewer than ten titles of the requested type gets Trending.
 2. Without `ALLOW_EXTERNAL_RANKING=1`, the gateway serves filtered Trending
    without loading a saved paid key.
-3. External ranking requires the caller's saved Anthropic key. A missing key
-   returns `402 api_key_required`.
+3. External ranking uses the provider, model and key that
+   [AI settings](#apisettings) resolve for the caller. By default that is
+   Anthropic with the caller's saved key. A missing key returns
+   `402 api_key_required`.
+4. When a spending cap is reached, the gateway makes no paid call and serves
+   filtered Trending. `_diag.reason` says why: `ai_cap_reached` (with
+   `capScope` `member` or `household`), `ai_price_unknown` or
+   `ai_base_url_not_allowed`.
+
+Every provider receives the same request content.
 
 In v0.11.0, the server filters library titles, rejections, likes, dislikes
-and recent suggestions locally. Anthropic receives only public candidates,
+and recent suggestions locally. The provider receives only public candidates,
 release years and approximate genre preferences. In v0.10.0 external ranking
 could send the library and rejection lists, likes and recent titles to
 Anthropic, but did not send all dislikes. TMDB and other configured lookups
@@ -858,19 +907,51 @@ are separate.
 ## /api/settings
 
 <details>
-<summary>Check, set or remove a personal Anthropic key</summary>
+<summary>Choose an AI provider, model, key and spending cap</summary>
 
-[`crates/gateway/src/routes.rs`](../crates/gateway/src/routes.rs)
+[`crates/gateway/src/routes.rs`](../crates/gateway/src/routes.rs),
+[`crates/gateway/src/ai.rs`](../crates/gateway/src/ai.rs)
 
-These routes use the caller's `session.sub`. For writes,
-`X-EEX-Expected-Sub` must match that subject. A missing or stale value
-returns `409 principal_changed`.
+The member routes use the caller's `session.sub`. For their `PUT` and
+`DELETE`, `X-EEX-Expected-Sub` must match that subject. A missing or stale
+value returns `409 principal_changed`.
 
 | Method | Path | Auth | Purpose |
 |---|---|---|---|
 | GET | `/api/settings/anthropic-key` | session | Whether a BYO Anthropic key is set, plus its masked last-4. Remains available so members can see and clear a saved key even when external ranking setup is disabled. |
 | PUT | `/api/settings/anthropic-key` | session + `X-EEX-Expected-Sub` header match | Set or replace the caller's encrypted-at-rest Anthropic key. Requires `USE_LOCAL_RECOMMENDER` off and `ALLOW_EXTERNAL_RANKING=1`, returning `403 external_ranking_disabled` when setup is disabled. |
 | DELETE | `/api/settings/anthropic-key` | session + `X-EEX-Expected-Sub` header match | Clear the caller's key. Works even when external ranking is disabled or local ranking is active. |
+| GET | `/api/settings/ai` | session | The caller's choice, masked key, cap and 30-day spending, plus `effective` (what would be used) and `blocked` (why nothing would be, or null). |
+| PUT | `/api/settings/ai` | session + `X-EEX-Expected-Sub` header match | Replace the caller's choice. `403 external_ranking_disabled` while external ranking is off, `403 own_ai_not_allowed` when the household keeps members to its own provider. A cap alone is always accepted. |
+| DELETE | `/api/settings/ai` | session + `X-EEX-Expected-Sub` header match | Forget the caller's choice, cap and every saved key, the Anthropic key included. |
+| POST | `/api/settings/ai/test` | session | Make one minimal call with what the caller would use. At most 60 a minute. |
+| GET | `/api/settings/ai/household` | admin | The household's defaults, masked key, cap and total 30-day spending. |
+| PUT | `/api/settings/ai/household` | admin | Replace the household's defaults. |
+| POST | `/api/settings/ai/household/test` | admin | Make one minimal call with the household's provider and key. |
+
+Both `PUT` bodies are whole documents. An omitted or null field returns to
+its default, and an unknown one is a `400 unknown_key`.
+
+| Field | Values |
+|---|---|
+| `provider` | `anthropic`, `openai_compatible` (OpenAI, OpenRouter, Ollama, LM Studio and similar), or null to use the next default: the household's, then the server's. |
+| `model` | The provider's model name. Required for `openai_compatible`. |
+| `baseUrl` | `openai_compatible` only, for example `https://api.openai.com/v1`. It must be a public https address, or on an origin in `allowedLocalUrls`. |
+| `key` | Write only. Omit it to keep the saved key; null or `""` removes it. A saved `openai_compatible` key is dropped when `baseUrl` changes. |
+| `prices` | `{ inputCentsPerMTok, outputCentsPerMTok }`, `openai_compatible` only. Anthropic's prices are built in, and OpenRouter reports its own. |
+| `monthlyCapCents` | A whole number of cents over the last 30 days, or null for no cap. |
+| `membersMayBringOwn` | Household only. Default true. When false, members use only the household's provider and key. |
+| `allowedLocalUrls` | Household only. Up to 16 local origins, such as `http://192.168.1.20:11434`, that an `openai_compatible` address may use. |
+
+A cap is checked against the usage log before each call. A call's cost is
+known only afterwards, so the last call can end above the cap. With a cap set,
+a model without known prices is not called. A local server without `prices`
+counts as free, and caps do not stop it.
+
+A test answers `200` with `{ ok: true, provider, model, latencyMs }`, where
+`model` is the one that answered, or `{ ok: false, error }`. An `error` of
+`call_failed` adds the provider's `message` and `status`. Tests count toward
+the caps.
 
 </details>
 
@@ -928,6 +1009,46 @@ Poll and command operations require membership in the relevant group.
 
 </details>
 
+## /api/layout
+
+<details>
+<summary>Arrange the apps’ tabs and rows, read the history and undo a change</summary>
+
+[`crates/gateway/src/layout`](../crates/gateway/src/layout/mod.rs)
+
+| Method | Path | Auth | Purpose |
+|---|---|---|---|
+| GET | `/api/layout` | session | The current layout as `{ rev, doc }`. Before the first change, `rev` is 0 and `doc` is `{ "schema": 1 }`. Sends an `ETag` and answers a matching `If-None-Match` with `304`. |
+| PUT | `/api/layout` | admin | Replace the whole document. The body is the document itself. Returns the new `{ rev }`. |
+| GET | `/api/layout/history` | admin | The last 50 revisions, newest first, as `{ revisions: [{ rev, at, actor }] }`. `actor` is `{ kind: "member", sub, name }` or `{ kind: "agent", name }`. |
+| POST | `/api/layout/revert` | admin | Send `{ rev }` to make a new revision equal to that one. Returns the new `{ rev }`. Revision 0 restores the apps' own arrangement. |
+
+```json
+{ "schema": 1,
+  "tabs": [ { "id": "home", "visible": true }, { "id": "music", "visible": false } ],
+  "home": { "rows": [ { "id": "continue", "visible": true, "title": "Keep watching" } ] },
+  "movies": { "rows": [] }, "tv": { "rows": [] },
+  "theme": { "accent": "emerald" } }
+```
+
+Only `schema` is required, plus an `id` on each tab and row. Array order is
+display order. A tab or row that is not listed keeps the app's default place
+after the listed ones. Apps ignore ids they do not know, and the server does
+not check them against a list. Today's tabs are `home`, `movies`, `tv`,
+`live`, `music`, `search`, `downloads`, `browse`, `users` and `account`.
+
+- Ids and `theme.accent` match `^[a-z0-9._-]{1,64}$`. An id appears once per
+  array, and an array holds at most 200 entries.
+- A row's `title` is 1 to 60 characters on one line. Tabs have no title.
+- The document is at most 64 KB. Unknown keys are refused.
+
+Errors carry `{ error, message }`: `400 unsupported_schema`,
+`400 invalid_layout`, `400 account_tab_hidden` (the `account` tab holds the
+settings and always shows) and `404 revision_not_found`. `413 body_too_large`,
+`400 invalid_json` and `400 invalid_rev` can come without a `message`.
+
+</details>
+
 ## /api/usage
 
 <details>
@@ -937,9 +1058,67 @@ Poll and command operations require membership in the relevant group.
 
 | Method | Path | Auth | Purpose |
 |---|---|---|---|
-| GET | `/api/usage/me` | session | Caller's own last-30-day Claude usage summary. |
-| GET | `/api/usage/admin` | admin | Array of 30-day summaries for subjects with logged usage, highest `costCents` first. |
+| GET | `/api/usage/me` | session | Caller's own last-30-day AI usage summary, with `models` (calls and cost per provider and model), `capCents` and `leftCents` (null without a cap). |
+| GET | `/api/usage/admin` | admin | Array of 30-day summaries for subjects with logged usage, highest `costCents` first. Same fields as `/api/usage/me`. |
 | GET | `/api/usage/log` | admin | Recent raw usage events. The default `limit` is 50, maximum 200. |
+
+</details>
+
+## /api/agents, /api/mcp
+
+<details>
+<summary>Let a coding agent read and change the server, and review what it did</summary>
+
+[`crates/gateway/src/agents/mod.rs`](../crates/gateway/src/agents/mod.rs)
+
+| Method | Path | Auth | Purpose |
+|---|---|---|---|
+| GET | `/api/agents/tokens` | admin | List agent tokens, newest first, with `status` (`active`, `expired` or `revoked`) and `changesLast24h`. Secrets are never listed. |
+| POST | `/api/agents/tokens` | admin | Send `{ name, scopes, expiresInDays?, dailyChangeLimit? }`. The defaults are 90 days (maximum 365) and 50 changes (maximum 1000). The `201` response holds the secret in `token`, shown only this once. |
+| DELETE | `/api/agents/tokens/:id` | admin | Revoke a token. Its next call fails. |
+| GET | `/api/agents/changes` | admin | List change records, newest first, as `{ changes }`. Filter with `status`. The default `limit` is 50, maximum 200. |
+| POST | `/api/agents/changes/:id/approve` | admin | Apply a pending change. `409` carries an `error` code and a `message` when it can no longer be applied, and it stays pending. |
+| POST | `/api/agents/changes/:id/reject` | admin | Close a pending change without applying it. |
+| POST | `/api/agents/changes/:id/undo` | admin | Revert an applied change. |
+| GET | `/api/agents/activity` | admin | Read the newest log lines as `{ activity }`, one per tool call and per change. The default `limit` is 50, maximum 200. |
+| POST | `/api/mcp` | agent token | Send one MCP message (JSON-RPC 2.0) and get one JSON answer. |
+| GET | `/api/mcp` | public | Always `405`. The endpoint has no event stream. |
+
+An agent sends its token as `Authorization: Bearer eexa_...`. Only
+`/api/mcp` accepts it. The agent acts for the admin who created the token,
+and the token stops working when they stop being an admin. Each token may
+call 120 times a minute.
+
+The endpoint speaks MCP revisions `2025-11-25`, `2025-06-18` and
+`2025-03-26`. Another `MCP-Protocol-Version` gets `400` with JSON-RPC error
+`-32022`, which lists them. Batches are refused.
+
+| Tool | Scope | Arguments |
+|---|---|---|
+| `search_library` | `library:read` | `query`, `type` (`movie`, `show` or `episode`), `limit`, `offset` |
+| `get_title` | `library:read` | `type`, `id` |
+| `list_recent_activity` | `library:read` | `limit` |
+| `list_live_channels` | `live:read` | `query`, `limit`, `offset` |
+| `get_layout` | `layout:read` | none |
+| `propose_change` | the kind's write scope | `kind`, `params` |
+| `list_changes` | the kind's read or write scope | `status`, `limit` |
+| `undo_change` | the kind's write scope | `id` of a change this token made |
+
+`tools/list` leaves out the tools a token may not use. Calling one anyway is
+JSON-RPC error `-32003`. The scope `live:write` can be granted, but no tool
+uses it yet.
+
+| Change kind | Scope | Applied | Effect |
+|---|---|---|---|
+| `suggestions.hide` | `library:write` | at once | Never suggest a title to the household. Params are `type` (`movie` or `tv`), `tmdbId` and an optional `title`. |
+| `suggestions.unhide` | `library:write` | after an admin approves | Allow a hidden title again. Refused while a member dislikes it. |
+| `layout.set` | `layout:write` | at once | Replace the [app layout](#apilayout). Params are `doc`, the whole document. A refusal has the layout's own error code. `before` and `after` hold `{ rev, doc }`. |
+
+A change record holds `actor`, `createdAt`, `before`, `after` and a `status`
+of `pending`, `applied`, `rejected`, `undone` or `failed`. Proposals count
+toward the daily limit, whatever becomes of them, except a `layout.set` whose
+document is not valid. Undoing is free. Undoing a `layout.set` is refused with
+`changed_since` when the layout is no longer what the change made it.
 
 </details>
 

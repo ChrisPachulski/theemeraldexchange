@@ -641,7 +641,7 @@ fn parse_filter(category: &str, raw: &Value) -> Result<Filter, &'static str> {
 /// authoritative, and a required exact binding stops a tab opened before an
 /// account switch from writing the secret under the new account.
 #[allow(clippy::result_large_err)]
-fn expected_sub(headers: &HeaderMap, sub: &str) -> Result<(), Response> {
+pub(crate) fn expected_sub(headers: &HeaderMap, sub: &str) -> Result<(), Response> {
     let sent = headers.get(EXPECTED_SUB_HEADER).map(|v| v.as_bytes());
     if sent == Some(sub.as_bytes()) {
         Ok(())
@@ -700,7 +700,7 @@ async fn key_delete(
     headers: HeaderMap,
 ) -> Result<Response, Response> {
     expected_sub(&headers, &p.session.sub)?;
-    stores::delete_api_key(&st.auth.pool, &p.session.sub)
+    stores::delete_anthropic_key(&st.auth.pool, &p.session.sub)
         .await
         .map_err(|e| auth::Error::from(e).into_response())?;
     Ok(Json(json!({ "set": false })).into_response())

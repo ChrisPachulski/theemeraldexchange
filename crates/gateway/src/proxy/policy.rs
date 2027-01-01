@@ -162,6 +162,9 @@ impl Guarded for MediaRoute {
             // Answers with lines of any title. The route that applies the cap to
             // each of them is `/api/search/moments` ([`crate::moments`]).
             SearchMoments => SERVER_ONLY,
+            // Writes any member's history. The route that checks whose goes to
+            // whom is `/api/admin/import/jellyfin` ([`crate::jellyfin_import`]).
+            ImportBackup | ImportWatch => SERVER_ONLY,
             // Where a film's strong moments sit says what is in it.
             GetContentMarks => TITLE,
             // "Missed one" and "Should not have cut", from whoever watched.

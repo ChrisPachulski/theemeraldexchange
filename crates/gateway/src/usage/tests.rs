@@ -116,7 +116,8 @@ async fn utf8_split_across_read_blocks_survives() {
     assert_eq!(
         summary[0].json(),
         json!({ "sub": "boundary", "username": "\u{1f49a}", "calls": 1, "errors": 0, "inputTokens": 0, "outputTokens": 0,
-                "cacheCreationInputTokens": 0, "cacheReadInputTokens": 0, "costCents": 0.25 })
+                "cacheCreationInputTokens": 0, "cacheReadInputTokens": 0, "costCents": 0.25,
+                "models": [{ "provider": "anthropic", "model": "m", "calls": 1, "costCents": 0.25 }] })
     );
 }
 
@@ -252,16 +253,17 @@ async fn spans_the_rotated_log() {
 
 #[test]
 fn cost_matches_haiku_pricing() {
+    let haiku = claude_prices("claude-haiku-4-5");
     let only = |f: fn(&mut Usage)| {
         let mut u = Usage::default();
         f(&mut u);
-        compute_cost_cents(&u)
+        compute_cost_cents(&u, haiku)
     };
     assert_eq!(only(|u| u.input = Some(1_000_000)), 100.0);
     assert_eq!(only(|u| u.output = Some(1_000_000)), 500.0);
     assert_eq!(only(|u| u.cache_read = Some(1_000_000)), 10.0);
     assert_eq!(only(|u| u.cache_creation = Some(1_000_000)), 125.0);
-    assert_eq!(compute_cost_cents(&Usage::default()), 0.0);
+    assert_eq!(compute_cost_cents(&Usage::default(), haiku), 0.0);
     // Four decimals: 100 in + 60 out = 0.01 + 0.03.
     assert_eq!(
         only(|u| *u = Usage {
@@ -271,6 +273,19 @@ fn cost_matches_haiku_pricing() {
         }),
         0.04
     );
+}
+
+#[test]
+fn each_claude_family_has_its_price_and_an_unknown_name_the_dearest() {
+    let p = |m: &str| (claude_prices(m).input, claude_prices(m).output);
+    assert_eq!(p("claude-haiku-5-5"), (10.0, 50.0));
+    assert_eq!(p("claude-sonnet-4-5-20250929"), (300.0, 1500.0));
+    assert_eq!(p("claude-sonnet-5-6"), (200.0, 1000.0));
+    assert_eq!(p("claude-opus-5"), (500.0, 2500.0));
+    assert_eq!(p("claude-opus-5-6"), (400.0, 2000.0));
+    assert_eq!(p("claude-opus-4-1"), (1500.0, 7500.0));
+    assert_eq!(p("claude-fable-5-2"), (800.0, 4000.0));
+    assert_eq!(p("claude-next"), (1500.0, 7500.0));
 }
 
 // --- routes ----------------------------------------------------------------------------
@@ -307,7 +322,8 @@ async fn me_is_zeros_without_events_and_scoped_to_the_caller() {
     assert_eq!(
         serde_json::from_str::<Value>(&r.body).unwrap(),
         json!({ "sub": ALICE, "username": "alice", "calls": 0, "errors": 0, "inputTokens": 0, "outputTokens": 0,
-                "cacheCreationInputTokens": 0, "cacheReadInputTokens": 0, "costCents": 0 })
+                "cacheCreationInputTokens": 0, "cacheReadInputTokens": 0, "costCents": 0,
+                "models": [], "capCents": null, "leftCents": null })
     );
     let call = |sub, cost: f64| Event {
         cost_cents: Some(js_number(cost)),

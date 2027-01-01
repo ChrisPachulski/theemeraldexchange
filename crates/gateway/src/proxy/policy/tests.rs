@@ -221,6 +221,8 @@ const MEDIA: &[(&str, &str, For)] = &[
     ("GET", "/api/media/chapters/{kind}/{id}", For::RatedTitle),
     ("GET", "/api/media/moments", For::Admins),
     ("POST", "/api/media/moments/search", For::Servers),
+    ("POST", "/api/media/import/backup", For::Servers),
+    ("POST", "/api/media/import/watch", For::Servers),
     ("POST", "/api/media/scan", For::Admins),
     ("GET", "/api/media/scan/status", For::Admins),
     ("POST", "/api/media/refresh/{kind}/{id}", For::Admins),
