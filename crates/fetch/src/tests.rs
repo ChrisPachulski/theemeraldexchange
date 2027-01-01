@@ -465,6 +465,44 @@ async fn credentials_stay_behind_on_a_cross_origin_hop() {
     assert!(dest.request().contains("range: bytes=0-1"));
 }
 
+/// reqwest fills a client's default headers into any request that lacks them,
+/// which would put a stripped credential back on the next hop.
+#[tokio::test]
+async fn default_credentials_stay_behind_on_a_cross_origin_hop() {
+    let dest = serve(PUBLIC_A, |p| match p {
+        "/landed" => redirect(302, "/again"),
+        _ => ok("landed"),
+    })
+    .await;
+    let to = format!("http://b.example.com:{}/landed", dest.addr.port());
+    let first = serve(PUBLIC_A, move |_| redirect(302, &to)).await;
+    let mut defaults = HeaderMap::new();
+    for name in ["authorization", "cookie", "x-api-key"] {
+        defaults.insert(name, HeaderValue::from_static("sekrit"));
+    }
+    defaults.insert("x-plain", HeaderValue::from_static("kept"));
+    PublicFetcher::builder()
+        .resolver_for_tests(Script::new([
+            vec![PUBLIC_A],
+            vec![PUBLIC_A],
+            vec![PUBLIC_A],
+        ]))
+        .default_headers(defaults)
+        .build()
+        .unwrap()
+        .get(format!("http://a.example.com:{}/", first.addr.port()))
+        .send()
+        .await
+        .unwrap();
+    assert!(first.request().contains("sekrit"));
+    assert!(!dest.request().contains("sekrit"), "{}", dest.request());
+    assert!(
+        dest.request().contains("x-plain: kept"),
+        "{}",
+        dest.request()
+    );
+}
+
 #[tokio::test]
 async fn a_303_becomes_a_bodyless_get() {
     let s = serve(PUBLIC_A, |p| match p {
