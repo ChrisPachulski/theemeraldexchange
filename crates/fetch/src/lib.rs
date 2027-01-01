@@ -163,6 +163,9 @@ pub(crate) fn seam_exempt(_ip: IpAddr, _port: Option<u16>) -> bool {
 
 struct Core {
     client: reqwest::Client,
+    /// Put on each request by `send`, never on the client: reqwest refills a
+    /// client's default headers on every hop, stripped credentials included.
+    default_headers: HeaderMap,
     /// `None`: hand a 3xx back to the caller. `Some(n)`: follow up to n hops.
     redirects: Option<usize>,
     /// The whole-request budget, shared by every redirect hop.
@@ -199,15 +202,13 @@ impl Options {
         if let Some(ua) = &self.user_agent {
             b = b.user_agent(ua);
         }
-        if let Some(h) = &self.default_headers {
-            b = b.default_headers(h.clone());
-        }
         b
     }
 
     fn core(&self, client: reqwest::ClientBuilder) -> Result<Arc<Core>, FetchError> {
         Ok(Arc::new(Core {
             client: client.build().map_err(FetchError::from)?,
+            default_headers: self.default_headers.clone().unwrap_or_default(),
             redirects: (!self.no_redirects).then_some(self.max_redirects.unwrap_or(MAX_REDIRECTS)),
             timeout: self.timeout,
         }))
@@ -501,6 +502,7 @@ impl RequestBuilder {
     pub async fn send(self) -> Result<Response, FetchError> {
         let (client, req) = self.inner?.build_split();
         let mut req = req.map_err(FetchError::from)?;
+        add_missing(req.headers_mut(), &self.core.default_headers);
         let deadline = req
             .timeout()
             .copied()
@@ -574,6 +576,17 @@ impl RequestBuilder {
                 *next.timeout_mut() = Some(left);
             }
             req = next;
+        }
+    }
+}
+
+/// The fetcher's defaults, wherever the request does not name the header itself.
+fn add_missing(headers: &mut HeaderMap, defaults: &HeaderMap) {
+    for name in defaults.keys() {
+        if !headers.contains_key(name) {
+            for value in defaults.get_all(name) {
+                headers.append(name, value.clone());
+            }
         }
     }
 }
