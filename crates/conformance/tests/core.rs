@@ -264,17 +264,14 @@ async fn this_repositorys_server_speaks_emerald_core() {
     // It left the member's history as it was.
     let history = server.get("/api/media/watch", "/api/media/watch").await;
     assert_eq!(history, json!({"items": []}));
-    // Every check names a section SPEC.md has.
-    let spec = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../spec/SPEC.md");
-    let Ok(spec) = std::fs::read_to_string(spec) else {
-        eprintln!("SKIP: no spec/SPEC.md");
-        return;
-    };
+    // Every check names a section CONTRACT.md has.
+    let spec = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../spec/CONTRACT.md");
+    let spec = std::fs::read_to_string(spec).unwrap();
     for check in server.check().await.checks {
         let heading = format!("\n### {} ", check.section);
         assert!(
             spec.contains(&heading),
-            "SPEC.md has no section {}",
+            "CONTRACT.md has no section {}",
             check.section
         );
     }
@@ -444,7 +441,7 @@ async fn the_schemas_and_the_servers_answers_have_the_same_fields() {
         "Limits.roomCorrection",
         "ProgressiveGrant.subtitles.key",
     ];
-    // What the contract leaves out on purpose: SPEC.md, section 9.
+    // What the contract leaves out on purpose: CONTRACT.md, section 10.
     let left_out = |f: &str| {
         let integration = ["sonarr", "radarr", "sab"];
         let name = f.to_lowercase();

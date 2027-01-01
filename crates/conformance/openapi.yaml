@@ -1,4 +1,4 @@
-# The Emerald contract, level Core. Prose, levels and the versioning rule: SPEC.md.
+# The Emerald contract, level Core. Prose, levels and the versioning rule: CONTRACT.md.
 #
 # The conformance checker validates real answers against the schemas below, so
 # this file is the one description of each body. crates/conformance/openapi.yaml
@@ -11,7 +11,7 @@ info:
   summary: What a server answers and a client may rely on, level Core.
   description: >-
     Every object may carry fields that are not listed here. Ignore them.
-    Section numbers refer to SPEC.md in this folder.
+    Section numbers refer to CONTRACT.md in this folder.
 servers:
   - url: "{base}"
     description: The address the household gives its clients.
@@ -654,6 +654,8 @@ components:
         themeMusicEnabled: { type: boolean }
         plainSearchEnabled: { type: boolean, description: "Search by a sentence." }
         momentsEnabled: { type: boolean, description: "Search by a spoken line." }
+        layout: { type: boolean, description: "One arrangement of the apps for the household. Level Layout needs it." }
+        agents: { type: boolean, description: "Agent tokens and /api/mcp. Level Agent needs it." }
         accountDeletionEnabled: { type: boolean }
         roomCorrection: { type: boolean }
         originalDecoders:

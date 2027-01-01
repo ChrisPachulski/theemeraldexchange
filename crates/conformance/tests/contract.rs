@@ -61,14 +61,10 @@ fn every_operation_is_a_route_a_client_can_reach() {
 
 #[test]
 fn the_prose_and_the_schemas_name_one_version() {
-    // The prose lands in a commit of its own; once it is there it must agree.
-    let Ok(spec) = std::fs::read_to_string(repo("spec/SPEC.md")) else {
-        eprintln!("SKIP: no spec/SPEC.md");
-        return;
-    };
+    let spec = read("spec/CONTRACT.md");
     let version = Contract::load().unwrap().version().to_string();
     assert!(
         spec.contains(&format!("Version {version}")),
-        "SPEC.md is not at {version}"
+        "CONTRACT.md is not at {version}"
     );
 }

@@ -1,4 +1,4 @@
-//! Level Core, check by check. Section numbers are SPEC.md's.
+//! Level Core, check by check. Section numbers are CONTRACT.md's.
 
 use std::time::{SystemTime, UNIX_EPOCH};
 

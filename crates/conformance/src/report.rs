@@ -15,7 +15,7 @@ pub enum Outcome {
 #[derive(Clone, Debug)]
 pub struct Check {
     pub id: &'static str,
-    /// The section of SPEC.md the check proves.
+    /// The section of CONTRACT.md the check proves.
     pub section: &'static str,
     pub claim: &'static str,
     pub outcome: Outcome,

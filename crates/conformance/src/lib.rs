@@ -1,6 +1,6 @@
 //! Does a server speak Emerald? This asks it over HTTP, as a client would, and
 //! holds every answer to `spec/openapi.yaml`. It knows nothing else about the
-//! server: see `spec/SPEC.md`, section 8.
+//! server: see `spec/CONTRACT.md`, section 9.
 
 pub mod contract;
 mod core;
