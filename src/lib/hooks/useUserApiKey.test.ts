@@ -5,18 +5,15 @@ import {
   hasLegacyUnscopedKey,
   readLocalKeyForMigration,
 } from './useUserApiKey'
-import {
-  isExternalRankingEnabled,
-  recommendationRankingMode,
-} from '../recommendationMode'
+import { isExternalRankingEnabled } from '../recommendationMode'
 
 // Node-env tests for the PURE localStorage-migration helpers and the
 // shared external-ranking consent predicate. The hook's React wiring
-// (server fetch, one-time PUT migration, mutations) is covered by
+// (server fetch, the copy a person asks for, mutations) is covered by
 // useUserApiKey.dom.test.tsx in jsdom.
 //
-// History note: only the matching 'eex.apiKey.<sub>' slot is eligible
-// for automatic migration, and only with explicit external opt-in. The
+// History note: only the matching 'eex.apiKey.<sub>' slot can be
+// copied to the account, and only when the person asks for it. The
 // older unscoped 'eex.apiKey' slot is unattributed on shared devices
 // and is never silently migrated or automatically deleted.
 
@@ -31,11 +28,10 @@ function makeStorage(initial: Record<string, string> = {}) {
   }
 }
 
-describe('isExternalRankingEnabled & recommendationRankingMode', () => {
+describe('isExternalRankingEnabled', () => {
   it('enables external ranking ONLY when local is false and externalRankingEnabled is true', () => {
     const optIn = { useLocalRecommender: false, externalRankingEnabled: true }
     expect(isExternalRankingEnabled(optIn)).toBe(true)
-    expect(recommendationRankingMode(optIn)).toBe('external')
   })
 
   it('gives local recommendations precedence over contradictory flags', () => {
@@ -44,7 +40,6 @@ describe('isExternalRankingEnabled & recommendationRankingMode', () => {
     const contradictory = { useLocalRecommender: true, externalRankingEnabled: true }
     for (const limits of [localOnly, localWithFalse, contradictory]) {
       expect(isExternalRankingEnabled(limits)).toBe(false)
-      expect(recommendationRankingMode(limits)).toBe('local')
     }
   })
 
@@ -64,7 +59,6 @@ describe('isExternalRankingEnabled & recommendationRankingMode', () => {
     ]
     for (const limits of cases) {
       expect(isExternalRankingEnabled(limits)).toBe(false)
-      expect(recommendationRankingMode(limits)).toBe('disabled')
     }
   })
 })

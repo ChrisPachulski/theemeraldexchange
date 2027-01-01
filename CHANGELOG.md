@@ -18,6 +18,12 @@ per-feature release. The current package version is 0.11.3.
   key" card in the menu, and can also remove only the saved Claude key or an
   old key left in the browser.
 
+### Changed
+
+- A Claude key an older version saved in the browser is no longer copied to the
+  server by itself. The AI page offers the copy, after the same agreement as a
+  save.
+
 ## [0.11.3]
 
 ### Fixed

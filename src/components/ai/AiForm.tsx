@@ -249,7 +249,7 @@ export function AiForm({ scope, sub, saved, limitOnly = false, busy, onSave }: P
 }
 
 /** What leaves the server, from suggestions/prompt.rs and ai/provider.rs. */
-function Agreement({
+export function Agreement({
   scope,
   to,
   ticked,

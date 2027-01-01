@@ -103,16 +103,16 @@ describe('useSuggestionStrip — label', () => {
 })
 
 describe('useSuggestionStrip — personalization gating', () => {
-  it('omits the mode toggle and disables migration when personalization is not achievable', () => {
+  it('omits the mode toggle and leaves a browser key alone when personalization is not achievable', () => {
     limitsMock.mockReturnValue({ data: { useLocalRecommender: false, externalRankingEnabled: false } })
     const { result } = renderHook(() => useSuggestionStrip('movie', new Set()))
     expect(result.current.mode).toBeUndefined()
     expect(result.current.personalizedAchievable).toBe(false)
-    expect(userApiKeyMock).toHaveBeenCalledWith({ migrate: false })
+    expect(userApiKeyMock).toHaveBeenCalledWith({ dropStaleCopy: false })
     expect(suggestedMock).toHaveBeenCalledWith('movie', true, null)
   })
 
-  it('forces trending and disables migration for a stale saved key + Recommended preference when external ranking is disabled, unknown or malformed', () => {
+  it('forces trending and leaves a browser key alone for a stale saved key + Recommended preference when external ranking is disabled, unknown or malformed', () => {
     userApiKeyMock.mockReturnValue({
       hasKey: true,
       fingerprint: 'wxyz',
@@ -139,13 +139,13 @@ describe('useSuggestionStrip — personalization gating', () => {
       const { result, unmount } = renderHook(() => useSuggestionStrip('movie', new Set()))
       expect(result.current.personalizedAchievable).toBe(false)
       expect(result.current.mode).toBeUndefined()
-      expect(userApiKeyMock).toHaveBeenCalledWith({ migrate: false })
+      expect(userApiKeyMock).toHaveBeenCalledWith({ dropStaleCopy: false })
       expect(suggestedMock).toHaveBeenCalledWith('movie', true, null)
       unmount()
     }
   })
 
-  it('enables migration, preserves the Trending default and unlocks BYO mode only on explicit opt-in', () => {
+  it('drops a stale browser copy, preserves the Trending default and unlocks BYO mode only on explicit opt-in', () => {
     limitsMock.mockReturnValue({ data: { useLocalRecommender: false, externalRankingEnabled: true } })
     const setMode = vi.fn()
     userApiKeyMock.mockReturnValue({
@@ -160,7 +160,7 @@ describe('useSuggestionStrip — personalization gating', () => {
     suggestionModeMock.mockReturnValue({ mode: 'trending', setMode, toggle: vi.fn() })
 
     const trendingView = renderHook(() => useSuggestionStrip('movie', new Set()))
-    expect(userApiKeyMock).toHaveBeenCalledWith({ migrate: true })
+    expect(userApiKeyMock).toHaveBeenCalledWith({ dropStaleCopy: true })
     expect(suggestionModeMock).toHaveBeenCalledWith('trending')
     expect(trendingView.result.current.personalizedAchievable).toBe(true)
     expect(trendingView.result.current.mode).toEqual({ value: 'trending', onChange: setMode })
@@ -172,7 +172,7 @@ describe('useSuggestionStrip — personalization gating', () => {
     expect(suggestedMock).toHaveBeenCalledWith('movie', false, 'wxyz')
   })
 
-  it('lets local recommendations win over contradictory flags without enabling migration or paid key keying', () => {
+  it('lets local recommendations win over contradictory flags without dropping a browser key or paid key keying', () => {
     limitsMock.mockReturnValue({ data: { useLocalRecommender: true, externalRankingEnabled: true } })
     userApiKeyMock.mockReturnValue({
       hasKey: true,
@@ -187,7 +187,7 @@ describe('useSuggestionStrip — personalization gating', () => {
     suggestionModeMock.mockReturnValue({ mode: 'recommended', setMode, toggle: vi.fn() })
 
     const { result } = renderHook(() => useSuggestionStrip('movie', new Set()))
-    expect(userApiKeyMock).toHaveBeenCalledWith({ migrate: false })
+    expect(userApiKeyMock).toHaveBeenCalledWith({ dropStaleCopy: false })
     expect(suggestionModeMock).toHaveBeenCalledWith('recommended')
     expect(result.current.personalizedAchievable).toBe(true)
     expect(result.current.mode).toEqual({ value: 'recommended', onChange: setMode })
@@ -199,7 +199,7 @@ describe('useSuggestionStrip — personalization gating', () => {
     suggestionModeMock.mockReturnValue({ mode: 'recommended', setMode, toggle: vi.fn() })
     const { result } = renderHook(() => useSuggestionStrip('movie', new Set()))
     expect(result.current.mode).toEqual({ value: 'recommended', onChange: setMode })
-    expect(userApiKeyMock).toHaveBeenCalledWith({ migrate: false })
+    expect(userApiKeyMock).toHaveBeenCalledWith({ dropStaleCopy: false })
   })
 
   it('forces trending when the user explicitly picked Trending', () => {

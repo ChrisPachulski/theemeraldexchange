@@ -378,3 +378,54 @@ describe('AI page: removing one saved key', () => {
     expect(calls.filter((c) => c.method !== 'GET')).toEqual([])
   })
 })
+
+describe('AI page: a Claude key an older version left in this browser', () => {
+  const SLOT = `eex.apiKey.${SUB}`
+  const KEY = 'sk-ant-browser-key-abcd'
+  const keys = async () => within(await screen.findByRole('region', { name: 'Saved keys' }))
+
+  it('is sent only after I agree and a click, then leaves the browser', async () => {
+    localStorage.setItem(SLOT, KEY)
+    answers['PUT /api/settings/anthropic-key'] = () => json({ set: true, last4: 'abcd' })
+    mount()
+    const saved = await keys()
+    expect(saved.getByRole('region', { name: 'What is sent' })).toHaveTextContent('What is sent to Anthropic')
+    const copy = saved.getByRole('button', { name: 'Copy it to your account' })
+    expect(copy).toBeDisabled()
+    fireEvent.click(copy)
+    expect(calls.filter((c) => c.method !== 'GET')).toEqual([])
+    expect(document.body.innerHTML).not.toContain(KEY)
+
+    fireEvent.click(saved.getByLabelText('I agree'))
+    expect(calls.filter((c) => c.method !== 'GET')).toEqual([])
+    fireEvent.click(copy)
+    expect(await saved.findByText('abcd')).toBeInTheDocument()
+    expect(sent('PUT', '/api/settings/anthropic-key')).toEqual([
+      { method: 'PUT', path: '/api/settings/anthropic-key', sub: SUB, body: { key: KEY } },
+    ])
+    expect(localStorage.getItem(SLOT)).toBeNull()
+    expect(saved.queryByRole('button', { name: 'Copy it to your account' })).toBeNull()
+  })
+
+  it('still waits for the click when this browser has agreed before, and explains a refusal', async () => {
+    localStorage.setItem(SLOT, KEY)
+    localStorage.setItem(`eex.aiAgreed.member.${SUB}`, '1')
+    answers['PUT /api/settings/anthropic-key'] = () => json({ error: 'invalid_key' }, 400)
+    mount()
+    const saved = await keys()
+    expect(saved.queryByLabelText('I agree')).toBeNull()
+    expect(calls.filter((c) => c.method !== 'GET')).toEqual([])
+    fireEvent.click(saved.getByRole('button', { name: 'Copy it to your account' }))
+    expect(await saved.findByRole('alert')).toHaveTextContent('That key was not accepted')
+    expect(localStorage.getItem(SLOT)).toBe(KEY)
+  })
+
+  it.each([{ enabled: false }, { membersMayBringOwn: false }])('is not offered when it could not be used: %o', async (over) => {
+    localStorage.setItem(SLOT, KEY)
+    answers['GET /api/settings/ai'] = () => json({ ...MINE, ...over })
+    mount()
+    await mySection()
+    await waitFor(() => expect(sent('GET', '/api/settings/anthropic-key')).toHaveLength(1))
+    expect(screen.queryByRole('region', { name: 'Saved keys' })).toBeNull()
+  })
+})

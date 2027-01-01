@@ -65,11 +65,11 @@ export function useSuggestionStrip(
   const limits = useLimits()
   const localRecommender = limits.data?.useLocalRecommender === true
   const external = isExternalRankingEnabled(limits.data)
-  const userKey = useUserApiKey({ migrate: external })
+  const userKey = useUserApiKey({ dropStaleCopy: external })
   // Personalization is achievable when the free on-NAS recommender runs,
   // or external ranking is explicitly enabled and the user supplied a BYO
   // key. Local ranking always wins over contradictory flags, and missing
-  // or disabled flags never enable paid ranking or migration. Default to
+  // or disabled flags never enable paid ranking. Default to
   // Recommended only when it's free (local recommender); BYO-key-only
   // deployments default to Trending so they don't spend tokens until the
   // user opts in.

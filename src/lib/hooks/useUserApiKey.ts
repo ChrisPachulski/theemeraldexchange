@@ -7,7 +7,6 @@ import {
   putAnthropicKey,
   type AnthropicKeyInfo,
 } from '../api/settings'
-import { notifySessionExpired } from '../sessionExpiry'
 
 // Per-user Anthropic API key, stored SERVER-SIDE (encrypted at rest,
 // scoped by sub — see server/services/userApiKeys.ts). The browser
@@ -19,11 +18,11 @@ import { notifySessionExpired } from '../sessionExpiry'
 // ('eex.apiKey.<sub>', with an older unscoped 'eex.apiKey' before
 // that) and rode every /api/suggestions request as a header from the
 // browser. Plaintext localStorage is readable by any same-origin
-// script and lingers on shared devices. Only an actual matching
-// 'eex.apiKey.<sub>' is a migration source, and only when external
-// ranking is explicitly enabled. The older unscoped 'eex.apiKey' is
-// unattributed on shared devices and is never silently uploaded or
-// automatically deleted. Never write new keys to localStorage.
+// script and lingers on shared devices. Only a matching
+// 'eex.apiKey.<sub>' can be copied to the account, and only when the
+// person asks for it on the AI page (copyLocalKey): never by itself. The
+// older unscoped 'eex.apiKey' is unattributed on shared devices and is
+// never uploaded or automatically deleted. Never write new keys to localStorage.
 
 const SCOPED_PREFIX = 'eex.apiKey.'
 const LEGACY_KEY = 'eex.apiKey'
@@ -38,9 +37,9 @@ function principalChangedError(): Error {
   return error
 }
 
-/** Pure: the locally-stored key eligible for migration — ONLY the
+/** Pure: the locally-stored key that may be copied to the account — ONLY the
  *  matching sub-scoped slot. The older unscoped 'eex.apiKey' is
- *  unattributed on shared devices and is never migrated automatically. */
+ *  unattributed on shared devices and is never copied. */
 export function readLocalKeyForMigration(
   storage: Pick<Storage, 'getItem'>,
   sub: string,
@@ -106,7 +105,7 @@ function readHasLegacyDeviceKey(): boolean {
   return storage !== null && hasLegacyUnscopedKey(storage)
 }
 
-export function useUserApiKey({ migrate = false }: { migrate?: boolean } = {}): {
+export function useUserApiKey({ dropStaleCopy = false }: { dropStaleCopy?: boolean } = {}): {
   /** True when a key is stored server-side for this user. */
   hasKey: boolean
   /** Masked, non-secret display fragment (last 4 chars), or null. */
@@ -116,7 +115,11 @@ export function useUserApiKey({ migrate = false }: { migrate?: boolean } = {}): 
   /** True when an older unattributed 'eex.apiKey' exists in this browser.
    *  Boolean only — never exposes any characters of the stored value. */
   hasLegacyDeviceKey: boolean
-  setKey: (v: string) => Promise<void>
+  /** True when this browser still holds this account's own key from before
+   *  keys were kept on the server. Boolean only, as above. */
+  hasLocalKey: boolean
+  /** Send that key to the server and remove it here. Only ever on request. */
+  copyLocalKey: () => Promise<void>
   clearKey: () => Promise<void>
   /** Explicitly remove only the older unattributed 'eex.apiKey' from this
    *  browser. Leaves server records and account-scoped keys untouched. */
@@ -178,63 +181,13 @@ export function useUserApiKey({ migrate = false }: { migrate?: boolean } = {}): 
     void qc.invalidateQueries({ queryKey: ['ai-mine'] })
   }
 
-  // One-time silent migration: ONLY a key found in the matching sub-scoped
-  // localStorage slot is PUT to the server (and only when external ranking
-  // is explicitly enabled) and then removed locally. If the server ALREADY
-  // has a key (set on another device after this one last synced), the
-  // server copy wins and the local scoped copy is simply discarded — both
-  // are the same user's key, and overwriting a deliberate replacement with
-  // a stale local copy would be worse. On PUT failure the local key is kept
-  // and the migration retries on the next mount. The older unscoped
-  // 'eex.apiKey' slot is never read, uploaded, or deleted automatically.
+  // A key already on the server wins over this browser's older copy, which is
+  // plaintext: drop it. Nothing is uploaded here (see copyLocalKey).
   useEffect(() => {
-    const captured = principal
-    const controllers = operationControllers.current
     const storage = browserStorage()
-    if (!migrate || !captured || !storage || !info.isSuccess) return
-    const local = readLocalKeyForMigration(storage, captured.sub)
-    const trimmed = local?.trim()
-    if (!trimmed) return
-    if (info.data.set) {
-      if (principalRef.current === captured) {
-        clearLocalKey(storage, captured.sub)
-      }
-      return
-    }
-    const controller = new AbortController()
-    controllers.add(controller)
-    // This check is intentionally adjacent to the PUT. A stale effect must
-    // not send one user's old local key under another user's cookie.
-    if (principalRef.current !== captured) {
-      controller.abort()
-      controllers.delete(controller)
-      return
-    }
-    putAnthropicKey(trimmed, {
-      expectedSub: captured.sub,
-      signal: controller.signal,
-    })
-      .then((next) => {
-        if (controller.signal.aborted || principalRef.current !== captured) return
-        clearLocalKey(storage, captured.sub)
-        applyInfo(captured, next)
-      })
-      .catch((error: unknown) => {
-        if (controller.signal.aborted || principalRef.current !== captured) return
-        notifySessionExpired(error)
-        // leave the local copy; retry next mount
-      })
-      .finally(() => {
-        controllers.delete(controller)
-      })
-    return () => {
-      controller.abort()
-      controllers.delete(controller)
-    }
-    // applyInfo is stable enough for this once-per-state effect; the deps
-    // that matter are the sub and the resolved server state.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [principal, info.isSuccess, info.data?.set, migrate])
+    if (!dropStaleCopy || !sub || !storage || info.data?.set !== true) return
+    clearLocalKey(storage, sub)
+  }, [dropStaleCopy, sub, info.data?.set])
 
   const runMutation = async (
     captured: Principal | null,
@@ -268,15 +221,22 @@ export function useUserApiKey({ migrate = false }: { migrate?: boolean } = {}): 
     setHasLegacyDeviceKey(false)
   }, [])
 
+  const storage = browserStorage()
+  const localKey = (sub && storage && readLocalKeyForMigration(storage, sub)?.trim()) || null
+
   return {
     hasKey: info.data?.set === true,
     fingerprint: info.data?.set ? (info.data.last4 ?? null) : null,
     loading: !!sub && info.isPending,
     hasLegacyDeviceKey,
-    setKey: async (v: string) => {
-      await runMutation(principal, (expectedSub, signal) =>
-        putAnthropicKey(v.trim(), { expectedSub, signal }),
-      )
+    hasLocalKey: localKey !== null,
+    copyLocalKey: async () => {
+      if (!storage || !localKey) throw new Error('This browser no longer holds a key to copy.')
+      await runMutation(principal, async (expectedSub, signal) => {
+        const next = await putAnthropicKey(localKey, { expectedSub, signal })
+        if (!signal.aborted) clearLocalKey(storage, expectedSub)
+        return next
+      })
     },
     clearKey: async () => {
       await runMutation(principal, (expectedSub, signal) =>

@@ -91,6 +91,31 @@ test('with outside AI off the AI page shows no key form and confirms removing a 
   expect(methods).not.toContain('PUT')
 })
 
+test('a Claude key left in the browser is never copied to the server by itself', async ({ page }) => {
+  await signedIn(page, REGULAR_USER, { useLocalRecommender: false, externalRankingEnabled: true })
+  const puts: unknown[] = []
+  await page.route('**/api/settings/anthropic-key', (route) => {
+    if (route.request().method() !== 'PUT') return route.fulfill(json({ set: false }))
+    puts.push(route.request().postDataJSON())
+    return route.fulfill(json({ set: true, last4: '8888' }))
+  })
+  await page.route('**/api/settings/ai', (route) => route.fulfill(json({ ...AI_OFF, enabled: true })))
+  await page.addInitScript((sub) => localStorage.setItem(`eex.apiKey.${sub}`, 'sk-ant-scoped-secret-8888'), REGULAR_USER.sub)
+  const read = page.waitForResponse('**/api/settings/anthropic-key')
+  await page.goto('/#/movies')
+  await read
+  await expect(page.getByRole('searchbox', { name: /search movies/i })).toBeVisible()
+  await page.goto('/#/ai')
+  const keys = page.getByRole('region', { name: 'Saved keys' })
+  const copy = keys.getByRole('button', { name: 'Copy it to your account' })
+  await expect(copy).toBeDisabled()
+  expect(puts).toEqual([])
+  await keys.getByLabel('I agree').check()
+  await copy.click()
+  await expect(keys).toContainText('A Claude key ending in 8888 is saved')
+  expect(puts).toEqual([{ key: 'sk-ant-scoped-secret-8888' }])
+})
+
 test('contradictory flags keep local ranking and confirm unscoped browser key removal', async ({ page }) => {
   await signedIn(page, REGULAR_USER, { useLocalRecommender: true, externalRankingEnabled: true })
   const puts: string[] = []
