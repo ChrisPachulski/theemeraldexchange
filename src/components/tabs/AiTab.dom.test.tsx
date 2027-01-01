@@ -420,12 +420,69 @@ describe('AI page: a Claude key an older version left in this browser', () => {
     expect(localStorage.getItem(SLOT)).toBe(KEY)
   })
 
-  it.each([{ enabled: false }, { membersMayBringOwn: false }])('is not offered when it could not be used: %o', async (over) => {
+  it('can be removed from this browser without agreeing or sending it', async () => {
+    const other = 'eex.apiKey.plex:9999'
+    localStorage.setItem(SLOT, KEY)
+    localStorage.setItem(other, 'other-placeholder')
+    mount()
+    const saved = await keys()
+    const remove = saved.getByRole('button', { name: 'Remove it from this browser' })
+
+    fireEvent.click(remove)
+    fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Cancel' }))
+    expect(localStorage.getItem(SLOT)).toBe(KEY)
+
+    fireEvent.click(remove)
+    fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Remove key' }))
+    await waitFor(() => expect(screen.queryByRole('region', { name: 'Saved keys' })).toBeNull())
+    expect(localStorage.getItem(SLOT)).toBeNull()
+    expect(localStorage.getItem(other)).toBe('other-placeholder')
+    expect(calls.filter((c) => c.method !== 'GET')).toEqual([])
+  })
+
+  it('says so when the browser refuses to remove it', async () => {
+    localStorage.setItem(SLOT, KEY)
+    mount()
+    const saved = await keys()
+    const blocked = vi.spyOn(Storage.prototype, 'removeItem').mockImplementation(() => {
+      throw new Error('blocked')
+    })
+    try {
+      fireEvent.click(saved.getByRole('button', { name: 'Remove it from this browser' }))
+      const dialog = within(await screen.findByRole('dialog'))
+      fireEvent.click(dialog.getByRole('button', { name: 'Remove key' }))
+      expect(await dialog.findByText(/browser storage is blocked/)).toBeInTheDocument()
+      expect(localStorage.getItem(SLOT)).toBe(KEY)
+    } finally {
+      blocked.mockRestore()
+    }
+  })
+
+  it('goes away, unsent, when another tab removes the key', async () => {
+    localStorage.setItem(SLOT, KEY)
+    localStorage.setItem(`eex.aiAgreed.member.${SUB}`, '1')
+    mount()
+    const copy = (await keys()).getByRole('button', { name: 'Copy it to your account' })
+    localStorage.removeItem(SLOT)
+    fireEvent.click(copy)
+    fireEvent(window, new StorageEvent('storage', { key: SLOT }))
+    await waitFor(() => expect(screen.queryByRole('region', { name: 'Saved keys' })).toBeNull())
+    expect(calls.filter((c) => c.method !== 'GET')).toEqual([])
+  })
+
+  it.each([
+    ['outside AI is off', { enabled: false }, { set: false }],
+    ['members may not bring their own', { membersMayBringOwn: false }, { set: false }],
+    ['a key is already on the account', {}, { set: true, last4: 'abcd' }],
+  ])('offers only the removal when %s', async (_why, over, info) => {
     localStorage.setItem(SLOT, KEY)
     answers['GET /api/settings/ai'] = () => json({ ...MINE, ...over })
+    answers['GET /api/settings/anthropic-key'] = () => json(info)
     mount()
     await mySection()
-    await waitFor(() => expect(sent('GET', '/api/settings/anthropic-key')).toHaveLength(1))
-    expect(screen.queryByRole('region', { name: 'Saved keys' })).toBeNull()
+    const saved = await keys()
+    expect(saved.getByRole('button', { name: 'Remove it from this browser' })).toBeEnabled()
+    expect(saved.queryByRole('button', { name: 'Copy it to your account' })).toBeNull()
+    expect(saved.queryByLabelText('I agree')).toBeNull()
   })
 })

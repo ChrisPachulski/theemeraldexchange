@@ -297,8 +297,20 @@ function MemberSection({ sub, mine }: { sub: string; mine: MyAiSettings }) {
 }
 
 /** A Claude key an older version kept in this browser for this account. It
- *  goes to the server only from here, after the same agreement as a save. */
-function CopyBrowserKey({ sub, copy }: { sub: string; copy: () => Promise<void> }) {
+ *  goes to the server only from here, after the same agreement as a save, and
+ *  can be removed without sending it, also when copying is not possible. */
+function BrowserKey({
+  sub,
+  mayCopy,
+  copy,
+  remove,
+}: {
+  sub: string
+  mayCopy: boolean
+  copy: () => Promise<void>
+  remove: () => void
+}) {
+  const confirm = useConfirm()
   const [agreed] = useState(() => hasAgreed('member', sub))
   const [ticked, setTicked] = useState(false)
   const run = useMutation({ mutationFn: copy })
@@ -306,23 +318,44 @@ function CopyBrowserKey({ sub, copy }: { sub: string; copy: () => Promise<void> 
   return (
     <>
       <p>
-        An older version of this site saved your Claude key in this browser only. Copy it to your account to use it for
-        suggestions. It is then removed from this browser.
+        An older version of this site saved a Claude key in this browser.
+        {mayCopy &&
+          ' Copy it to your account to use it for suggestions. It is then removed from this browser.'}
       </p>
-      {!agreed && <Agreement scope="member" to="Anthropic" ticked={ticked} onTick={setTicked} />}
+      {mayCopy && !agreed && <Agreement scope="member" to="Anthropic" ticked={ticked} onTick={setTicked} />}
       <div className="ai-page__actions">
+        {mayCopy && (
+          <button
+            type="button"
+            className="ai-page__btn ai-page__btn--primary"
+            disabled={waiting || run.isPending}
+            onClick={() => {
+              rememberAgreement('member', sub)
+              run.mutate()
+            }}
+          >
+            {run.isPending ? 'Copying' : 'Copy it to your account'}
+          </button>
+        )}
         <button
           type="button"
-          className="ai-page__btn ai-page__btn--primary"
-          disabled={waiting || run.isPending}
-          onClick={() => {
-            rememberAgreement('member', sub)
-            run.mutate()
-          }}
+          className="ai-page__btn ai-page__btn--danger"
+          disabled={run.isPending}
+          onClick={() =>
+            confirm({
+              title: 'Remove your key from this browser?',
+              body:
+                'This permanently removes the Claude key an older version saved in this browser. It is not sent to ' +
+                'the server, and no key on the server is changed.',
+              confirmLabel: 'Remove key',
+              cancelLabel: 'Cancel',
+              onConfirm: remove,
+            })
+          }
         >
-          {run.isPending ? 'Copying' : 'Copy it to your account'}
+          Remove it from this browser
         </button>
-        {waiting && <p className="ai-page__hint">Tick “I agree” to copy it.</p>}
+        {mayCopy && waiting && <p className="ai-page__hint">Tick “I agree” to copy it.</p>}
       </div>
       {run.error && <p className="ai-page__error" role="alert">{errorSentence(run.error)}</p>}
     </>
@@ -330,17 +363,24 @@ function CopyBrowserKey({ sub, copy }: { sub: string; copy: () => Promise<void> 
 }
 
 /** Removing one key and nothing else, whatever the settings above allow: the
- *  Claude key on the account, and a key an old version left in this browser. */
+ *  Claude key on the account, and the keys old versions left in this browser. */
 function SavedKeys({ sub, mayCopy }: { sub: string; mayCopy: boolean }) {
   const key = useUserApiKey()
   const confirm = useConfirm()
-  const offerCopy = mayCopy && key.hasLocalKey && !key.hasKey && !key.loading
-  if (!key.hasKey && !key.hasLegacyDeviceKey && !offerCopy) return null
+  const showLocal = key.hasLocalKey && !key.loading
+  if (!key.hasKey && !key.hasLegacyDeviceKey && !showLocal) return null
 
   return (
     <section className="ai-page__card" aria-labelledby="ai-keys-title">
       <h2 id="ai-keys-title">Saved keys</h2>
-      {offerCopy && <CopyBrowserKey sub={sub} copy={key.copyLocalKey} />}
+      {showLocal && (
+        <BrowserKey
+          sub={sub}
+          mayCopy={mayCopy && !key.hasKey}
+          copy={key.copyLocalKey}
+          remove={key.removeLocalKey}
+        />
+      )}
       {key.hasKey && (
         <>
           <p>

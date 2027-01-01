@@ -120,6 +120,8 @@ export function useUserApiKey({ dropStaleCopy = false }: { dropStaleCopy?: boole
   hasLocalKey: boolean
   /** Send that key to the server and remove it here. Only ever on request. */
   copyLocalKey: () => Promise<void>
+  /** Delete that key from this browser without sending it anywhere. */
+  removeLocalKey: () => void
   clearKey: () => Promise<void>
   /** Explicitly remove only the older unattributed 'eex.apiKey' from this
    *  browser. Leaves server records and account-scoped keys untouched. */
@@ -128,6 +130,7 @@ export function useUserApiKey({ dropStaleCopy = false }: { dropStaleCopy?: boole
   const { user } = useAuth()
   const sub = user?.sub
   const qc = useQueryClient()
+  const [, setLocalKeyChanges] = useState(0)
   const [hasLegacyDeviceKey, setHasLegacyDeviceKey] = useState<boolean>(readHasLegacyDeviceKey)
   // Object identity is the auth generation: A -> signed out -> A produces a
   // fresh principal even though the subject string matches again.
@@ -153,6 +156,7 @@ export function useUserApiKey({ dropStaleCopy = false }: { dropStaleCopy?: boole
       if (e.key === LEGACY_KEY || e.key === null) {
         setHasLegacyDeviceKey(readHasLegacyDeviceKey())
       }
+      if (e.key === null || e.key.startsWith(SCOPED_PREFIX)) setLocalKeyChanges((n) => n + 1)
     }
     window.addEventListener('storage', onStorage)
     return () => window.removeEventListener('storage', onStorage)
@@ -222,21 +226,30 @@ export function useUserApiKey({ dropStaleCopy = false }: { dropStaleCopy?: boole
   }, [])
 
   const storage = browserStorage()
-  const localKey = (sub && storage && readLocalKeyForMigration(storage, sub)?.trim()) || null
+  const readLocalKey = () => (sub && storage && readLocalKeyForMigration(storage, sub)?.trim()) || null
 
   return {
     hasKey: info.data?.set === true,
     fingerprint: info.data?.set ? (info.data.last4 ?? null) : null,
     loading: !!sub && info.isPending,
     hasLegacyDeviceKey,
-    hasLocalKey: localKey !== null,
+    hasLocalKey: readLocalKey() !== null,
     copyLocalKey: async () => {
+      // Read at the click: another tab may have removed it since the render.
+      const localKey = readLocalKey()
       if (!storage || !localKey) throw new Error('This browser no longer holds a key to copy.')
       await runMutation(principal, async (expectedSub, signal) => {
         const next = await putAnthropicKey(localKey, { expectedSub, signal })
         if (!signal.aborted) clearLocalKey(storage, expectedSub)
         return next
       })
+    },
+    removeLocalKey: () => {
+      if (sub && storage) clearLocalKey(storage, sub)
+      if (readLocalKey() !== null) {
+        throw new Error('Could not remove the browser key because browser storage is blocked.')
+      }
+      setLocalKeyChanges((n) => n + 1)
     },
     clearKey: async () => {
       await runMutation(principal, (expectedSub, signal) =>

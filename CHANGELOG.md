@@ -22,7 +22,7 @@ per-feature release. The current package version is 0.11.3.
 
 - A Claude key an older version saved in the browser is no longer copied to the
   server by itself. The AI page offers the copy, after the same agreement as a
-  save.
+  save, and can remove the key from the browser instead.
 
 ## [0.11.3]
 
