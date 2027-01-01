@@ -4,9 +4,10 @@
 //! Every request snapshots the household (the Sonarr/Radarr library, the
 //! rejections, the caller's likes), builds the household-safety filters, then
 //! serves one of: an explicit `?force=trending`; the local recommender
-//! (USE_LOCAL_RECOMMENDER=1, free); or the BYO-key Claude pipeline (the
-//! caller's stored Anthropic key ranks a locally pre-screened TMDB candidate
-//! pool using an allowlisted coarse genre profile, a validator checks every
+//! (USE_LOCAL_RECOMMENDER=1, free); or the BYO-key AI pipeline (the
+//! provider, model and key crate::ai resolves for the caller, Anthropic unless
+//! someone chose otherwise, rank a locally pre-screened TMDB candidate pool
+//! using an allowlisted coarse genre profile, a validator checks every
 //! pick locally, one privacy-bounded retry without disclosing rejections or
 //! ownership, then a discover/trending fill). Items are TrendingItem-shaped, tagged with where they can already be
 //! watched (`available_on`), and every response carries a `_diag` and a
@@ -38,6 +39,7 @@ use serde::Serialize;
 use serde_json::{Map, Value, json};
 
 use crate::AppState;
+use crate::ai;
 use crate::app::js_number;
 use crate::jsonl::JsonlLog;
 use crate::recommender::{Caller, Impression};
@@ -314,6 +316,19 @@ pub struct Suggestions {
     pub tmdb: tmdb::Tmdb,
     recently_shown: std::sync::Mutex<IndexMap<String, Vec<IdTitle>>>,
     pub media_db: availability::MediaDb,
+    /// One AI settings write at a time: each reads what it replaces.
+    pub ai_writes: tokio::sync::Mutex<()>,
+    pub ai_tests: AiTests,
+}
+
+/// Per member: a settings test is a real, paid call.
+pub struct AiTests(pub media_core::rate_limit::RateLimiter);
+
+impl Default for AiTests {
+    fn default() -> Self {
+        let minute = Duration::from_secs(60);
+        AiTests(media_core::rate_limit::RateLimiter::new(60, 60, minute))
+    }
 }
 
 impl Suggestions {
@@ -1127,19 +1142,34 @@ async fn nonlocal_path(mut ctx: Ctx<'_>) -> Result<Response, Response> {
         return Ok(serve_trending(&mut ctx, json!({})).await);
     }
 
-    // The caller's own key, stored encrypted per sub. 402: they must
-    // provide credentials themselves. The key is never logged.
-    let key = crate::stores::api_key(&st.auth.pool, &st.config.auth.session_secret, ctx.sub())
+    // The caller's provider, model and key (crate::ai). 402: a key is
+    // missing. The key is never logged.
+    let resolved = ai::resolve(st, ctx.sub())
         .await
-        .map_err(|e| auth::Error::from(e).into_response())?
-        .filter(|k| k.starts_with(crate::stores::API_KEY_PREFIX));
-    let Some(key) = key else {
-        return Ok(ctx.reply(
-            StatusCode::PAYMENT_REQUIRED,
-            json!({ "error": "api_key_required", "hint": "set your key in the user menu" }),
-            false,
-        ));
+        .map_err(|e| auth::Error::from(e).into_response())?;
+    let resolved = match resolved {
+        Ok(r) => r,
+        Err(ai::Unavailable::KeyRequired { may_bring_own }) => {
+            let hint = if may_bring_own {
+                "set your key in the user menu"
+            } else {
+                "ask the server's administrator to set a key"
+            };
+            return Ok(ctx.reply(
+                StatusCode::PAYMENT_REQUIRED,
+                json!({ "error": "api_key_required", "hint": hint }),
+                false,
+            ));
+        }
+        Err(ai::Unavailable::BaseUrl) => {
+            let why = json!({ "reason": "ai_base_url_not_allowed" });
+            return Ok(serve_trending(&mut ctx, why).await);
+        }
     };
+    if let Some(why) = ai::over_cap(st, ctx.sub(), &resolved, 0.0).await {
+        return Ok(serve_trending(&mut ctx, why).await);
+    }
+    let target = &resolved.target;
 
     let feedback = st
         .stores
@@ -1221,14 +1251,15 @@ async fn nonlocal_path(mut ctx: Ctx<'_>) -> Result<Response, Response> {
         &outward_pool,
     );
 
-    let model = st.config.suggestions_model.as_str();
+    let model = target.model.as_str();
+    let provider = usage::provider_field(target.provider);
     let username = ctx.p.session.username.clone();
     let mut usage_failed = false;
     let salt = prompt::refresh_salt();
     let start = Instant::now();
     let r1: ClaudeResponse = match prompt::call(
         st,
-        &key,
+        target,
         &prompt::initial_body(model, kind, &blocks, &salt),
     )
     .await
@@ -1237,7 +1268,8 @@ async fn nonlocal_path(mut ctx: Ctx<'_>) -> Result<Response, Response> {
         Err(e) => {
             ctx.timing.end("claudeInitial", start);
             tracing::error!(event = "suggestions", error_msg = %e.message, error_status = e.status, "Claude call failed");
-            let ev = usage::Event::error(ctx.sub(), &username, model, kind, &e.message);
+            let mut ev = usage::Event::error(ctx.sub(), &username, model, kind, &e.message);
+            ev.provider = provider;
             record_usage(&st.usage, &ev, &mut usage_failed).await;
             let items = ctx.trending().await;
             let mut extra = json!({ "reason": "claude_threw", "claudeError": e.message });
@@ -1257,6 +1289,7 @@ async fn nonlocal_path(mut ctx: Ctx<'_>) -> Result<Response, Response> {
     ctx.timing.end("claudeInitial", start);
     let mut call_count = 1;
     let mut total = Usage::default().merge(r1.usage);
+    let mut reported = r1.reported_cents;
     let truncated = r1.truncated;
 
     let start = Instant::now();
@@ -1266,19 +1299,26 @@ async fn nonlocal_path(mut ctx: Ctx<'_>) -> Result<Response, Response> {
     let mut counters = v1.counters;
     let mut retried = false;
 
-    // Retry once when picks were dropped or empty, without disclosing why.
-    if r1.tool_use.is_some()
+    // Retry once when picks were dropped or empty, without disclosing why,
+    // unless the first call reached a cap.
+    let mut capped = None;
+    let wants_retry = r1.tool_use.is_some()
         && accepted.len() < TARGET_COUNT
-        && (!v1.rejected.is_empty() || r1.picks.is_empty())
-    {
+        && (!v1.rejected.is_empty() || r1.picks.is_empty());
+    if wants_retry {
+        let pending = target.cost_cents(&total, reported).unwrap_or(0.0);
+        capped = ai::over_cap(st, ctx.sub(), &resolved, pending).await;
+    }
+    if wants_retry && capped.is_none() {
         retried = true;
         let n_needed = CLAUDE_OVERFETCH.min(TARGET_COUNT - accepted.len() + 4);
         let body = prompt::retry_body(model, kind, &blocks, &r1.picks, n_needed, &salt);
         let start = Instant::now();
-        match prompt::call(st, &key, &body).await {
+        match prompt::call(st, target, &body).await {
             Ok(r2) => {
                 call_count += 1;
                 total = total.merge(r2.usage);
+                reported = reported.map(|a| a + r2.reported_cents.unwrap_or(0.0));
                 ctx.timing.end("claudeRetry", start);
                 let start = Instant::now();
                 let v2 = validate(&ctx, &r2.picks, &pool_by_title).await;
@@ -1301,7 +1341,9 @@ async fn nonlocal_path(mut ctx: Ctx<'_>) -> Result<Response, Response> {
         }
     }
 
-    let cost = usage::compute_cost_cents(&total);
+    // None: nobody named this model's prices.
+    let known_cost = target.cost_cents(&total, reported);
+    let cost = known_cost.unwrap_or(0.0);
     let input_total = total.input.unwrap_or(0)
         + total.cache_read.unwrap_or(0)
         + total.cache_creation.unwrap_or(0);
@@ -1310,7 +1352,8 @@ async fn nonlocal_path(mut ctx: Ctx<'_>) -> Result<Response, Response> {
     } else {
         0.0
     };
-    let ev = usage::Event::call(ctx.sub(), &username, model, kind, call_count, &total, cost);
+    let mut ev = usage::Event::call(ctx.sub(), &username, model, kind, call_count, &total, cost);
+    ev.provider = provider;
     record_usage(&st.usage, &ev, &mut usage_failed).await;
     let dropped = counters.dropped();
     let tail = |mut m: Value| {
@@ -1319,6 +1362,12 @@ async fn nonlocal_path(mut ctx: Ctx<'_>) -> Result<Response, Response> {
         }
         if usage_failed {
             m["usageLogFailed"] = true.into();
+        }
+        if known_cost.is_none() {
+            m["costUnknown"] = true.into();
+        }
+        if let Some(why) = &capped {
+            m["retrySkipped"] = why["reason"].clone();
         }
         m
     };

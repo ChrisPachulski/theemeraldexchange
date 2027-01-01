@@ -20,6 +20,9 @@ use super::fake::{Call, Fake, Route};
 use super::*;
 use crate::testutil::{ALICE, add_member, cookie, state_in};
 
+/// Other providers, their settings and the caps (crate::ai).
+mod providers;
+
 // --- mapLimit (suggestions.maplimit.test.ts) -------------------------------------------
 
 #[tokio::test]

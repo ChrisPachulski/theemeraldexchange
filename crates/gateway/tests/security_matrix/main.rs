@@ -573,8 +573,8 @@ async fn run(fx: Arc<Fixture>, row: Arc<Row>, caller: Caller) -> Vec<Cell> {
         })
         .collect();
     let external_ranking = row.surface == Surface::Edge
-        && row.method == "PUT"
-        && row.path == "/api/settings/anthropic-key";
+        && matches!(row.method, "PUT" | "POST")
+        && row.path.starts_with("/api/settings/");
     let shared = if row.fresh {
         None
     } else {

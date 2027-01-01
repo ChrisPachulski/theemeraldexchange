@@ -10,6 +10,7 @@ use serde_json::{Map, Value, json};
 
 use super::{Item, LibItem, genre_counts, tmdb};
 use crate::AppState;
+use crate::ai::provider::{self, Provider, Target};
 use crate::routes::truthy;
 use crate::stores::{Kind, sanitize_title};
 
@@ -390,6 +391,8 @@ pub struct ClaudeResponse {
     pub tool_use: Option<ToolUse>,
     pub picks: Vec<Pick>,
     pub usage: Usage,
+    /// What the provider itself says the call cost.
+    pub reported_cents: Option<f64>,
     /// stop_reason max_tokens: the picks are cut short.
     pub truncated: bool,
 }
@@ -403,14 +406,24 @@ pub struct ClaudeError {
 
 /// One retry, 3 s later, for the documented transient states (529
 /// Overloaded, 503); anything else, or a timeout, fails at once.
-pub async fn call(st: &AppState, key: &str, body: &Value) -> Result<ClaudeResponse, ClaudeError> {
+pub async fn call(
+    st: &AppState,
+    target: &Target,
+    body: &Value,
+) -> Result<ClaudeResponse, ClaudeError> {
     let t = st.suggestions.timings;
+    let limit = deadline(st, target);
     let attempt = || async {
-        tokio::time::timeout(t.claude_timeout, send(st, key, body))
+        tokio::time::timeout(limit, send(st, target, body))
             .await
             .unwrap_or_else(|_| {
                 Err(ClaudeError {
-                    message: format!("Claude request exceeded {CLAUDE_TIMEOUT_MS}ms"),
+                    message: match target.provider {
+                        Provider::Anthropic => {
+                            format!("Claude request exceeded {CLAUDE_TIMEOUT_MS}ms")
+                        }
+                        _ => format!("AI request exceeded {}ms", limit.as_millis()),
+                    },
                     status: None,
                 })
             })
@@ -421,7 +434,7 @@ pub async fn call(st: &AppState, key: &str, body: &Value) -> Result<ClaudeRespon
                 event = "suggestions",
                 status = e.status,
                 retry_delay_ms = t.anthropic_retry_delay.as_millis() as u64,
-                "Anthropic transient error \u{2014} retrying"
+                "AI provider transient error \u{2014} retrying"
             );
             tokio::time::sleep(t.anthropic_retry_delay).await;
             attempt().await
@@ -430,39 +443,28 @@ pub async fn call(st: &AppState, key: &str, body: &Value) -> Result<ClaudeRespon
     }
 }
 
-async fn send(st: &AppState, key: &str, body: &Value) -> Result<ClaudeResponse, ClaudeError> {
-    let fail = |message: String| ClaudeError {
-        message,
+async fn send(st: &AppState, target: &Target, body: &Value) -> Result<ClaudeResponse, ClaudeError> {
+    let answer = provider::send(st, target, body).await?;
+    let read = read_tool_use(&answer.message).ok_or_else(|| ClaudeError {
+        message: "Claude response has no content array".into(),
         status: None,
-    };
-    let res = st
-        .upstream
-        .service(&st.config.ext.anthropic_base)
-        .post(format!("{}/v1/messages", st.config.ext.anthropic_base))
-        .header("x-api-key", key)
-        .header("anthropic-version", ANTHROPIC_VERSION)
-        .json(body)
-        .send()
-        .await
-        .map_err(|e| fail(e.without_url().to_string()))?;
-    let status = res.status().as_u16();
-    let text = res
-        .text()
-        .await
-        .map_err(|e| fail(e.without_url().to_string()))?;
-    if !(200..300).contains(&status) {
-        return Err(ClaudeError {
-            message: status_message(status, &text),
-            status: Some(status),
-        });
-    }
-    let v: Value = serde_json::from_str(&text).map_err(|e| fail(e.to_string()))?;
-    read_tool_use(&v).ok_or_else(|| fail("Claude response has no content array".into()))
+    })?;
+    Ok(ClaudeResponse {
+        reported_cents: answer.reported_cents,
+        ..read
+    })
+}
+
+/// A home server writes slower than a cloud one. Twice the deadline, and twice
+/// again for the one retry, still ends before a tunnel gives up at 100 s.
+pub fn deadline(st: &AppState, target: &Target) -> Duration {
+    let t = st.suggestions.timings.claude_timeout;
+    if target.local { t * 2 } else { t }
 }
 
 /// The SDK's error text: `<status> <body.message | body JSON | body text>`.
 /// The JSON is the body as sent (the SDK re-serialized it compactly).
-fn status_message(status: u16, text: &str) -> String {
+pub(crate) fn status_message(status: u16, text: &str) -> String {
     let msg = match serde_json::from_str::<Value>(text) {
         Ok(v) if truthy(&v) => match v.get("message") {
             Some(Value::String(s)) if !s.is_empty() => s.clone(),
@@ -478,16 +480,20 @@ fn status_message(status: u16, text: &str) -> String {
     }
 }
 
-/// The first tool_use block's picks (string titles only). No block, or a
-/// max_tokens cut, is logged; a missing content array is None.
-pub fn read_tool_use(resp: &Value) -> Option<ClaudeResponse> {
+pub fn usage_of(resp: &Value) -> Usage {
     let u = &resp["usage"];
-    let usage = Usage {
+    Usage {
         input: u["input_tokens"].as_u64(),
         output: u["output_tokens"].as_u64(),
         cache_creation: u["cache_creation_input_tokens"].as_u64(),
         cache_read: u["cache_read_input_tokens"].as_u64(),
-    };
+    }
+}
+
+/// The first tool_use block's picks (string titles only). No block, or a
+/// max_tokens cut, is logged; a missing content array is None.
+pub fn read_tool_use(resp: &Value) -> Option<ClaudeResponse> {
+    let usage = usage_of(resp);
     let content = resp.get("content")?.as_array()?;
     let Some(tu) = content.iter().find(|b| b["type"] == "tool_use") else {
         let types: Vec<String> = content
@@ -499,6 +505,7 @@ pub fn read_tool_use(resp: &Value) -> Option<ClaudeResponse> {
             tool_use: None,
             picks: vec![],
             usage,
+            reported_cents: None,
             truncated: false,
         });
     };
@@ -534,6 +541,7 @@ pub fn read_tool_use(resp: &Value) -> Option<ClaudeResponse> {
         tool_use: Some(ToolUse),
         picks,
         usage,
+        reported_cents: None,
         truncated,
     })
 }
