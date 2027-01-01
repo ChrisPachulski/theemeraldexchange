@@ -174,6 +174,8 @@ export function useUserApiKey({ migrate = false }: { migrate?: boolean } = {}): 
     // invalidate so the strip refetches with the new one (matches the
     // old localStorage flow's invalidation in ApiKeySettings).
     void qc.invalidateQueries({ queryKey: ['suggestions'] })
+    // The AI page (AiTab) shows the same key.
+    void qc.invalidateQueries({ queryKey: ['ai-mine'] })
   }
 
   // One-time silent migration: ONLY a key found in the matching sub-scoped

@@ -6,6 +6,16 @@ project has shipped continuously from a single working branch since its first
 commit on 2026-05-08, so this history is organized by month rather than by
 per-feature release. The current package version is 0.11.3.
 
+## [Unreleased]
+
+### Added
+
+- An AI page on the website, opened from the account menu. Members choose the
+  service, model, key and spending limit for their suggestions, test them and
+  forget them. Administrators set the same for the household, decide whether
+  members may bring their own, and list the home addresses that may be used.
+  The page states what is sent before the first save.
+
 ## [0.11.3]
 
 ### Fixed

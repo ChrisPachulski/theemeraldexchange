@@ -109,6 +109,11 @@ describe('UserMenu: antenna TV', () => {
   })
 })
 
+it('links every member to the AI settings page', () => {
+  openMenu()
+  expect(screen.getByRole('link', { name: /^AI/ })).toHaveAttribute('href', '#/ai')
+})
+
 describe('UserMenu — Admin apps gating (operator links)', () => {
   it('renders Sonarr/Radarr/SAB links for an admin', () => {
     useAuthMock.mockReturnValue(auth({ role: 'admin', effectiveRole: 'admin', isAdmin: true }))

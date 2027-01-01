@@ -16,9 +16,10 @@ export const ROUTE_LABEL: Record<NavRoute, string> = {
   downloads: 'Downloads',
   users: 'Users',
   review: 'Filter review',
+  ai: 'AI',
 }
 
-// Filter review has its own entry point in the admin menu.
+// Filter review and AI have their own entry points in the account menu.
 const TABS: NavRoute[] = ['search', 'tv', 'movies', 'youtube', 'music', 'live', 'downloads', 'users']
 
 /** Home, the header and direct links share one set of gates. While limits
@@ -46,6 +47,7 @@ export function useRouteAccess() {
     downloads: sections.downloads && service(data?.sabEnabled !== false),
     users: isAdmin && plexUser, // the list needs the session's Plex token
     review: isAdmin,
+    ai: true,
   }
   const tabs = TABS.filter((route) => access[route])
   return { access, tabs, plexUser, sonarrEnabled, radarrEnabled }

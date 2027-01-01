@@ -34,7 +34,7 @@ const AntennaSettings = lazy(() =>
 //              only — no IP — so the public bundle leaks nothing about
 //              the home network.
 //   4. Cards:  collapsible settings — admin-only Discord webhook config,
-//              invites, antenna TV and the server version, then everyone's AI key, devices, preferences, playback
+//              invites, antenna TV and the server version, then everyone's AI key, AI settings page, devices, preferences, playback
 //   5. Actions: link a device, sign out, and Delete account when the server
 //              offers self-deletion
 
@@ -241,6 +241,14 @@ export function UserMenu() {
             {typeof limits?.useLocalRecommender === 'boolean' && (
               <ApiKeySettings rankingMode={recommendationRankingMode(limits)} />
             )}
+            <a
+              className="user-menu__disclosure user-menu__disclosure-summary user-menu__card-button"
+              href="#/ai"
+              onClick={() => setOpen(false)}
+            >
+              <span className="user-menu__eyebrow">AI</span>
+              <span className="user-menu__disclosure-status">Choose what answers</span>
+            </a>
             <DevicesPanel />
             <PreferencesPanel />
             <PlaybackSettings />
