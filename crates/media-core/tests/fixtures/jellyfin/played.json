@@ -1,0 +1,213 @@
+{
+  "Items": [
+    {
+      "Name": "Heat",
+      "ServerId": "5e1f0000000000000000000000000001",
+      "Id": "00000000000000000000000000000010",
+      "Type": "Movie",
+      "IsFolder": false,
+      "LocationType": "FileSystem",
+      "DateCreated": "2025-02-01T10:00:00.0000000Z",
+      "ProductionYear": 1995,
+      "ProviderIds": {
+        "Tmdb": "949",
+        "Imdb": "tt0113277"
+      },
+      "Path": "/jf/films/Heat (1995)/Heat (1995).mkv",
+      "UserData": {
+        "PlaybackPositionTicks": 0,
+        "PlayCount": 2,
+        "IsFavorite": true,
+        "Played": true,
+        "Key": "k",
+        "ItemId": "00000000000000000000000000000000",
+        "LastPlayedDate": "2026-11-02T20:15:30.1234567Z"
+      }
+    },
+    {
+      "Name": "Same Name",
+      "ServerId": "5e1f0000000000000000000000000001",
+      "Id": "00000000000000000000000000000011",
+      "Type": "Movie",
+      "IsFolder": false,
+      "LocationType": "FileSystem",
+      "DateCreated": "2025-02-01T10:00:00.0000000Z",
+      "ProductionYear": 2001,
+      "ProviderIds": {},
+      "UserData": {
+        "PlaybackPositionTicks": 0,
+        "PlayCount": 1,
+        "IsFavorite": false,
+        "Played": true,
+        "Key": "k",
+        "ItemId": "00000000000000000000000000000000",
+        "LastPlayedDate": "2026-01-01T00:00:00.0000000Z"
+      }
+    },
+    {
+      "Name": "Twin",
+      "ServerId": "5e1f0000000000000000000000000001",
+      "Id": "00000000000000000000000000000012",
+      "Type": "Movie",
+      "IsFolder": false,
+      "LocationType": "FileSystem",
+      "DateCreated": "2025-02-01T10:00:00.0000000Z",
+      "ProductionYear": 2002,
+      "ProviderIds": {
+        "Tmdb": "7777",
+        "TmdbCollection": "12"
+      },
+      "UserData": {
+        "PlaybackPositionTicks": 0,
+        "PlayCount": 1,
+        "IsFavorite": false,
+        "Played": true,
+        "Key": "k",
+        "ItemId": "00000000000000000000000000000000",
+        "LastPlayedDate": "2026-01-01T00:00:00.0000000Z"
+      }
+    },
+    {
+      "Name": "Good News About Hell",
+      "ServerId": "5e1f0000000000000000000000000001",
+      "Id": "00000000000000000000000000000020",
+      "Type": "Episode",
+      "IsFolder": false,
+      "LocationType": "FileSystem",
+      "DateCreated": "2025-02-01T10:00:00.0000000Z",
+      "SeriesId": "00000000000000000000000000000051",
+      "SeriesName": "Severance",
+      "ParentIndexNumber": 1,
+      "IndexNumber": 1,
+      "ProviderIds": {},
+      "IndexNumberEnd": 2,
+      "Path": "/jf/tv/Severance/Season 1/S01E01-E02.mkv",
+      "UserData": {
+        "PlaybackPositionTicks": 0,
+        "PlayCount": 1,
+        "IsFavorite": true,
+        "Played": true,
+        "Key": "k",
+        "ItemId": "00000000000000000000000000000000"
+      }
+    },
+    {
+      "Name": "Lost",
+      "ServerId": "5e1f0000000000000000000000000001",
+      "Id": "00000000000000000000000000000021",
+      "Type": "Episode",
+      "IsFolder": false,
+      "LocationType": "FileSystem",
+      "DateCreated": "2025-02-01T10:00:00.0000000Z",
+      "SeriesId": "00000000000000000000000000000051",
+      "SeriesName": "Severance",
+      "ParentIndexNumber": 9,
+      "IndexNumber": 9,
+      "ProviderIds": {},
+      "UserData": {
+        "PlaybackPositionTicks": 0,
+        "PlayCount": 1,
+        "IsFavorite": false,
+        "Played": true,
+        "Key": "k",
+        "ItemId": "00000000000000000000000000000000",
+        "LastPlayedDate": "2026-02-01T00:00:00.0000000Z"
+      }
+    },
+    {
+      "Name": "One",
+      "ServerId": "5e1f0000000000000000000000000001",
+      "Id": "00000000000000000000000000000022",
+      "Type": "Episode",
+      "IsFolder": false,
+      "LocationType": "FileSystem",
+      "DateCreated": "2025-02-01T10:00:00.0000000Z",
+      "SeriesId": "00000000000000000000000000000052",
+      "SeriesName": "Renumbered",
+      "ParentIndexNumber": 1,
+      "IndexNumber": 1,
+      "ProviderIds": {},
+      "Path": "/jf/tv/Renumbered/Season 1/b.mkv",
+      "UserData": {
+        "PlaybackPositionTicks": 0,
+        "PlayCount": 1,
+        "IsFavorite": false,
+        "Played": true,
+        "Key": "k",
+        "ItemId": "00000000000000000000000000000000",
+        "LastPlayedDate": "2026-03-01T00:00:00.0000000Z"
+      }
+    },
+    {
+      "Name": "Three",
+      "ServerId": "5e1f0000000000000000000000000001",
+      "Id": "00000000000000000000000000000023",
+      "Type": "Episode",
+      "IsFolder": false,
+      "LocationType": "FileSystem",
+      "DateCreated": "2025-02-01T10:00:00.0000000Z",
+      "SeriesId": "00000000000000000000000000000052",
+      "SeriesName": "Renumbered",
+      "ParentIndexNumber": 1,
+      "IndexNumber": 3,
+      "ProviderIds": {},
+      "UserData": {
+        "PlaybackPositionTicks": 0,
+        "PlayCount": 1,
+        "IsFavorite": false,
+        "Played": true,
+        "Key": "k",
+        "ItemId": "00000000000000000000000000000000",
+        "LastPlayedDate": "2026-03-02T00:00:00.0000000Z"
+      }
+    },
+    {
+      "Name": "Birthday",
+      "ServerId": "5e1f0000000000000000000000000001",
+      "Id": "00000000000000000000000000000024",
+      "Type": "Episode",
+      "IsFolder": false,
+      "LocationType": "FileSystem",
+      "DateCreated": "2025-02-01T10:00:00.0000000Z",
+      "SeriesId": "00000000000000000000000000000053",
+      "SeriesName": "Home Videos",
+      "ParentIndexNumber": 1,
+      "IndexNumber": 1,
+      "ProviderIds": {},
+      "UserData": {
+        "PlaybackPositionTicks": 0,
+        "PlayCount": 1,
+        "IsFavorite": false,
+        "Played": true,
+        "Key": "k",
+        "ItemId": "00000000000000000000000000000000",
+        "LastPlayedDate": "2026-03-03T00:00:00.0000000Z"
+      }
+    },
+    {
+      "Name": "Pilot",
+      "ServerId": "5e1f0000000000000000000000000001",
+      "Id": "00000000000000000000000000000025",
+      "Type": "Episode",
+      "IsFolder": false,
+      "LocationType": "FileSystem",
+      "DateCreated": "2025-02-01T10:00:00.0000000Z",
+      "SeriesId": "00000000000000000000000000000054",
+      "SeriesName": "Elsewhere",
+      "ParentIndexNumber": 1,
+      "IndexNumber": 1,
+      "ProviderIds": {},
+      "UserData": {
+        "PlaybackPositionTicks": 0,
+        "PlayCount": 1,
+        "IsFavorite": false,
+        "Played": true,
+        "Key": "k",
+        "ItemId": "00000000000000000000000000000000",
+        "LastPlayedDate": "0001-01-01T00:00:00.0000000Z"
+      }
+    }
+  ],
+  "TotalRecordCount": 9,
+  "StartIndex": 0
+}

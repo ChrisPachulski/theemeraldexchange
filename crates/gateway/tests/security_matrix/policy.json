@@ -1164,6 +1164,31 @@
     },
     {
       "access": "admin",
+      "at": "/api/admin/import/jellyfin",
+      "body": {},
+      "capped": null,
+      "fresh": false,
+      "kinds": [
+        "movie",
+        "episode",
+        "video",
+        "track"
+      ],
+      "method": "POST",
+      "no_media_core": false,
+      "ok": 400,
+      "optional": false,
+      "or_token": null,
+      "path": "/api/admin/import/jellyfin",
+      "purpose": "imports members' watch state from a Jellyfin server",
+      "rid": null,
+      "section": null,
+      "send": "POST",
+      "surface": "edge",
+      "token": null
+    },
+    {
+      "access": "admin",
       "at": "/api/admin/devices",
       "body": null,
       "capped": null,

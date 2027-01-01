@@ -1,0 +1,75 @@
+{
+  "Items": [
+    {
+      "Name": "Heat",
+      "ServerId": "5e1f0000000000000000000000000001",
+      "Id": "00000000000000000000000000000010",
+      "Type": "Movie",
+      "IsFolder": false,
+      "LocationType": "FileSystem",
+      "DateCreated": "2025-02-01T10:00:00.0000000Z",
+      "ProductionYear": 1995,
+      "ProviderIds": {
+        "Tmdb": "949",
+        "Imdb": "tt0113277"
+      },
+      "Path": "/jf/films/Heat (1995)/Heat (1995).mkv",
+      "UserData": {
+        "PlaybackPositionTicks": 0,
+        "PlayCount": 2,
+        "IsFavorite": true,
+        "Played": true,
+        "Key": "k",
+        "ItemId": "00000000000000000000000000000000",
+        "LastPlayedDate": "2026-11-02T20:15:30.1234567Z"
+      }
+    },
+    {
+      "Name": "Good News About Hell",
+      "ServerId": "5e1f0000000000000000000000000001",
+      "Id": "00000000000000000000000000000020",
+      "Type": "Episode",
+      "IsFolder": false,
+      "LocationType": "FileSystem",
+      "DateCreated": "2025-02-01T10:00:00.0000000Z",
+      "SeriesId": "00000000000000000000000000000051",
+      "SeriesName": "Severance",
+      "ParentIndexNumber": 1,
+      "IndexNumber": 1,
+      "ProviderIds": {},
+      "IndexNumberEnd": 2,
+      "Path": "/jf/tv/Severance/Season 1/S01E01-E02.mkv",
+      "UserData": {
+        "PlaybackPositionTicks": 0,
+        "PlayCount": 1,
+        "IsFavorite": true,
+        "Played": true,
+        "Key": "k",
+        "ItemId": "00000000000000000000000000000000"
+      }
+    },
+    {
+      "Name": "Season 1",
+      "ServerId": "5e1f0000000000000000000000000001",
+      "Id": "00000000000000000000000000000030",
+      "Type": "Season",
+      "IsFolder": true,
+      "LocationType": "FileSystem",
+      "DateCreated": "2025-02-01T10:00:00.0000000Z",
+      "SeriesId": "00000000000000000000000000000051",
+      "SeriesName": "Severance",
+      "IndexNumber": 1,
+      "ProviderIds": {},
+      "UserData": {
+        "PlaybackPositionTicks": 0,
+        "PlayCount": 0,
+        "IsFavorite": true,
+        "Played": false,
+        "Key": "k",
+        "ItemId": "00000000000000000000000000000000"
+      }
+    }
+  ],
+  "TotalRecordCount": 3,
+  "StartIndex": 0
+}

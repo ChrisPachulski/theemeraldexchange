@@ -18,7 +18,7 @@ parameter. Availability depends on the server's features and the caller's role.
 | Browse and play | [Library](#apimedia) · [Watch history](#watch-history) · [Subtitles](#subtitle-availability) · [Family filters](#what-a-player-needs-for-family-filters) · [HLS sessions](#apitranscode) · [SyncPlay](#apisyncplay) · [Plex](#apiplex) |
 | Watch and record live TV | [IPTV and tuners](#apiiptv) · [DVR](#apidvr) · [Native clients](#antenna-and-recording-for-native-clients) · [Error codes](#error-codes) |
 | Request and download | [Sonarr](#apisonarr) · [Radarr](#apiradarr) · [SABnzbd](#apisab) · [Grabs](#apigrabs) · [Notifications](#apinotifications) |
-| Manage integrations | [Updates](#apiadminupdates) · [Settings](#apisettings) · [Usage](#apiusage) · [Recommender](#apirecommender) · [Telemetry](#apitelemetry) · [SPA fallback](#spa-fallback) |
+| Manage integrations | [Updates](#apiadminupdates) · [Jellyfin import](#apiadminimportjellyfin) · [Settings](#apisettings) · [Usage](#apiusage) · [Recommender](#apirecommender) · [Telemetry](#apitelemetry) · [SPA fallback](#spa-fallback) |
 
 ## Reading the access column
 
@@ -287,6 +287,40 @@ recommender's data, including feedback, impressions and imported watch history.
   or `sent_back`.
 - `waiting` contains `{ version, since, reason }` for a pending update.
 - `problem` explains why updates are unavailable.
+
+</details>
+
+## /api/admin/import/jellyfin
+
+<details>
+<summary>Bring watch history and favourites over from a Jellyfin server</summary>
+
+[`crates/gateway/src/jellyfin_import.rs`](../crates/gateway/src/jellyfin_import.rs) ·
+[Steps for a household](SWITCHING.md)
+
+| Method | Path | Auth | Purpose |
+|---|---|---|---|
+| POST | `/api/admin/import/jellyfin` | admin | Send `{ base_url, api_key, users?, apply?, old_positions? }`. Reports what an import would change, or makes the change with `apply: true`. |
+
+`users` is a list of `{ jellyfin, member }`: a Jellyfin user's name or id, and
+the `sub` of a member here. Without it the answer only lists both sides.
+`apply` is false by default, and applying needs at least one pair.
+`old_positions: true` also carries titles left half-played over 16 weeks ago.
+The server uses the key for this request only and does not store it.
+
+The answer is `{ applied, backup, jellyfin_users, members, results }`. Each
+result has `{ jellyfin_user, member, watch, watchlist, unmatched }`. Every title
+that stays behind is in `unmatched` with `{ what, kind, title, year, season,
+episode, reason, detail }`. `backup` is the copy of the library database made
+before the change.
+
+| Status | `error` |
+|---|---|
+| 400 | `invalid_body`, `invalid_base_url`, `invalid_api_key`, `users_required`, `unknown_jellyfin_user`, `unknown_member`, `jellyfin_user_named_twice`, `member_named_twice` |
+| 409 | `import_running`, `media_db_not_writable` (the five-container install), `media_db_other_version` |
+| 500 | `backup_failed`, `import_stopped` (`results` lists the members already done; run it again to finish) |
+| 502 | `jellyfin_unreachable`, `jellyfin_auth_failed`, `jellyfin_error`, `jellyfin_bad_answer` |
+| 503 | `media_db_unavailable` |
 
 </details>
 
