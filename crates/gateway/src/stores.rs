@@ -1033,6 +1033,16 @@ pub async fn api_key(
     Ok(row.and_then(|ct| decrypt_api_key(&cipher, sub, &ct)))
 }
 
+/// Encrypt a key under `id`, which names its owner and where it may be sent;
+/// [`open_key`] under any other id answers None.
+pub fn seal_key(session_secret: &str, id: &str, key: &str) -> String {
+    encrypt_api_key(&api_key_cipher(session_secret.as_bytes()), id, key)
+}
+
+pub fn open_key(session_secret: &str, id: &str, sealed: &str) -> Option<String> {
+    decrypt_api_key(&api_key_cipher(session_secret.as_bytes()), id, sealed)
+}
+
 /// The UI-safe view: whether a key is stored plus its last 4 characters.
 #[derive(Debug, PartialEq, Eq, Serialize)]
 pub struct ApiKeyInfo {
@@ -1046,7 +1056,13 @@ pub async fn api_key_info(
     session_secret: &str,
     sub: &str,
 ) -> Result<ApiKeyInfo, sqlx::Error> {
-    Ok(match api_key(pool, session_secret, sub).await? {
+    Ok(key_info(
+        api_key(pool, session_secret, sub).await?.as_deref(),
+    ))
+}
+
+pub fn key_info(key: Option<&str>) -> ApiKeyInfo {
+    match key {
         Some(key) => {
             let units: Vec<u16> = key.encode_utf16().collect();
             let tail = &units[units.len().saturating_sub(4)..];
@@ -1059,11 +1075,21 @@ pub async fn api_key_info(
             set: false,
             last4: None,
         },
-    })
+    }
+}
+
+/// Every key the member saved, with their AI settings (account deletion).
+/// True when an Anthropic key was among them.
+pub async fn delete_api_key(pool: &SqlitePool, sub: &str) -> Result<bool, sqlx::Error> {
+    sqlx::query("DELETE FROM server_state WHERE key = ?")
+        .bind(crate::ai::member_row(sub))
+        .execute(pool)
+        .await?;
+    delete_anthropic_key(pool, sub).await
 }
 
 /// True when a row existed.
-pub async fn delete_api_key(pool: &SqlitePool, sub: &str) -> Result<bool, sqlx::Error> {
+pub async fn delete_anthropic_key(pool: &SqlitePool, sub: &str) -> Result<bool, sqlx::Error> {
     let r = sqlx::query("DELETE FROM user_api_keys WHERE sub = ?")
         .bind(sub)
         .execute(pool)

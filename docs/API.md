@@ -846,8 +846,16 @@ also set `ALLOW_EXTERNAL_RANKING=1`. Otherwise the gateway requires TMDB
 1. A library with fewer than ten titles of the requested type gets Trending.
 2. Without `ALLOW_EXTERNAL_RANKING=1`, the gateway serves filtered Trending
    without loading a saved paid key.
-3. External ranking requires the caller's saved Anthropic key. A missing key
-   returns `402 api_key_required`.
+3. External ranking uses the provider, model and key that
+   [AI settings](#apisettings) resolve for the caller. By default that is
+   Anthropic with the caller's saved key. A missing key returns
+   `402 api_key_required`.
+4. When a spending cap is reached, the gateway makes no paid call and serves
+   filtered Trending. `_diag.reason` says why: `ai_cap_reached` (with
+   `capScope` `member` or `household`), `ai_price_unknown` or
+   `ai_base_url_not_allowed`.
+
+Every provider receives the same request content.
 
 In v0.11.0, the server filters library titles, rejections, likes, dislikes
 and recent suggestions locally. Anthropic receives only public candidates,
@@ -861,19 +869,51 @@ are separate.
 ## /api/settings
 
 <details>
-<summary>Check, set or remove a personal Anthropic key</summary>
+<summary>Choose an AI provider, model, key and spending cap</summary>
 
-[`crates/gateway/src/routes.rs`](../crates/gateway/src/routes.rs)
+[`crates/gateway/src/routes.rs`](../crates/gateway/src/routes.rs),
+[`crates/gateway/src/ai.rs`](../crates/gateway/src/ai.rs)
 
-These routes use the caller's `session.sub`. For writes,
-`X-EEX-Expected-Sub` must match that subject. A missing or stale value
-returns `409 principal_changed`.
+The member routes use the caller's `session.sub`. For their `PUT` and
+`DELETE`, `X-EEX-Expected-Sub` must match that subject. A missing or stale
+value returns `409 principal_changed`.
 
 | Method | Path | Auth | Purpose |
 |---|---|---|---|
 | GET | `/api/settings/anthropic-key` | session | Whether a BYO Anthropic key is set, plus its masked last-4. Remains available so members can see and clear a saved key even when external ranking setup is disabled. |
 | PUT | `/api/settings/anthropic-key` | session + `X-EEX-Expected-Sub` header match | Set or replace the caller's encrypted-at-rest Anthropic key. Requires `USE_LOCAL_RECOMMENDER` off and `ALLOW_EXTERNAL_RANKING=1`, returning `403 external_ranking_disabled` when setup is disabled. |
 | DELETE | `/api/settings/anthropic-key` | session + `X-EEX-Expected-Sub` header match | Clear the caller's key. Works even when external ranking is disabled or local ranking is active. |
+| GET | `/api/settings/ai` | session | The caller's choice, masked key, cap and 30-day spending, plus `effective` (what would be used) and `blocked` (why nothing would be, or null). |
+| PUT | `/api/settings/ai` | session + `X-EEX-Expected-Sub` header match | Replace the caller's choice. `403 external_ranking_disabled` while external ranking is off, `403 own_ai_not_allowed` when the household keeps members to its own provider. A cap alone is always accepted. |
+| DELETE | `/api/settings/ai` | session + `X-EEX-Expected-Sub` header match | Forget the caller's choice, cap and every saved key, the Anthropic key included. |
+| POST | `/api/settings/ai/test` | session | Make one minimal call with what the caller would use. At most 60 a minute. |
+| GET | `/api/settings/ai/household` | admin | The household's defaults, masked key, cap and total 30-day spending. |
+| PUT | `/api/settings/ai/household` | admin | Replace the household's defaults. |
+| POST | `/api/settings/ai/household/test` | admin | Make one minimal call with the household's provider and key. |
+
+Both `PUT` bodies are whole documents. An omitted or null field returns to
+its default, and an unknown one is a `400 unknown_key`.
+
+| Field | Values |
+|---|---|
+| `provider` | `anthropic`, `openai_compatible` (OpenAI, OpenRouter, Ollama, LM Studio and similar), or null to use the next default: the household's, then the server's. |
+| `model` | The provider's model name. Required for `openai_compatible`. |
+| `baseUrl` | `openai_compatible` only, for example `https://api.openai.com/v1`. It must be a public https address, or on an origin in `allowedLocalUrls`. |
+| `key` | Write only. Omit it to keep the saved key; null or `""` removes it. A saved `openai_compatible` key is dropped when `baseUrl` changes. |
+| `prices` | `{ inputCentsPerMTok, outputCentsPerMTok }`, `openai_compatible` only. Anthropic's prices are built in, and OpenRouter reports its own. |
+| `monthlyCapCents` | A whole number of cents over the last 30 days, or null for no cap. |
+| `membersMayBringOwn` | Household only. Default true. When false, members use only the household's provider and key. |
+| `allowedLocalUrls` | Household only. Up to 16 local origins, such as `http://192.168.1.20:11434`, that an `openai_compatible` address may use. |
+
+A cap is checked against the usage log before each call. A call's cost is
+known only afterwards, so the last call can end above the cap. With a cap set,
+a model without known prices is not called. A local server without `prices`
+counts as free, and caps do not stop it.
+
+A test answers `200` with `{ ok: true, provider, model, latencyMs }`, where
+`model` is the one that answered, or `{ ok: false, error }`. An `error` of
+`call_failed` adds the provider's `message` and `status`. Tests count toward
+the caps.
 
 </details>
 
@@ -980,8 +1020,8 @@ settings and always shows) and `404 revision_not_found`. `413 body_too_large`,
 
 | Method | Path | Auth | Purpose |
 |---|---|---|---|
-| GET | `/api/usage/me` | session | Caller's own last-30-day Claude usage summary. |
-| GET | `/api/usage/admin` | admin | Array of 30-day summaries for subjects with logged usage, highest `costCents` first. |
+| GET | `/api/usage/me` | session | Caller's own last-30-day AI usage summary, with `models` (calls and cost per provider and model), `capCents` and `leftCents` (null without a cap). |
+| GET | `/api/usage/admin` | admin | Array of 30-day summaries for subjects with logged usage, highest `costCents` first. Same fields as `/api/usage/me`. |
 | GET | `/api/usage/log` | admin | Recent raw usage events. The default `limit` is 50, maximum 200. |
 
 </details>

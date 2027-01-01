@@ -48,6 +48,7 @@ pub fn router(state: AppState) -> Router {
         .merge(crate::arr::router())
         .merge(crate::tmdb::router())
         .merge(crate::suggestions::router(&state))
+        .merge(crate::ai::router())
         .merge(crate::plain_search::router())
         .merge(crate::moments::router())
         .merge(crate::layout::router())

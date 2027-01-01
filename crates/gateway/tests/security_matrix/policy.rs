@@ -539,6 +539,35 @@ pub fn rows() -> Vec<Row> {
         row(
             Edge,
             "GET",
+            "/api/settings/ai",
+            Member,
+            "the caller's own AI provider, cap and masked key",
+        ),
+        row(
+            Edge,
+            "PUT",
+            "/api/settings/ai",
+            Member,
+            "chooses the caller's own AI provider and cap",
+        )
+        .body(json!({"provider": "anthropic", "key": "sk-ant-matrix-fixture", "monthlyCapCents": 500})),
+        row(
+            Edge,
+            "DELETE",
+            "/api/settings/ai",
+            Member,
+            "forgets the caller's own AI choice and keys",
+        ),
+        row(
+            Edge,
+            "POST",
+            "/api/settings/ai/test",
+            Member,
+            "tries the AI the caller would use",
+        ),
+        row(
+            Edge,
+            "GET",
             "/api/usage/me",
             Member,
             "the caller's own usage",
@@ -795,6 +824,28 @@ pub fn rows() -> Vec<Row> {
             "tells an MCP client there is no event stream",
         )
         .ok(405),
+        row(
+            Edge,
+            "GET",
+            "/api/settings/ai/household",
+            Admin,
+            "the household's AI defaults, cap and total spending",
+        ),
+        row(
+            Edge,
+            "PUT",
+            "/api/settings/ai/household",
+            Admin,
+            "sets the household's AI, its key and which local addresses it may reach",
+        )
+        .body(json!({"monthlyCapCents": 500})),
+        row(
+            Edge,
+            "POST",
+            "/api/settings/ai/household/test",
+            Admin,
+            "tries the household's AI with the household's key",
+        ),
         row(
             Edge,
             "GET",
