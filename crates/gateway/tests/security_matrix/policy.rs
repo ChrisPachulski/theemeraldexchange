@@ -630,6 +630,16 @@ pub fn rows() -> Vec<Row> {
             Admin,
             "the running version and what the self-updater last did",
         ),
+        // No server is named here, so the handler's own check refuses it.
+        row(
+            Edge,
+            "POST",
+            "/api/admin/import/jellyfin",
+            Admin,
+            "imports members' watch state from a Jellyfin server",
+        )
+        .ok(400)
+        .body(json!({})),
         row(
             Edge,
             "GET",

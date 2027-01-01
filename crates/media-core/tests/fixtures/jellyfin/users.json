@@ -1,0 +1,41 @@
+[
+  {
+    "Name": "Robin",
+    "ServerId": "5e1f0000000000000000000000000001",
+    "Id": "000000000000000000000000000000a1",
+    "HasPassword": true,
+    "HasConfiguredPassword": true,
+    "LastLoginDate": "2026-12-20T18:00:00.0000000Z",
+    "Policy": {
+      "IsAdministrator": true,
+      "IsHidden": false,
+      "IsDisabled": false
+    }
+  },
+  {
+    "Name": "Kim",
+    "ServerId": "5e1f0000000000000000000000000001",
+    "Id": "000000000000000000000000000000a2",
+    "HasPassword": true,
+    "HasConfiguredPassword": true,
+    "LastLoginDate": "2026-12-20T18:00:00.0000000Z",
+    "Policy": {
+      "IsAdministrator": false,
+      "IsHidden": false,
+      "IsDisabled": false
+    }
+  },
+  {
+    "Name": "Guest",
+    "ServerId": "5e1f0000000000000000000000000001",
+    "Id": "000000000000000000000000000000a3",
+    "HasPassword": true,
+    "HasConfiguredPassword": true,
+    "LastLoginDate": "2026-12-20T18:00:00.0000000Z",
+    "Policy": {
+      "IsAdministrator": false,
+      "IsHidden": false,
+      "IsDisabled": false
+    }
+  }
+]

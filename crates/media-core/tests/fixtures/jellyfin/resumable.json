@@ -1,0 +1,52 @@
+{
+  "Items": [
+    {
+      "Name": "Arrival",
+      "ServerId": "5e1f0000000000000000000000000001",
+      "Id": "00000000000000000000000000000013",
+      "Type": "Movie",
+      "IsFolder": false,
+      "LocationType": "FileSystem",
+      "DateCreated": "2025-02-01T10:00:00.0000000Z",
+      "ProductionYear": 2016,
+      "ProviderIds": {
+        "Imdb": "tt2543164"
+      },
+      "UserData": {
+        "PlaybackPositionTicks": 36005000000,
+        "PlayCount": 0,
+        "IsFavorite": false,
+        "Played": false,
+        "Key": "k",
+        "ItemId": "00000000000000000000000000000000",
+        "PlayedPercentage": 51.7,
+        "LastPlayedDate": "2026-12-20T21:00:00.0000000Z"
+      }
+    },
+    {
+      "Name": "In Perpetuity",
+      "ServerId": "5e1f0000000000000000000000000001",
+      "Id": "00000000000000000000000000000026",
+      "Type": "Episode",
+      "IsFolder": false,
+      "LocationType": "FileSystem",
+      "DateCreated": "2025-02-01T10:00:00.0000000Z",
+      "SeriesId": "00000000000000000000000000000051",
+      "SeriesName": "Severance",
+      "ParentIndexNumber": 1,
+      "IndexNumber": 3,
+      "ProviderIds": {},
+      "UserData": {
+        "PlaybackPositionTicks": 6000000000,
+        "PlayCount": 0,
+        "IsFavorite": false,
+        "Played": false,
+        "Key": "k",
+        "ItemId": "00000000000000000000000000000000",
+        "LastPlayedDate": "2026-05-01T00:00:00.0000000Z"
+      }
+    }
+  ],
+  "TotalRecordCount": 2,
+  "StartIndex": 0
+}

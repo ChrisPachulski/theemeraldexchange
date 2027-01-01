@@ -14,6 +14,7 @@ pub mod config;
 #[doc(hidden)]
 pub mod fuzz_api;
 pub mod ingress;
+pub mod jellyfin_import;
 pub mod jsonl;
 pub mod layout;
 pub mod media_token;

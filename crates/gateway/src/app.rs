@@ -55,6 +55,7 @@ pub fn router(state: AppState) -> Router {
         .merge(crate::usage::router())
         .merge(crate::agents::router(&state))
         .merge(crate::updates::router())
+        .merge(crate::jellyfin_import::router())
         .merge(crate::account::router())
         .merge(crate::plex::router())
         .merge(crate::telemetry::router())

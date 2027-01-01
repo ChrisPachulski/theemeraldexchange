@@ -1,0 +1,95 @@
+{
+  "Items": [
+    {
+      "Name": "Severance",
+      "ServerId": "5e1f0000000000000000000000000001",
+      "Id": "00000000000000000000000000000051",
+      "Type": "Series",
+      "IsFolder": true,
+      "LocationType": "FileSystem",
+      "DateCreated": "2025-02-01T10:00:00.0000000Z",
+      "ProductionYear": 2022,
+      "ProviderIds": {
+        "Tmdb": "95396",
+        "Tvdb": "371980",
+        "Imdb": "tt11280740"
+      },
+      "Path": "/jf/tv/Severance",
+      "UserData": {
+        "PlaybackPositionTicks": 0,
+        "PlayCount": 0,
+        "IsFavorite": true,
+        "Played": false,
+        "Key": "k",
+        "ItemId": "00000000000000000000000000000000",
+        "UnplayedItemCount": 3
+      }
+    },
+    {
+      "Name": "Renumbered",
+      "ServerId": "5e1f0000000000000000000000000001",
+      "Id": "00000000000000000000000000000052",
+      "Type": "Series",
+      "IsFolder": true,
+      "LocationType": "FileSystem",
+      "DateCreated": "2025-02-01T10:00:00.0000000Z",
+      "ProductionYear": 2010,
+      "ProviderIds": {
+        "Tmdb": "500"
+      },
+      "Path": "/jf/tv/Renumbered",
+      "UserData": {
+        "PlaybackPositionTicks": 0,
+        "PlayCount": 0,
+        "IsFavorite": false,
+        "Played": false,
+        "Key": "k",
+        "ItemId": "00000000000000000000000000000000"
+      }
+    },
+    {
+      "Name": "Home Videos",
+      "ServerId": "5e1f0000000000000000000000000001",
+      "Id": "00000000000000000000000000000053",
+      "Type": "Series",
+      "IsFolder": true,
+      "LocationType": "FileSystem",
+      "DateCreated": "2025-02-01T10:00:00.0000000Z",
+      "ProductionYear": 2020,
+      "ProviderIds": {},
+      "Path": "/jf/tv/Home Videos",
+      "UserData": {
+        "PlaybackPositionTicks": 0,
+        "PlayCount": 0,
+        "IsFavorite": true,
+        "Played": false,
+        "Key": "k",
+        "ItemId": "00000000000000000000000000000000"
+      }
+    },
+    {
+      "Name": "Elsewhere",
+      "ServerId": "5e1f0000000000000000000000000001",
+      "Id": "00000000000000000000000000000054",
+      "Type": "Series",
+      "IsFolder": true,
+      "LocationType": "FileSystem",
+      "DateCreated": "2025-02-01T10:00:00.0000000Z",
+      "ProductionYear": 2015,
+      "ProviderIds": {
+        "Tmdb": "999"
+      },
+      "Path": "/jf/tv/Elsewhere",
+      "UserData": {
+        "PlaybackPositionTicks": 0,
+        "PlayCount": 0,
+        "IsFavorite": false,
+        "Played": false,
+        "Key": "k",
+        "ItemId": "00000000000000000000000000000000"
+      }
+    }
+  ],
+  "TotalRecordCount": 4,
+  "StartIndex": 0
+}

@@ -16,6 +16,7 @@
 //! The server may be running: media.db is in WAL mode and each write waits its
 //! turn.
 
+pub mod jellyfin;
 pub mod matching;
 pub mod source;
 #[cfg(test)]
