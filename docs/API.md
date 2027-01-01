@@ -18,7 +18,7 @@ parameter. Availability depends on the server's features and the caller's role.
 | Browse and play | [Library](#apimedia) · [Watch history](#watch-history) · [Subtitles](#subtitle-availability) · [Family filters](#what-a-player-needs-for-family-filters) · [HLS sessions](#apitranscode) · [SyncPlay](#apisyncplay) · [Plex](#apiplex) |
 | Watch and record live TV | [IPTV and tuners](#apiiptv) · [DVR](#apidvr) · [Native clients](#antenna-and-recording-for-native-clients) · [Error codes](#error-codes) |
 | Request and download | [Sonarr](#apisonarr) · [Radarr](#apiradarr) · [SABnzbd](#apisab) · [Grabs](#apigrabs) · [Notifications](#apinotifications) |
-| Manage integrations | [Updates](#apiadminupdates) · [Settings](#apisettings) · [Usage](#apiusage) · [Recommender](#apirecommender) · [Telemetry](#apitelemetry) · [SPA fallback](#spa-fallback) |
+| Manage integrations | [Updates](#apiadminupdates) · [Settings](#apisettings) · [App layout](#apilayout) · [Usage](#apiusage) · [Recommender](#apirecommender) · [Telemetry](#apitelemetry) · [SPA fallback](#spa-fallback) |
 
 ## Reading the access column
 
@@ -107,6 +107,8 @@ Read the flags before offering the corresponding controls.
   (`dts`, `dtsUnpublished`, `truehd`, `dolbyVision7`). It is absent unless
   `ORIGINAL_DECODERS` enables at least one. `dts` covers the published standard.
   `dtsUnpublished` also permits decoding extensions outside that standard.
+- `layout: true` means the server keeps the apps' arrangement. See
+  [app layout](#apilayout).
 - `useLocalRecommender` is true with `USE_LOCAL_RECOMMENDER=1` and takes
   precedence over external ranking. The gateway includes `externalRankingEnabled`
   only when local ranking is off and `ALLOW_EXTERNAL_RANKING=1`. Clients require
@@ -925,6 +927,46 @@ Poll and command operations require membership in the relevant group.
 | POST | `/api/syncplay/groups/:id/leave` | session | Leave a group. |
 | GET | `/api/syncplay/groups/:id` | session, must be a group member | Poll shared transport state and renew the membership heartbeat. |
 | POST | `/api/syncplay/groups/:id/command` | session, must be a group member | Drive the shared transport (play/pause/seek). |
+
+</details>
+
+## /api/layout
+
+<details>
+<summary>Arrange the apps’ tabs and rows, read the history and undo a change</summary>
+
+[`crates/gateway/src/layout`](../crates/gateway/src/layout/mod.rs)
+
+| Method | Path | Auth | Purpose |
+|---|---|---|---|
+| GET | `/api/layout` | session | The current layout as `{ rev, doc }`. Before the first change, `rev` is 0 and `doc` is `{ "schema": 1 }`. Sends an `ETag` and answers a matching `If-None-Match` with `304`. |
+| PUT | `/api/layout` | admin | Replace the whole document. The body is the document itself. Returns the new `{ rev }`. |
+| GET | `/api/layout/history` | admin | The last 50 revisions, newest first, as `{ revisions: [{ rev, at, actor }] }`. `actor` is `{ kind: "member", sub, name }` or `{ kind: "agent", name }`. |
+| POST | `/api/layout/revert` | admin | Send `{ rev }` to make a new revision equal to that one. Returns the new `{ rev }`. Revision 0 restores the apps' own arrangement. |
+
+```json
+{ "schema": 1,
+  "tabs": [ { "id": "home", "visible": true }, { "id": "music", "visible": false } ],
+  "home": { "rows": [ { "id": "continue", "visible": true, "title": "Keep watching" } ] },
+  "movies": { "rows": [] }, "tv": { "rows": [] },
+  "theme": { "accent": "emerald" } }
+```
+
+Only `schema` is required, plus an `id` on each tab and row. Array order is
+display order. A tab or row that is not listed keeps the app's default place
+after the listed ones. Apps ignore ids they do not know, and the server does
+not check them against a list. Today's tabs are `home`, `movies`, `tv`,
+`live`, `music`, `search`, `downloads`, `browse`, `users` and `account`.
+
+- Ids and `theme.accent` match `^[a-z0-9._-]{1,64}$`. An id appears once per
+  array, and an array holds at most 200 entries.
+- A row's `title` is 1 to 60 characters on one line. Tabs have no title.
+- The document is at most 64 KB. Unknown keys are refused.
+
+Errors carry `{ error, message }`: `400 unsupported_schema`,
+`400 invalid_layout`, `400 account_tab_hidden` (the `account` tab holds the
+settings and always shows) and `404 revision_not_found`. `413 body_too_large`,
+`400 invalid_json` and `400 invalid_rev` can come without a `message`.
 
 </details>
 

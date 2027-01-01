@@ -1493,6 +1493,85 @@
     },
     {
       "access": "admin",
+      "at": "/api/layout",
+      "body": {
+        "schema": 1
+      },
+      "capped": null,
+      "fresh": false,
+      "kinds": [
+        "movie",
+        "episode",
+        "video",
+        "track"
+      ],
+      "method": "PUT",
+      "no_media_core": false,
+      "ok": 200,
+      "optional": false,
+      "or_token": null,
+      "path": "/api/layout",
+      "purpose": "rearranges every app in the household",
+      "rid": null,
+      "section": null,
+      "send": "PUT",
+      "surface": "edge",
+      "token": null
+    },
+    {
+      "access": "admin",
+      "at": "/api/layout/history",
+      "body": null,
+      "capped": null,
+      "fresh": false,
+      "kinds": [
+        "movie",
+        "episode",
+        "video",
+        "track"
+      ],
+      "method": "GET",
+      "no_media_core": false,
+      "ok": 200,
+      "optional": false,
+      "or_token": null,
+      "path": "/api/layout/history",
+      "purpose": "who changed the apps' layout, and when",
+      "rid": null,
+      "section": null,
+      "send": "GET",
+      "surface": "edge",
+      "token": null
+    },
+    {
+      "access": "admin",
+      "at": "/api/layout/revert",
+      "body": {
+        "rev": 0
+      },
+      "capped": null,
+      "fresh": false,
+      "kinds": [
+        "movie",
+        "episode",
+        "video",
+        "track"
+      ],
+      "method": "POST",
+      "no_media_core": false,
+      "ok": 200,
+      "optional": false,
+      "or_token": null,
+      "path": "/api/layout/revert",
+      "purpose": "puts an earlier layout back",
+      "rid": null,
+      "section": null,
+      "send": "POST",
+      "surface": "edge",
+      "token": null
+    },
+    {
+      "access": "admin",
       "at": "/api/recommender/metrics",
       "body": null,
       "capped": null,
@@ -1663,6 +1742,31 @@
       "rid": null,
       "section": null,
       "send": "POST",
+      "surface": "edge",
+      "token": null
+    },
+    {
+      "access": "member",
+      "at": "/api/layout",
+      "body": null,
+      "capped": null,
+      "fresh": false,
+      "kinds": [
+        "movie",
+        "episode",
+        "video",
+        "track"
+      ],
+      "method": "GET",
+      "no_media_core": false,
+      "ok": 200,
+      "optional": false,
+      "or_token": null,
+      "path": "/api/layout",
+      "purpose": "how the apps arrange their tabs and rows",
+      "rid": null,
+      "section": null,
+      "send": "GET",
       "surface": "edge",
       "token": null
     },
