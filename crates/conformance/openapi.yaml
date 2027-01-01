@@ -1,0 +1,1016 @@
+# The Emerald contract, level Core. Prose, levels and the versioning rule: SPEC.md.
+#
+# The conformance checker validates real answers against the schemas below, so
+# this file is the one description of each body. crates/conformance/openapi.yaml
+# is a byte-for-byte copy (a test holds them equal): copy this file over it
+# after an edit.
+openapi: 3.1.0
+info:
+  title: Emerald contract
+  version: 1.0.0
+  summary: What a server answers and a client may rely on, level Core.
+  description: >-
+    Every object may carry fields that are not listed here. Ignore them.
+    Section numbers refer to SPEC.md in this folder.
+servers:
+  - url: "{base}"
+    description: The address the household gives its clients.
+    variables:
+      base:
+        default: http://localhost:3001
+security:
+  - deviceToken: []
+tags:
+  - name: discover
+    description: Section 5.1 and 5.2
+  - name: sign-in
+    description: Section 5.3
+  - name: library
+    description: Section 5.4 and 5.5
+  - name: playback
+    description: Section 5.6 and 5.7
+  - name: progress
+    description: Section 5.8
+
+paths:
+  /api/health:
+    get:
+      tags: [discover]
+      operationId: health
+      summary: Is the server up
+      security: []
+      responses:
+        "200":
+          description: The server is up.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Health" }
+        "503":
+          description: The server runs but cannot serve.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Health" }
+
+  /api/version:
+    get:
+      tags: [discover]
+      operationId: version
+      summary: Which server this is
+      description: >-
+        Before the first owner claims the server the answer holds only
+        `release`. The schema describes a claimed server.
+      security: []
+      responses:
+        "200":
+          description: The server's identity and release.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Version" }
+
+  /api/limits:
+    get:
+      tags: [discover]
+      operationId: limits
+      summary: What this server can do
+      security: []
+      responses:
+        "200":
+          description: The capability flags.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Limits" }
+
+  /api/auth/device/link/start:
+    post:
+      tags: [sign-in]
+      operationId: linkStart
+      summary: A device asks for a code to show
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/LinkStartRequest" }
+      responses:
+        "200":
+          description: The code to show and how to poll for its approval.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/LinkStarted" }
+        "400":
+          description: "`missing_device_fields`"
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "429": { $ref: "#/components/responses/TooMany" }
+
+  /api/auth/device/link/inspect:
+    post:
+      tags: [sign-in]
+      operationId: linkInspect
+      summary: A signed-in member looks at a code before approving it
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/LinkCode" }
+      responses:
+        "200":
+          description: The device that asked. Its name and type are its own claims.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/LinkPending" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "404":
+          description: "`unknown_code`"
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "409":
+          description: "`already_claimed`"
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "410":
+          description: "`expired`"
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "429": { $ref: "#/components/responses/TooMany" }
+
+  /api/auth/device/link/claim:
+    post:
+      tags: [sign-in]
+      operationId: linkClaim
+      summary: A signed-in member approves a code
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/LinkClaimRequest" }
+      responses:
+        "200":
+          description: Approved. The device's next poll receives its token.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/LinkClaimed" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403":
+          description: "`confirm_required`: ask the member to type the code, then send `typed: true`."
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "404":
+          description: "`unknown_code`"
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "409":
+          description: "`already_claimed`"
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "410":
+          description: "`expired`"
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+
+  /api/auth/device/link/poll:
+    post:
+      tags: [sign-in]
+      operationId: linkPoll
+      summary: The device asks whether its code was approved
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/LinkPollRequest" }
+      responses:
+        "200":
+          description: Pending, denied, or authorized with the device token.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/LinkPoll" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "429": { $ref: "#/components/responses/TooMany" }
+
+  /api/me:
+    get:
+      tags: [sign-in]
+      operationId: me
+      summary: Who the token belongs to
+      responses:
+        "200":
+          description: The member behind the token.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Me" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+
+  /api/devices/self:
+    get:
+      tags: [sign-in]
+      operationId: ownDevices
+      summary: The member's signed-in devices
+      responses:
+        "200":
+          description: Active devices. `is_current` marks the one asking.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Devices" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+
+  /api/devices/self/{jti}:
+    delete:
+      tags: [sign-in]
+      operationId: signOutDevice
+      summary: Sign one of the member's devices out
+      parameters:
+        - { name: jti, in: path, required: true, schema: { type: string } }
+      responses:
+        "200":
+          description: The device's token no longer works.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/DeviceRevoked" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /api/media/movies:
+    get:
+      tags: [library]
+      operationId: listMovies
+      summary: List or search movies
+      parameters:
+        - { $ref: "#/components/parameters/q" }
+        - { $ref: "#/components/parameters/limit" }
+        - { $ref: "#/components/parameters/offset" }
+      responses:
+        "200":
+          description: One page and the size of the whole result.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/MoviePage" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+
+  /api/media/movies/{id}:
+    get:
+      tags: [library]
+      operationId: getMovie
+      summary: One movie
+      parameters:
+        - { $ref: "#/components/parameters/id" }
+      responses:
+        "200":
+          description: The movie.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Movie" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /api/media/shows:
+    get:
+      tags: [library]
+      operationId: listShows
+      summary: List or search shows
+      parameters:
+        - { $ref: "#/components/parameters/q" }
+        - { $ref: "#/components/parameters/limit" }
+        - { $ref: "#/components/parameters/offset" }
+      responses:
+        "200":
+          description: One page and the size of the whole result.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ShowPage" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+
+  /api/media/shows/{id}:
+    get:
+      tags: [library]
+      operationId: getShow
+      summary: One show
+      parameters:
+        - { $ref: "#/components/parameters/id" }
+      responses:
+        "200":
+          description: The show.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Show" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /api/media/shows/{id}/episodes:
+    get:
+      tags: [library]
+      operationId: listShowEpisodes
+      summary: A show's episodes in playback order
+      description: Not paged. A show that does not exist answers an empty list.
+      parameters:
+        - { $ref: "#/components/parameters/id" }
+      responses:
+        "200":
+          description: Every episode, by season and then episode number.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ShowEpisodes" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+
+  /api/media/episodes:
+    get:
+      tags: [library]
+      operationId: listEpisodes
+      summary: List or search episodes across shows
+      parameters:
+        - { $ref: "#/components/parameters/q" }
+        - { $ref: "#/components/parameters/limit" }
+        - { $ref: "#/components/parameters/offset" }
+      responses:
+        "200":
+          description: One page and the size of the whole result.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/EpisodePage" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+
+  /api/media/episodes/{id}:
+    get:
+      tags: [library]
+      operationId: getEpisode
+      summary: One episode
+      parameters:
+        - { $ref: "#/components/parameters/id" }
+      responses:
+        "200":
+          description: The episode.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Episode" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /api/media/playback/{kind}/{id}:
+    post:
+      tags: [playback]
+      operationId: startPlayback
+      summary: Ask to play a title
+      parameters:
+        - { $ref: "#/components/parameters/playKind" }
+        - { $ref: "#/components/parameters/id" }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/PlaybackRequest" }
+      responses:
+        "200":
+          description: Where to play it from.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/PlaybackGrant" }
+        "400":
+          description: An unknown kind of title.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403":
+          description: The member's rating cap blocks this title.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "415":
+          description: "`dolby_vision_unsupported`"
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "502":
+          description: The grant or the conversion could not start.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "503":
+          description: "`transcoder_unavailable`: this title needs converting and nothing can convert it now."
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "504":
+          description: "`transcode_planning_timeout`: try again shortly."
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+
+  /api/media/stream/{kind}/{id}:
+    get:
+      tags: [playback]
+      operationId: streamFile
+      summary: The bytes of a progressive grant
+      description: Use the grant's `url` exactly as given. It already carries `t`.
+      security: []
+      parameters:
+        - { $ref: "#/components/parameters/playKind" }
+        - { $ref: "#/components/parameters/id" }
+        - { $ref: "#/components/parameters/t" }
+        - name: Range
+          in: header
+          required: false
+          schema: { type: string }
+      responses:
+        "200":
+          description: The whole file.
+          content:
+            application/octet-stream: {}
+        "206":
+          description: The range asked for, with `Content-Range`.
+          content:
+            application/octet-stream: {}
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+
+  /api/transcode/session/{sid}/heartbeat:
+    post:
+      tags: [playback]
+      operationId: playbackHeartbeat
+      summary: Keep an HLS session alive
+      description: Use the grant's `heartbeatUrl` exactly as given.
+      security: []
+      parameters:
+        - { $ref: "#/components/parameters/sid" }
+        - { $ref: "#/components/parameters/t" }
+      responses:
+        "200":
+          description: Still alive.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Ok" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "404":
+          description: The session is gone. Ask for playback again.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+
+  /api/transcode/session/{sid}/stop:
+    post:
+      tags: [playback]
+      operationId: playbackStop
+      summary: Close an HLS session
+      description: Use the grant's `stopUrl` exactly as given. Closing twice is fine.
+      security: []
+      parameters:
+        - { $ref: "#/components/parameters/sid" }
+        - { $ref: "#/components/parameters/t" }
+      responses:
+        "200":
+          description: Closed.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Ok" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+
+  /api/media/watch:
+    get:
+      tags: [progress]
+      operationId: listProgress
+      summary: The member's progress, newest first
+      responses:
+        "200":
+          description: One row per title the member has played.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/WatchList" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+    post:
+      tags: [progress]
+      operationId: saveProgress
+      summary: Save how far the member got
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/WatchSave" }
+      responses:
+        "200":
+          description: Saved.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/WatchSaved" }
+        "202":
+          description: An older sample than one already saved. Nothing changed.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/WatchIgnored" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /api/media/watch/next-up:
+    get:
+      tags: [progress]
+      operationId: nextUp
+      summary: The next episode of each show in progress
+      responses:
+        "200":
+          description: Rows in the shape of the progress list, with no progress.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/WatchList" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+
+  /api/media/watch/{kind}/{id}:
+    delete:
+      tags: [progress]
+      operationId: forgetProgress
+      summary: Forget one title's progress
+      parameters:
+        - { $ref: "#/components/parameters/watchKind" }
+        - { $ref: "#/components/parameters/id" }
+      responses:
+        "200":
+          description: Forgotten. Also the answer when there was nothing to forget.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Ok" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+
+components:
+  securitySchemes:
+    deviceToken:
+      type: http
+      scheme: bearer
+      description: The opaque token a device received when its code was approved.
+
+  parameters:
+    id: { name: id, in: path, required: true, schema: { type: integer } }
+    sid: { name: sid, in: path, required: true, schema: { type: string } }
+    playKind:
+      name: kind
+      in: path
+      required: true
+      schema: { type: string, enum: [movie, episode, video, track] }
+    watchKind:
+      name: kind
+      in: path
+      required: true
+      schema: { $ref: "#/components/schemas/WatchKind" }
+    t:
+      name: t
+      in: query
+      required: true
+      description: The stream token inside the URL of the grant.
+      schema: { type: string }
+    q:
+      name: q
+      in: query
+      required: false
+      description: Words the title must contain. Each word also matches as a prefix.
+      schema: { type: string }
+    limit:
+      name: limit
+      in: query
+      required: false
+      description: Page size. Values outside 1 to 200 are brought into that range.
+      schema: { type: integer, default: 50 }
+    offset:
+      name: offset
+      in: query
+      required: false
+      schema: { type: integer, default: 0 }
+
+  responses:
+    Unauthenticated:
+      description: No token, or one that does not work.
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+    BadRequest:
+      description: The request is malformed.
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+    NotFound:
+      description: No such thing.
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+    TooMany:
+      description: Too many requests. Wait, then try once more.
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+
+  schemas:
+    Error:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: string
+          description: Decide on the HTTP status. Only the codes this contract names are stable.
+        reason: { type: string }
+    Ok:
+      type: object
+      required: [ok]
+      properties:
+        ok: { const: true }
+
+    Health:
+      type: object
+      required: [ok]
+      properties:
+        ok: { type: boolean }
+        reason: { type: string, description: "Present when `ok` is false." }
+    Version:
+      type: object
+      required: [server_id, release, auth_modes, accepting_device_pairs]
+      properties:
+        server_id:
+          type: string
+          minLength: 1
+          description: Stable for the life of the server. Store tokens under it.
+        release: { type: string, description: "The server build. Never decide on it." }
+        auth_modes:
+          type: array
+          items: { type: string, enum: [plex, apple, google, workos] }
+        accepting_device_pairs: { type: boolean }
+        schemas: { type: object, description: "Database levels, for diagnosis only." }
+    Limits:
+      type: object
+      description: A flag that is absent means false.
+      required: [mediaEnabled, iptvEnabled, dvrEnabled]
+      properties:
+        mediaEnabled: { type: boolean, description: "Library and playback. Level Core needs it." }
+        iptvEnabled: { type: boolean, description: "Channels and guide. Level Live needs it." }
+        dvrEnabled: { type: boolean, description: "Recording." }
+        musicEnabled: { type: boolean }
+        youtubeEnabled: { type: boolean, description: "A library of saved online videos." }
+        themeMusicEnabled: { type: boolean }
+        plainSearchEnabled: { type: boolean, description: "Search by a sentence." }
+        momentsEnabled: { type: boolean, description: "Search by a spoken line." }
+        accountDeletionEnabled: { type: boolean }
+        roomCorrection: { type: boolean }
+        originalDecoders:
+          type: array
+          items: { type: string }
+
+    LinkStartRequest:
+      type: object
+      required: [device_id, device_name, device_platform]
+      properties:
+        device_id: { type: string, minLength: 1, description: "Chosen by the device and kept by it." }
+        device_name: { type: string, minLength: 1 }
+        device_platform: { type: string, minLength: 1 }
+    LinkStarted:
+      type: object
+      required: [code, verify_url, expires_in, interval]
+      properties:
+        code: { type: string, minLength: 8 }
+        verify_url: { type: string, minLength: 1, description: "Opens the approval page for this code." }
+        expires_in: { type: integer, minimum: 1, description: "Seconds." }
+        interval: { type: integer, minimum: 1, description: "Seconds to wait between polls." }
+    LinkCode:
+      type: object
+      required: [code]
+      properties:
+        code: { type: string, description: "Case, spaces and dashes do not matter." }
+    LinkPending:
+      type: object
+      required: [device_name, device_platform, age_secs, expires_in, same_network]
+      properties:
+        device_name: { type: string }
+        device_platform: { type: string }
+        age_secs: { type: integer, minimum: 0 }
+        expires_in: { type: integer }
+        same_network: { type: string, enum: ["yes", "no", unknown] }
+    LinkClaimRequest:
+      type: object
+      required: [code, typed, allow_admin]
+      properties:
+        code: { type: string }
+        typed: { type: boolean, description: "The member typed the code from the device's screen." }
+        allow_admin: { type: boolean, description: "Also hand on the member's admin role." }
+    LinkClaimed:
+      type: object
+      required: [ok, device_name, device_platform]
+      properties:
+        ok: { const: true }
+        device_name: { type: string }
+        device_platform: { type: string }
+    LinkPollRequest:
+      type: object
+      required: [code, device_id]
+      properties:
+        code: { type: string }
+        device_id: { type: string, description: "The one sent to start." }
+    LinkPoll:
+      oneOf:
+        - $ref: "#/components/schemas/LinkPollPending"
+        - $ref: "#/components/schemas/LinkPollDenied"
+        - $ref: "#/components/schemas/LinkPollAuthorized"
+    LinkPollPending:
+      type: object
+      required: [status]
+      properties:
+        status: { const: pending }
+    LinkPollDenied:
+      type: object
+      required: [status, reason]
+      properties:
+        status: { const: denied }
+        reason: { type: string, enum: [unknown_code, expired] }
+    LinkPollAuthorized:
+      type: object
+      required: [status, token, server_id, user]
+      properties:
+        status: { const: authorized }
+        token: { type: string, minLength: 1, description: "The device token. Opaque. Shown once." }
+        server_id: { type: string, minLength: 1 }
+        user:
+          type: object
+          required: [sub, username, role]
+          properties:
+            sub: { type: string, minLength: 1 }
+            username: { type: string }
+            role: { $ref: "#/components/schemas/Role" }
+
+    Role: { type: string, enum: [admin, user] }
+    Me:
+      type: object
+      required: [user]
+      properties:
+        user:
+          type: object
+          required: [sub, username, role, auth_mode]
+          properties:
+            sub: { type: string, minLength: 1, description: "The member. Opaque." }
+            username: { type: string, description: "With a device token this is the device's name." }
+            role: { $ref: "#/components/schemas/Role" }
+            auth_mode: { type: string, enum: [plex, local, apple, google, workos] }
+    Devices:
+      type: object
+      required: [devices]
+      properties:
+        devices:
+          type: array
+          items: { $ref: "#/components/schemas/Device" }
+    Device:
+      type: object
+      required: [jti, device_id, device_name, platform, server_id, issued_at, expires_at, last_seen_at, last_seen_version, revoked, revoked_at, revoked_reason]
+      properties:
+        jti: { type: string, description: "Names the device when signing it out." }
+        device_id: { type: string }
+        device_name: { type: string }
+        platform: { type: string }
+        server_id: { type: string }
+        issued_at: { type: string }
+        expires_at: { type: string }
+        last_seen_at: { type: [string, "null"] }
+        last_seen_version: { type: [string, "null"] }
+        revoked: { type: boolean }
+        revoked_at: { type: [string, "null"] }
+        revoked_reason: { type: [string, "null"] }
+        is_current: { const: true, description: "Only on the device that asks." }
+    DeviceRevoked:
+      type: object
+      required: [ok, revoked]
+      properties:
+        ok: { const: true }
+        revoked: { type: string }
+
+    Movie:
+      type: object
+      required: [id, tmdb_id, imdb_id, title, year, added_at, file_id, overview, poster_path, poster_blurhash, content_rating]
+      properties:
+        id: { type: integer, description: "This server's id. Not portable." }
+        tmdb_id: { type: [integer, "null"] }
+        imdb_id: { type: [string, "null"] }
+        title: { type: string }
+        year: { type: [integer, "null"] }
+        added_at: { type: string }
+        file_id: { type: integer }
+        overview: { type: [string, "null"] }
+        poster_path: { type: [string, "null"], description: "A TMDB image path that starts with a slash." }
+        poster_blurhash: { type: [string, "null"] }
+        content_rating: { type: [string, "null"], description: "US certification, for example PG-13. Null is unknown, not unrated." }
+    MoviePage:
+      type: object
+      required: [items, total]
+      properties:
+        items:
+          type: array
+          items: { $ref: "#/components/schemas/Movie" }
+        total: { type: integer, minimum: 0 }
+    Show:
+      type: object
+      required: [id, tmdb_id, tvdb_id, title, year, added_at, imdb_id, overview, poster_path, poster_blurhash, content_rating]
+      properties:
+        id: { type: integer }
+        tmdb_id: { type: [integer, "null"] }
+        tvdb_id: { type: [integer, "null"] }
+        title: { type: string }
+        year: { type: [integer, "null"] }
+        added_at: { type: string }
+        imdb_id: { type: [string, "null"] }
+        overview: { type: [string, "null"] }
+        poster_path: { type: [string, "null"] }
+        poster_blurhash: { type: [string, "null"] }
+        content_rating: { type: [string, "null"] }
+    ShowPage:
+      type: object
+      required: [items, total]
+      properties:
+        items:
+          type: array
+          items: { $ref: "#/components/schemas/Show" }
+        total: { type: integer, minimum: 0 }
+    Episode:
+      type: object
+      required: [id, show_id, season, episode, title, air_date, file_id]
+      properties:
+        id: { type: integer }
+        show_id: { type: integer }
+        season: { type: integer, minimum: 0, description: "Season 0 holds the specials." }
+        episode: { type: integer, minimum: 0 }
+        title: { type: [string, "null"] }
+        air_date: { type: [string, "null"] }
+        file_id: { type: integer }
+    EpisodePage:
+      type: object
+      required: [items, total]
+      properties:
+        items:
+          type: array
+          items: { $ref: "#/components/schemas/Episode" }
+        total: { type: integer, minimum: 0 }
+    ShowEpisodes:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items:
+            allOf:
+              - $ref: "#/components/schemas/Episode"
+              - type: object
+                required: [file_info]
+                properties:
+                  file_info: { $ref: "#/components/schemas/FileInfo" }
+    FileInfo:
+      type: object
+      required: [duration_secs, video_height, video_codec, hdr_format, audio, subtitles]
+      properties:
+        duration_secs: { type: [integer, "null"] }
+        video_height: { type: [integer, "null"] }
+        video_codec: { type: [string, "null"] }
+        hdr_format: { type: [string, "null"] }
+        audio:
+          type: array
+          items:
+            type: object
+            required: [language, codec, channels]
+            properties:
+              language: { type: [string, "null"] }
+              codec: { type: [string, "null"] }
+              channels: { type: [integer, "null"] }
+        subtitles:
+          type: array
+          items:
+            type: object
+            required: [language, codec, forced]
+            properties:
+              language: { type: [string, "null"] }
+              codec: { type: [string, "null"] }
+              forced: { type: boolean }
+
+    PlaybackRequest:
+      type: object
+      description: What the player can decode. Leave a field out rather than guess.
+      properties:
+        containers: { type: array, items: { type: string }, default: [mp4] }
+        video_codecs: { type: array, items: { type: string }, default: [h264] }
+        audio_codecs: { type: array, items: { type: string }, default: [aac] }
+        max_height: { type: integer, default: 2160 }
+        max_bitrate: { type: integer, description: "Bits per second." }
+        aac_max_channels: { type: integer, minimum: 2, default: 2 }
+        hdr: { type: boolean, default: false }
+        dolby_vision: { type: boolean, default: false }
+        hls_fmp4_hevc: { type: boolean, default: false }
+        hls_fmp4_av1: { type: boolean, default: false }
+        native_hls: { type: boolean, default: false, description: "The platform's own player opens the HLS URL." }
+        alt_audio: { type: boolean, default: false }
+        start_secs: { type: integer, minimum: 0, description: "Where an HLS session should begin." }
+        force_hls: { type: boolean, default: false, description: "Ask for HLS even when the file plays as it is." }
+        force_reencode: { type: boolean, default: false, description: "The player failed on the copied picture." }
+        ordered_progress: { type: boolean, default: false, description: "Ask for a watchEpoch." }
+    PlaybackGrant:
+      oneOf:
+        - $ref: "#/components/schemas/ProgressiveGrant"
+        - $ref: "#/components/schemas/HlsGrant"
+    ProgressiveGrant:
+      type: object
+      required: [delivery, url, durationSecs, subtitles, subtitlesUrl]
+      properties:
+        delivery: { const: progressive }
+        url: { type: string, minLength: 1, description: "Starts with a slash. Carries its own token: keep it private." }
+        durationSecs: { type: [integer, "null"] }
+        subtitles:
+          type: array
+          items: { $ref: "#/components/schemas/SubtitleTrack" }
+        subtitlesUrl: { type: [string, "null"], description: "Where to list tracks. Null for audio." }
+        watchEpoch: { type: integer, minimum: 1, description: "Only when ordered_progress was asked for." }
+    HlsGrant:
+      type: object
+      required: [delivery, url, heartbeatUrl, stopUrl, sessionId, durationSecs, subtitle, subtitles, subtitlesUrl, startSecs, trickplayUrl]
+      properties:
+        delivery: { const: hls }
+        url: { type: string, minLength: 1 }
+        heartbeatUrl: { type: [string, "null"] }
+        stopUrl: { type: string, minLength: 1 }
+        sessionId: { type: string, minLength: 1 }
+        durationSecs: { type: [integer, "null"] }
+        subtitle:
+          type: [object, "null"]
+          required: [url, language, forced]
+          properties:
+            url: { type: string }
+            language: { type: [string, "null"] }
+            forced: { type: boolean }
+        subtitles:
+          type: array
+          items: { $ref: "#/components/schemas/SubtitleTrack" }
+        subtitlesUrl: { type: [string, "null"] }
+        startSecs: { type: [number, "null"], description: "Where in the title the stream begins." }
+        trickplayUrl: { type: [string, "null"] }
+        videoCopied: { const: true, description: "Only when the picture was not re-encoded." }
+        watchEpoch: { type: integer, minimum: 1 }
+    SubtitleTrack:
+      type: object
+      required: [key, url, language, title, forced, sdh, source, shifted]
+      properties:
+        key: { type: string }
+        url: { type: string }
+        language: { type: [string, "null"] }
+        title: { type: [string, "null"] }
+        forced: { type: boolean }
+        sdh: { type: boolean }
+        source: { type: string, enum: [embedded, external, ocr, generated] }
+        shifted: { type: boolean }
+
+    WatchKind: { type: string, enum: [movie, episode, track, audiobook, podcast_episode, video] }
+    WatchSave:
+      type: object
+      required: [media_kind, media_id, position_secs]
+      properties:
+        media_kind: { $ref: "#/components/schemas/WatchKind" }
+        media_id: { type: integer }
+        position_secs: { type: integer }
+        duration_secs: { type: [integer, "null"] }
+        completed: { type: boolean, default: false }
+        watch_epoch: { type: integer, minimum: 1, description: "The grant's watchEpoch. Send both or neither." }
+        watch_sequence: { type: integer, minimum: 1, description: "Grows with every sample of one grant." }
+    WatchSaved:
+      type: object
+      required: [ok, watched_at]
+      properties:
+        ok: { const: true }
+        watched_at: { type: string }
+    WatchIgnored:
+      type: object
+      required: [ok, ignored]
+      properties:
+        ok: { const: true }
+        ignored: { const: true }
+    WatchList:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items: { $ref: "#/components/schemas/WatchRow" }
+    WatchRow:
+      type: object
+      required: [sub, media_kind, media_id, position_secs, duration_secs, watched_at, completed]
+      properties:
+        sub: { type: string }
+        media_kind: { $ref: "#/components/schemas/WatchKind" }
+        media_id: { type: integer }
+        position_secs: { type: integer }
+        duration_secs: { type: [integer, "null"] }
+        watched_at: { type: string }
+        completed: { type: integer, enum: [0, 1], description: "A number here. WatchSave takes a boolean." }
+        title: { type: [string, "null"], description: "Movies and episodes only." }
+        poster_path: { type: [string, "null"] }
+        poster_blurhash: { type: [string, "null"] }
+        movie_tmdb_id: { type: [integer, "null"] }
+        show_title: { type: [string, "null"] }
+        show_id: { type: integer }
+        show_tmdb_id: { type: [integer, "null"] }
+        season: { type: integer }
+        episode: { type: integer }
