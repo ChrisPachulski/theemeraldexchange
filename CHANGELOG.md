@@ -14,7 +14,9 @@ per-feature release. The current package version is 0.11.3.
   service, model, key and spending limit for their suggestions, test them and
   forget them. Administrators set the same for the household, decide whether
   members may bring their own, and list the home addresses that may be used.
-  The page states what is sent before the first save.
+  The page states what is sent before the first save. It replaces the "Your AI
+  key" card in the menu, and can also remove only the saved Claude key or an
+  old key left in the browser.
 
 ## [0.11.3]
 

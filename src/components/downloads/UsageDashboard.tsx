@@ -118,8 +118,8 @@ export function UsageDashboard() {
         )}
         {query.data && query.data.length === 0 && (
           <p className="usage-dashboard__empty">
-            No AI calls in the last 30 days. Users need to set their own
-            key in the user menu to enable personalized picks.
+            No AI calls in the last 30 days. Personalized picks
+            need a key: open AI in the account menu to set one.
           </p>
         )}
 

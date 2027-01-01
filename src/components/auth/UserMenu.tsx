@@ -6,10 +6,8 @@ import { apiUrl } from '../../lib/api/base'
 import { throwApiError } from '../../lib/api/errors'
 import { useLimits } from '../../lib/hooks/useLimits'
 import { useTunersEnabled } from '../../lib/hooks/useTuners'
-import { recommendationRankingMode } from '../../lib/recommendationMode'
 import { useConfirm } from '../confirm/useConfirm'
 import { DiscordNotifications } from './DiscordNotifications'
-import { ApiKeySettings } from './ApiKeySettings'
 import { DevicesPanel } from './DevicesPanel'
 import { InvitesPanel } from './InvitesPanel'
 import { LinkDeviceModal } from './LinkDeviceModal'
@@ -34,7 +32,7 @@ const AntennaSettings = lazy(() =>
 //              only — no IP — so the public bundle leaks nothing about
 //              the home network.
 //   4. Cards:  collapsible settings — admin-only Discord webhook config,
-//              invites, antenna TV and the server version, then everyone's AI key, AI settings page, devices, preferences, playback
+//              invites, antenna TV and the server version, then everyone's AI settings page, devices, preferences, playback
 //   5. Actions: link a device, sign out, and Delete account when the server
 //              offers self-deletion
 
@@ -237,9 +235,6 @@ export function UserMenu() {
                 )}
                 <UpdatesPanel />
               </>
-            )}
-            {typeof limits?.useLocalRecommender === 'boolean' && (
-              <ApiKeySettings rankingMode={recommendationRankingMode(limits)} />
             )}
             <a
               className="user-menu__disclosure user-menu__disclosure-summary user-menu__card-button"

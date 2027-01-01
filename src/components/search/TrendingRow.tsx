@@ -136,7 +136,7 @@ function describeError(error: unknown): { headline: string; hint: string } {
   if (status === 402) {
     return {
       headline: 'AI key needed for personalized picks',
-      hint: 'Open the user menu and paste your Anthropic API key (starts with sk-ant-…).',
+      hint: 'Open AI in the account menu to add a key or choose another service.',
     }
   }
   if (status === 429) {

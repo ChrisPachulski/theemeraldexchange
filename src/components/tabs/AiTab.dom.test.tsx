@@ -75,6 +75,7 @@ beforeEach(() => {
   answers = {
     'GET /api/settings/ai': () => json(MINE),
     'GET /api/settings/ai/household': () => json(HOUSE),
+    'GET /api/settings/anthropic-key': () => json({ set: false }),
     'GET /api/usage/me': () =>
       json({
         calls: 7,
@@ -322,5 +323,58 @@ describe('AI page: testing and forgetting', () => {
     expect(await mine.findByText('Your AI settings are forgotten.')).toBeInTheDocument()
     expect(sent('DELETE', '/api/settings/ai')[0].sub).toBe(SUB)
     await waitFor(() => expect(mine.getByLabelText('Monthly spending limit, in dollars')).toHaveValue(''))
+  })
+})
+
+describe('AI page: removing one saved key', () => {
+  const keys = async () => within(await screen.findByRole('region', { name: 'Saved keys' }))
+
+  it('shows nothing when no key is saved', async () => {
+    mount()
+    await mySection()
+    await waitFor(() => expect(sent('GET', '/api/settings/anthropic-key')).toHaveLength(1))
+    expect(screen.queryByRole('region', { name: 'Saved keys' })).toBeNull()
+  })
+
+  it.each([
+    ['outside AI is off', { enabled: false }],
+    ['members may not bring their own', { membersMayBringOwn: false }],
+  ])('removes only the Claude key after a confirmation, even when %s', async (_why, over) => {
+    answers['GET /api/settings/ai'] = () => json({ ...MINE, ...over })
+    answers['GET /api/settings/anthropic-key'] = () => json({ set: true, last4: 'wxyz' })
+    answers['DELETE /api/settings/anthropic-key'] = () => json({ set: false })
+    mount()
+    const saved = await keys()
+    expect(saved.getByText('wxyz')).toBeInTheDocument()
+    fireEvent.click(saved.getByRole('button', { name: 'Remove only the Claude key' }))
+    expect(sent('DELETE', '/api/settings/anthropic-key')).toEqual([])
+    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Remove key' }))
+    await waitFor(() => expect(screen.queryByRole('region', { name: 'Saved keys' })).toBeNull())
+    expect(sent('DELETE', '/api/settings/anthropic-key')[0].sub).toBe(SUB)
+    expect(sent('DELETE', '/api/settings/ai')).toEqual([])
+  })
+
+  it('works where the server has no AI settings yet, and explains a failure', async () => {
+    answers['GET /api/settings/ai'] = () => json({ error: 'not_found' }, 404)
+    answers['GET /api/settings/anthropic-key'] = () => json({ set: true, last4: 'wxyz' })
+    answers['DELETE /api/settings/anthropic-key'] = () => json({ error: 'principal_changed' }, 409)
+    mount()
+    fireEvent.click((await keys()).getByRole('button', { name: 'Remove only the Claude key' }))
+    const dialog = within(screen.getByRole('dialog'))
+    fireEvent.click(dialog.getByRole('button', { name: 'Remove key' }))
+    expect(await dialog.findByRole('alert')).toHaveTextContent('Someone else has signed in')
+  })
+
+  it('removes an old browser-only key without showing or sending it', async () => {
+    localStorage.setItem('eex.apiKey', 'sk-ant-unscoped-7777')
+    localStorage.setItem('eex.apiKey.plex:9999', 'sk-ant-other-9999')
+    mount()
+    fireEvent.click((await keys()).getByRole('button', { name: 'Remove browser key' }))
+    expect(document.body.textContent).not.toContain('7777')
+    expect(localStorage.getItem('eex.apiKey')).toBe('sk-ant-unscoped-7777')
+    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Remove browser key' }))
+    await waitFor(() => expect(localStorage.getItem('eex.apiKey')).toBeNull())
+    expect(localStorage.getItem('eex.apiKey.plex:9999')).toBe('sk-ant-other-9999')
+    expect(calls.filter((c) => c.method !== 'GET')).toEqual([])
   })
 })

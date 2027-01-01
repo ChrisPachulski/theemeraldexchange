@@ -172,7 +172,7 @@ export function useUserApiKey({ migrate = false }: { migrate?: boolean } = {}): 
     qc.setQueryData([...KEY_INFO_QUERY_KEY, captured.sub], next)
     // The suggestions lineups were fetched under the previous key state;
     // invalidate so the strip refetches with the new one (matches the
-    // old localStorage flow's invalidation in ApiKeySettings).
+    // old localStorage flow's invalidation).
     void qc.invalidateQueries({ queryKey: ['suggestions'] })
     // The AI page (AiTab) shows the same key.
     void qc.invalidateQueries({ queryKey: ['ai-mine'] })

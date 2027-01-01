@@ -103,7 +103,7 @@ export function AiForm({ scope, sub, saved, limitOnly = false, busy, onSave }: P
                   ? 'You need a key from Anthropic. Anthropic charges the owner of the key.'
                   : household
                     ? 'Saving this removes the service, model and key saved for the household.'
-                    : 'Saving this removes the service and model you chose. A Claude key you saved stays until you forget everything below.'}
+                    : 'Saving this removes the service and model you chose. A Claude key you saved stays until you remove it below.'}
             </p>
           </div>
 

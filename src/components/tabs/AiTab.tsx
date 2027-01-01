@@ -28,6 +28,7 @@ import {
   type AiDraft,
 } from '../../lib/aiSettings'
 import { fmtCost } from '../../lib/fmtCost'
+import { useUserApiKey } from '../../lib/hooks/useUserApiKey'
 import { AiForm } from '../ai/AiForm'
 import { useConfirm } from '../confirm/useConfirm'
 import { LoadingPulse } from '../feedback/LoadingPulse'
@@ -71,6 +72,7 @@ function AiPage({ sub, isAdmin }: { sub: string; isAdmin: boolean }) {
       {mine.isPending && <LoadingPulse>Loading your AI settings</LoadingPulse>}
       {mine.error && !mine.data && <LoadError error={mine.error} retry={() => void mine.refetch()} />}
       {mine.data && <MemberSection sub={sub} mine={mine.data} />}
+      <SavedKeys />
 
       {isAdmin && household.isPending && <LoadingPulse>Loading the household’s AI settings</LoadingPulse>}
       {isAdmin && household.error && !household.data && (
@@ -211,7 +213,7 @@ function MemberSection({ sub, mine }: { sub: string; mine: MyAiSettings }) {
 
   const saved = (next: MyAiSettings, text: string) => {
     qc.setQueryData([MINE, sub], next)
-    // The menu's key card and the suggestions read the same choice and key.
+    // The saved key below and the suggestions read the same choice and key.
     void qc.invalidateQueries({ queryKey: ['settings', 'anthropic-key'] })
     void qc.invalidateQueries({ queryKey: ['suggestions'] })
     outcome.done(text)
@@ -288,6 +290,73 @@ function MemberSection({ sub, mine }: { sub: string; mine: MyAiSettings }) {
           Forget everything
         </button>
       </div>
+    </section>
+  )
+}
+
+/** Removing one key and nothing else, whatever the settings above allow: the
+ *  Claude key on the account, and a key an old version left in this browser. */
+function SavedKeys() {
+  const key = useUserApiKey()
+  const confirm = useConfirm()
+  if (!key.hasKey && !key.hasLegacyDeviceKey) return null
+
+  return (
+    <section className="ai-page__card" aria-labelledby="ai-keys-title">
+      <h2 id="ai-keys-title">Saved keys</h2>
+      {key.hasKey && (
+        <>
+          <p>
+            A Claude key ending in <strong>{key.fingerprint}</strong> is saved to your account.
+          </p>
+          <button
+            type="button"
+            className="ai-page__btn ai-page__btn--danger"
+            onClick={() =>
+              confirm({
+                title: 'Remove your Claude key?',
+                body: 'This removes only the Claude key saved to your account on this server. Your AI choice and spending limit stay.',
+                confirmLabel: 'Remove key',
+                cancelLabel: 'Cancel',
+                onConfirm: async () => {
+                  try {
+                    await key.clearKey()
+                  } catch (e) {
+                    throw new Error(errorSentence(e), { cause: e })
+                  }
+                },
+              })
+            }
+          >
+            Remove only the Claude key
+          </button>
+        </>
+      )}
+      {key.hasLegacyDeviceKey && (
+        <>
+          <p>
+            An older AI key is stored only in this browser and is not linked to any account. It is never sent to the
+            server.
+          </p>
+          <button
+            type="button"
+            className="ai-page__btn ai-page__btn--danger"
+            onClick={() =>
+              confirm({
+                title: 'Remove old browser key?',
+                body:
+                  'This permanently removes the older AI key stored in this browser. If another person on this device ' +
+                  'saved it, it cannot be recovered here. No key on the server is changed.',
+                confirmLabel: 'Remove browser key',
+                cancelLabel: 'Cancel',
+                onConfirm: key.clearLegacyDeviceKey,
+              })
+            }
+          >
+            Remove browser key
+          </button>
+        </>
+      )}
     </section>
   )
 }
