@@ -8,6 +8,10 @@ assets in this repository ("the Software"), is the proprietary work
 of Chris Pachulski and is not licensed for redistribution, public
 use, or derivative works.
 
+Exception: the files in the spec/ directory are licensed separately
+under the MIT License in spec/LICENSE, and the terms of this license
+do not apply to them.
+
 The Software is made available solely to:
 
   (a) Chris Pachulski and authorized household members, for personal

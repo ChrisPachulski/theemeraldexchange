@@ -769,3 +769,6 @@ and live playback, the account APIs, and the canonical [test vectors](tests/vect
 Proprietary. The repository is **public** — the self-host installer above fetches `selfhost/install.sh`
 straight from it — but publication is not a license: third-party redistribution and derivative works
 are not granted. See **[LICENSE](./LICENSE)**.
+
+One exception: the published contract in [`spec/`](./spec) is under the **[MIT License](./spec/LICENSE)**,
+so anyone may build a server or a client from it.

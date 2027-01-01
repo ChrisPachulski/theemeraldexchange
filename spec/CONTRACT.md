@@ -347,5 +347,6 @@ because that would mean signing in a device of its own.
   list is not part of 1.0.0.
 - **HLS playlists.** A grant's playlist follows the HLS standard. The contract
   adds nothing about its contents.
-- **License.** The repository's [license](../LICENSE) covers these files too.
-  It does not grant anyone else the right to build on them.
+- **License.** The files in this folder are under the [MIT License](LICENSE):
+  anyone may copy them and build a server or a client from them. The rest of
+  the repository is under its own [license](../LICENSE).
