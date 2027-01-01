@@ -7,7 +7,7 @@ import './DevicesPanel.css'
 
 // Self-management surface for paired Apple devices (M2 PIN-pair flow).
 // Lives inside UserMenu as a <details> disclosure following the
-// ApiKeySettings + DiscordNotifications pattern.
+// DiscordNotifications pattern.
 //
 // Auth: same cookie credential the rest of the dashboard uses. Bearer-
 // auth is for native Apple apps; the web UI is always cookie-scoped.

@@ -1,8 +1,8 @@
 import { useEffect, useEffectEvent, useState } from 'react'
 
-export type Route = 'home' | 'search' | 'tv' | 'movies' | 'downloads' | 'users' | 'live' | 'youtube' | 'music' | 'review'
+export type Route = 'home' | 'search' | 'tv' | 'movies' | 'downloads' | 'users' | 'live' | 'youtube' | 'music' | 'review' | 'ai'
 
-const ROUTES: Route[] = ['home', 'search', 'tv', 'movies', 'live', 'downloads', 'users', 'youtube', 'music', 'review']
+const ROUTES: Route[] = ['home', 'search', 'tv', 'movies', 'live', 'downloads', 'users', 'youtube', 'music', 'review', 'ai']
 const DEFAULT_ROUTE: Route = 'home'
 
 // `#/<tab>/<ref>` asks that tab to open one item, so any surface (Home shelves,

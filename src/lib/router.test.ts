@@ -14,7 +14,7 @@ afterEach(() => {
 })
 
 describe('parseHash', () => {
-  const routes: Route[] = ['home', 'search', 'tv', 'movies', 'live', 'downloads', 'users', 'youtube', 'music', 'review']
+  const routes: Route[] = ['home', 'search', 'tv', 'movies', 'live', 'downloads', 'users', 'youtube', 'music', 'review', 'ai']
 
   it.each(routes)('resolves canonical #/%s to itself', (route) => {
     stubHash(`#/${route}`)

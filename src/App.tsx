@@ -51,6 +51,9 @@ const IptvTab = lazy(() => import('./components/tabs/IptvTab'))
 const ReviewTab = lazy(() =>
   import('./components/tabs/ReviewTab').then((m) => ({ default: m.ReviewTab })),
 )
+const AiTab = lazy(() =>
+  import('./components/tabs/AiTab').then((m) => ({ default: m.AiTab })),
+)
 const YouTubeTab = lazy(() =>
   import('./components/tabs/YouTubeTab').then((m) => ({ default: m.YouTubeTab })),
 )
@@ -92,6 +95,7 @@ const TABS: Record<Route, React.ComponentType> = {
   youtube: YouTubeTab,
   music: MusicTab,
   review: ReviewTab,
+  ai: AiTab,
 }
 
 function Shell() {
@@ -139,7 +143,7 @@ function Shell() {
           {local ? <LocalLibraryTab key={local} kind={local} /> : <ActiveTab />}
         </Suspense>
       </main>
-      {effectiveRoute !== 'live' && effectiveRoute !== 'review' && <ReplayButton />}
+      {effectiveRoute !== 'live' && effectiveRoute !== 'review' && effectiveRoute !== 'ai' && <ReplayButton />}
       {user && castAppId() && (
         <Suspense fallback={null}>
           <CastLayer sub={user.sub} />

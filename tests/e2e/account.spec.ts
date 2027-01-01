@@ -48,43 +48,20 @@ test('the sign-in block signs in by emailed code on the page, invite included', 
   expect(bodies['/api/auth/workos/email/verify']).toEqual({ email: 'ana@example.test', code: '123456', inviteCode: invite })
 })
 
-test('local recommendations do not ask for an external API key', async ({ page }) => {
-  await signedIn(page, REGULAR_USER, { useLocalRecommender: true })
-  const limits = page.waitForResponse('**/api/limits')
-  await openMenu(page, REGULAR_USER)
-  await limits
-  await expect(page.getByText('Your AI key', { exact: true })).toHaveCount(0)
-})
+const AI_OFF = {
+  provider: null, model: null, baseUrl: null, prices: null, key: { set: false }, monthlyCapCents: null,
+  enabled: false, membersMayBringOwn: true, effective: null, blocked: 'api_key_required',
+  usage: { windowDays: 30, spentCents: 0, capCents: null, leftCents: null },
+}
 
-test('an unavailable recommendation setting never displays a paid key form', async ({ page }) => {
-  await signedIn(page, REGULAR_USER)
-  await page.route('**/api/limits', (route) => route.fulfill(json({}, 503)))
-  const limits = page.waitForResponse('**/api/limits')
-  await openMenu(page, REGULAR_USER)
-  await limits
-  await expect(page.getByText('Your AI key', { exact: true })).toHaveCount(0)
-})
+async function openAiPage(page: Page, user: MockUser) {
+  await page.route('**/api/settings/ai', (route) => route.fulfill(json(AI_OFF)))
+  await openMenu(page, user)
+  await page.getByRole('link', { name: /^AI/ }).click()
+  return page.getByRole('region', { name: 'Saved keys' })
+}
 
-test('the external ranking form explains public candidates, aggregate genres, local filtering, encryption, and cost', async ({ page }) => {
-  await signedIn(page, REGULAR_USER, { useLocalRecommender: false, externalRankingEnabled: true })
-  await page.route('**/api/settings/anthropic-key', (route) => route.fulfill(json({ set: false })))
-  await openMenu(page, REGULAR_USER)
-  await page.getByText('Your AI key', { exact: true }).click()
-  const notice = page.locator('.api-key-settings__hint')
-  await expect(notice).toContainText('Anthropic')
-  await expect(notice).toContainText('public candidate titles')
-  await expect(notice).toContainText('aggregate genre preferences')
-  await expect(notice).toContainText('household library')
-  await expect(notice).toContainText('rejected titles')
-  await expect(notice).toContainText('liked titles')
-  await expect(notice).toContainText('recent suggestions')
-  await expect(notice).toContainText('locally')
-  await expect(notice).toContainText('no private title lists')
-  await expect(notice).toContainText('paid API key')
-  await expect(notice).toContainText('stored encrypted')
-})
-
-test('disabled external ranking never shows a paid key form and confirms clearing a saved key', async ({ page }) => {
+test('with outside AI off the AI page shows no key form and confirms removing a saved key', async ({ page }) => {
   await signedIn(page, REGULAR_USER, { useLocalRecommender: false, externalRankingEnabled: false })
   let saved = true
   const methods: string[] = []
@@ -97,27 +74,46 @@ test('disabled external ranking never shows a paid key form and confirms clearin
     }
     return route.fulfill(json(saved ? { set: true, last4: 'wxyz' } : { set: false }))
   })
-  const limits = page.waitForResponse('**/api/limits')
-  await openMenu(page, REGULAR_USER)
-  await limits
+  const keys = await openAiPage(page, REGULAR_USER)
+  await expect(page.getByText('keeps outside AI turned off')).toBeVisible()
+  await expect(page.getByLabel('Key', { exact: true })).toHaveCount(0)
+  await expect(keys).toContainText('wxyz')
 
-  await expect(page.getByText('Your AI key', { exact: true })).toHaveCount(0)
-  await page.getByText('Saved AI key', { exact: true }).click()
-  await expect(page.locator('.api-key-settings__hint')).toContainText('not enabled on this server')
-  await expect(page.getByRole('button', { name: 'Replace' })).toHaveCount(0)
-  await expect(page.getByPlaceholder('sk-ant-…')).toHaveCount(0)
-
-  const menu = page.getByRole('menu')
-  await menu.getByRole('button', { name: 'Clear' }).click()
+  await keys.getByRole('button', { name: 'Remove only the Claude key' }).click()
   const dialog = page.getByRole('dialog')
   await expect(dialog.getByRole('button', { name: 'Cancel' })).toBeFocused()
   await dialog.getByRole('button', { name: 'Cancel' }).click()
   expect(methods).not.toContain('DELETE')
 
-  await menu.getByRole('button', { name: 'Clear' }).click()
-  await dialog.getByRole('button', { name: 'Clear key' }).click()
+  await keys.getByRole('button', { name: 'Remove only the Claude key' }).click()
+  await dialog.getByRole('button', { name: 'Remove key' }).click()
   await expect.poll(() => methods.filter((m) => m === 'DELETE').length).toBe(1)
   expect(methods).not.toContain('PUT')
+})
+
+test('a Claude key left in the browser is never copied to the server by itself', async ({ page }) => {
+  await signedIn(page, REGULAR_USER, { useLocalRecommender: false, externalRankingEnabled: true })
+  const puts: unknown[] = []
+  await page.route('**/api/settings/anthropic-key', (route) => {
+    if (route.request().method() !== 'PUT') return route.fulfill(json({ set: false }))
+    puts.push(route.request().postDataJSON())
+    return route.fulfill(json({ set: true, last4: '8888' }))
+  })
+  await page.route('**/api/settings/ai', (route) => route.fulfill(json({ ...AI_OFF, enabled: true })))
+  await page.addInitScript((sub) => localStorage.setItem(`eex.apiKey.${sub}`, 'sk-ant-scoped-secret-8888'), REGULAR_USER.sub)
+  const read = page.waitForResponse('**/api/settings/anthropic-key')
+  await page.goto('/#/movies')
+  await read
+  await expect(page.getByRole('searchbox', { name: /search movies/i })).toBeVisible()
+  await page.goto('/#/ai')
+  const keys = page.getByRole('region', { name: 'Saved keys' })
+  const copy = keys.getByRole('button', { name: 'Copy it to your account' })
+  await expect(copy).toBeDisabled()
+  expect(puts).toEqual([])
+  await keys.getByLabel('I agree').check()
+  await copy.click()
+  await expect(keys).toContainText('A Claude key ending in 8888 is saved')
+  expect(puts).toEqual([{ key: 'sk-ant-scoped-secret-8888' }])
 })
 
 test('contradictory flags keep local ranking and confirm unscoped browser key removal', async ({ page }) => {
@@ -133,26 +129,21 @@ test('contradictory flags keep local ranking and confirm unscoped browser key re
     localStorage.setItem('eex.apiKey.plex:9999', 'sk-ant-other-secret-9999')
   }, REGULAR_USER.sub)
 
-  const limits = page.waitForResponse('**/api/limits')
-  await openMenu(page, REGULAR_USER)
-  await limits
-
-  await expect(page.getByText('Your AI key', { exact: true })).toHaveCount(0)
-  await page.getByText('Saved AI key', { exact: true }).click()
+  const keys = await openAiPage(page, REGULAR_USER)
+  await expect(keys).toBeVisible()
   await expect(page.locator('body')).not.toContainText('7777')
   await expect(page.locator('body')).not.toContainText('sk-ant-unscoped')
   expect(puts).toEqual([])
   expect(await page.evaluate(() => localStorage.getItem('eex.apiKey'))).toBe('sk-ant-unscoped-secret-7777')
 
-  const menu = page.getByRole('menu')
-  await menu.getByRole('button', { name: 'Remove browser key' }).click()
+  await keys.getByRole('button', { name: 'Remove browser key' }).click()
   const dialog = page.getByRole('dialog')
   await expect(dialog.getByRole('button', { name: 'Cancel' })).toBeFocused()
   await expect(dialog).not.toContainText('7777')
   await dialog.getByRole('button', { name: 'Cancel' }).click()
   expect(await page.evaluate(() => localStorage.getItem('eex.apiKey'))).toBe('sk-ant-unscoped-secret-7777')
 
-  await menu.getByRole('button', { name: 'Remove browser key' }).click()
+  await keys.getByRole('button', { name: 'Remove browser key' }).click()
   await dialog.getByRole('button', { name: 'Remove browser key' }).click()
   await expect(dialog).toBeHidden()
   expect(

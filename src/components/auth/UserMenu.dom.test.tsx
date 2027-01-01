@@ -4,7 +4,7 @@
 // PRODUCT.md exception (re-review fix3, orchestrator decision): the
 // Admin apps section (Sonarr/Radarr/SAB operator links) renders for
 // admins ONLY — never for regular members, and not while an admin
-// previews the app as a user. The heavy panels (Discord, AI key,
+// previews the app as a user. The heavy panels (Discord,
 // devices, invites) are stubbed; their behavior has its own suites.
 
 import '@testing-library/jest-dom/vitest'
@@ -27,7 +27,6 @@ vi.mock('../../lib/auth', async () => ({
 vi.mock('../../lib/hooks/useLimits', () => ({ useLimits: () => ({ data: limits.current }) }))
 vi.mock('../../lib/hooks/useTuners', () => ({ useTunersEnabled: (ask: boolean) => ask && tuners.set }))
 vi.mock('./DiscordNotifications', () => ({ DiscordNotifications: () => null }))
-vi.mock('./ApiKeySettings', () => ({ ApiKeySettings: () => null }))
 vi.mock('./DevicesPanel', () => ({ DevicesPanel: () => null }))
 vi.mock('./InvitesPanel', () => ({ InvitesPanel: () => null }))
 vi.mock('./UpdatesPanel', () => ({ UpdatesPanel: () => null }))
@@ -107,6 +106,11 @@ describe('UserMenu: antenna TV', () => {
     openMenu()
     expect(screen.queryByRole('button', { name: /Antenna TV/ })).toBeNull()
   })
+})
+
+it('links every member to the AI settings page', () => {
+  openMenu()
+  expect(screen.getByRole('link', { name: /^AI/ })).toHaveAttribute('href', '#/ai')
 })
 
 describe('UserMenu — Admin apps gating (operator links)', () => {
