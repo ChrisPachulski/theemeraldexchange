@@ -690,6 +690,91 @@ pub fn rows() -> Vec<Row> {
         row(
             Edge,
             "GET",
+            "/api/agents/tokens",
+            Admin,
+            "the household's agent tokens, without their secrets",
+        ),
+        row(
+            Edge,
+            "POST",
+            "/api/agents/tokens",
+            Admin,
+            "mints an agent token, a bearer credential",
+        )
+        .ok(201)
+        .body(json!({"name": "matrix", "scopes": ["library:read"]})),
+        row(
+            Edge,
+            "DELETE",
+            "/api/agents/tokens/{id}",
+            Admin,
+            "revokes an agent token",
+        )
+        .at("/api/agents/tokens/none")
+        .ok(404),
+        row(
+            Edge,
+            "GET",
+            "/api/agents/changes",
+            Admin,
+            "what agents changed or want to change",
+        ),
+        row(
+            Edge,
+            "POST",
+            "/api/agents/changes/{id}/approve",
+            Admin,
+            "lets an agent's change happen",
+        )
+        .at("/api/agents/changes/none/approve")
+        .ok(404),
+        row(
+            Edge,
+            "POST",
+            "/api/agents/changes/{id}/reject",
+            Admin,
+            "turns an agent's change down",
+        )
+        .at("/api/agents/changes/none/reject")
+        .ok(404),
+        row(
+            Edge,
+            "POST",
+            "/api/agents/changes/{id}/undo",
+            Admin,
+            "takes an agent's change back",
+        )
+        .at("/api/agents/changes/none/undo")
+        .ok(404),
+        row(
+            Edge,
+            "GET",
+            "/api/agents/activity",
+            Admin,
+            "every agent's tool calls and changes",
+        ),
+        // An agent token opens this and nothing else does: no household
+        // caller, signed in or not, gets past the 401.
+        row(
+            Edge,
+            "POST",
+            "/api/mcp",
+            Public,
+            "an agent's tools, under its own token; no session is one",
+        )
+        .ok(401)
+        .body(json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})),
+        row(
+            Edge,
+            "GET",
+            "/api/mcp",
+            Public,
+            "tells an MCP client there is no event stream",
+        )
+        .ok(405),
+        row(
+            Edge,
+            "GET",
             "/api/recommender/metrics",
             Admin,
             "recommender funnel metrics",

@@ -18,7 +18,7 @@ parameter. Availability depends on the server's features and the caller's role.
 | Browse and play | [Library](#apimedia) · [Watch history](#watch-history) · [Subtitles](#subtitle-availability) · [Family filters](#what-a-player-needs-for-family-filters) · [HLS sessions](#apitranscode) · [SyncPlay](#apisyncplay) · [Plex](#apiplex) |
 | Watch and record live TV | [IPTV and tuners](#apiiptv) · [DVR](#apidvr) · [Native clients](#antenna-and-recording-for-native-clients) · [Error codes](#error-codes) |
 | Request and download | [Sonarr](#apisonarr) · [Radarr](#apiradarr) · [SABnzbd](#apisab) · [Grabs](#apigrabs) · [Notifications](#apinotifications) |
-| Manage integrations | [Updates](#apiadminupdates) · [Settings](#apisettings) · [Usage](#apiusage) · [Recommender](#apirecommender) · [Telemetry](#apitelemetry) · [SPA fallback](#spa-fallback) |
+| Manage integrations | [Updates](#apiadminupdates) · [Settings](#apisettings) · [Usage](#apiusage) · [Agents](#apiagents-apimcp) · [Recommender](#apirecommender) · [Telemetry](#apitelemetry) · [SPA fallback](#spa-fallback) |
 
 ## Reading the access column
 
@@ -103,6 +103,7 @@ Read the flags before offering the corresponding controls.
   `roomCorrection: true` appears only with media-core and
   `ROOM_CORRECTION_ENABLED` set to `1` or `true`. See
   [room correction](../crates/room-correction/README.md).
+- `agents: true` advertises [agent tokens and `/api/mcp`](#apiagents-apimcp).
 - `originalDecoders` lists the original-file formats the Apple app may decode
   (`dts`, `dtsUnpublished`, `truehd`, `dolbyVision7`). It is absent unless
   `ORIGINAL_DECODERS` enables at least one. `dts` covers the published standard.
@@ -940,6 +941,60 @@ Poll and command operations require membership in the relevant group.
 | GET | `/api/usage/me` | session | Caller's own last-30-day Claude usage summary. |
 | GET | `/api/usage/admin` | admin | Array of 30-day summaries for subjects with logged usage, highest `costCents` first. |
 | GET | `/api/usage/log` | admin | Recent raw usage events. The default `limit` is 50, maximum 200. |
+
+</details>
+
+## /api/agents, /api/mcp
+
+<details>
+<summary>Let a coding agent read and change the server, and review what it did</summary>
+
+[`crates/gateway/src/agents/mod.rs`](../crates/gateway/src/agents/mod.rs)
+
+| Method | Path | Auth | Purpose |
+|---|---|---|---|
+| GET | `/api/agents/tokens` | admin | List agent tokens, newest first, with `status` (`active`, `expired` or `revoked`) and `changesLast24h`. Secrets are never listed. |
+| POST | `/api/agents/tokens` | admin | Send `{ name, scopes, expiresInDays?, dailyChangeLimit? }`. The defaults are 90 days (maximum 365) and 50 changes (maximum 1000). The `201` response holds the secret in `token`, shown only this once. |
+| DELETE | `/api/agents/tokens/:id` | admin | Revoke a token. Its next call fails. |
+| GET | `/api/agents/changes` | admin | List change records, newest first, as `{ changes }`. Filter with `status`. The default `limit` is 50, maximum 200. |
+| POST | `/api/agents/changes/:id/approve` | admin | Apply a pending change. `409` carries an `error` code and a `message` when it can no longer be applied, and it stays pending. |
+| POST | `/api/agents/changes/:id/reject` | admin | Close a pending change without applying it. |
+| POST | `/api/agents/changes/:id/undo` | admin | Revert an applied change. |
+| GET | `/api/agents/activity` | admin | Read the newest log lines as `{ activity }`, one per tool call and per change. The default `limit` is 50, maximum 200. |
+| POST | `/api/mcp` | agent token | Send one MCP message (JSON-RPC 2.0) and get one JSON answer. |
+| GET | `/api/mcp` | public | Always `405`. The endpoint has no event stream. |
+
+An agent sends its token as `Authorization: Bearer eexa_...`. Only
+`/api/mcp` accepts it. The agent acts for the admin who created the token,
+and the token stops working when they stop being an admin. Each token may
+call 120 times a minute.
+
+The endpoint speaks MCP revisions `2025-11-25`, `2025-06-18` and
+`2025-03-26`. Another `MCP-Protocol-Version` gets `400` with JSON-RPC error
+`-32022`, which lists them. Batches are refused.
+
+| Tool | Scope | Arguments |
+|---|---|---|
+| `search_library` | `library:read` | `query`, `type` (`movie`, `show` or `episode`), `limit`, `offset` |
+| `get_title` | `library:read` | `type`, `id` |
+| `list_recent_activity` | `library:read` | `limit` |
+| `list_live_channels` | `live:read` | `query`, `limit`, `offset` |
+| `propose_change` | the kind's write scope | `kind`, `params` |
+| `list_changes` | the kind's read or write scope | `status`, `limit` |
+| `undo_change` | the kind's write scope | `id` of a change this token made |
+
+`tools/list` leaves out the tools a token may not use. Calling one anyway is
+JSON-RPC error `-32003`. The scopes `layout:read`, `layout:write` and
+`live:write` can be granted, but no tool uses them yet.
+
+| Change kind | Scope | Applied | Effect |
+|---|---|---|---|
+| `suggestions.hide` | `library:write` | at once | Never suggest a title to the household. Params are `type` (`movie` or `tv`), `tmdbId` and an optional `title`. |
+| `suggestions.unhide` | `library:write` | after an admin approves | Allow a hidden title again. Refused while a member dislikes it. |
+
+A change record holds `actor`, `createdAt`, `before`, `after` and a `status`
+of `pending`, `applied`, `rejected`, `undone` or `failed`. Proposals count
+toward the daily limit, whatever becomes of them. Undoing is free.
 
 </details>
 
