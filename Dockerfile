@@ -21,7 +21,7 @@ ARG BIN_SOURCE=builder
 
 # Digest-pinned for reproducible builds. Resolve a new digest with:
 #   docker buildx imagetools inspect rust:1.100-slim-bookworm
-FROM rust:1.100-slim-bookworm@sha256:47145dcd375f5f2a29b245a79009b5a341c6001cf42e9bff5f5e5ab9f4abf16a AS builder
+FROM rust:1.101-slim-bookworm@sha256:caa025454039d15b7ee1b7b546feda744fd691614fb9a9299c92b33459e0d7de AS builder
 
 WORKDIR /build
 
@@ -92,7 +92,7 @@ FROM spa-${BUNDLE_SPA} AS spa-dist
 # These two stages sit BEFORE `runtime` so a plain `docker build .` (the
 # gateway image every existing pipeline builds) is byte-for-byte unaffected:
 # BuildKit only evaluates the stages the chosen target needs.
-FROM rust:1.100-slim-bookworm@sha256:47145dcd375f5f2a29b245a79009b5a341c6001cf42e9bff5f5e5ab9f4abf16a AS emerald-builder
+FROM rust:1.101-slim-bookworm@sha256:caa025454039d15b7ee1b7b546feda744fd691614fb9a9299c92b33459e0d7de AS emerald-builder
 WORKDIR /build
 COPY Cargo.toml Cargo.lock LICENSE ./
 COPY crates ./crates
