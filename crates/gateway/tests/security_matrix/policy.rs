@@ -1821,6 +1821,9 @@ pub fn rows() -> Vec<Row> {
         m("GET", "/api/media/moments", Admin, "how far the subtitle index has got"),
         m("POST", "/api/media/moments/search", Internal, "lines of any title, for the gateway to put under the cap")
             .body(json!({"query": "never tell me the odds"})),
+        m("POST", "/api/media/import/backup", Internal, "copies media.db before the gateway's import"),
+        m("POST", "/api/media/import/watch", Internal, "writes any member's history, for the gateway's import")
+            .body(json!({"sub": "local:x", "old_positions": false, "plays": []})),
         m("GET", "/api/media/subtitles/coverage", Admin, "how much of the library has subtitles"),
         m("GET", "/api/media/subtitles/schedule", Admin, "when background subtitle preparation may run"),
         m("PUT", "/api/media/subtitles/schedule", Admin, "sets when background subtitle preparation may run")

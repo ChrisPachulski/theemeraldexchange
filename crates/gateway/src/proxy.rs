@@ -391,8 +391,33 @@ pub async fn search_moments(
     body: String,
     ttfb: Duration,
 ) -> Result<Option<reqwest::Response>, Response> {
+    let (me, path) = ("service:gateway-moments", "/api/media/moments/search");
+    media_core_as_service(st, me, req_id(inbound), path, body, ttfb).await
+}
+
+/// media-core's `/import/{step}`, for [`crate::jellyfin_import`]: the writes
+/// this process may not make itself. The response, or None when there is none.
+pub async fn import_step(
+    st: &AppState,
+    step: &str,
+    body: String,
+) -> Result<Option<reqwest::Response>, Response> {
+    let path = format!("/api/media/import/{step}");
+    let ttfb = media_core::playback_budget::ROOM_TTFB;
+    media_core_as_service(st, "service:gateway-import", None, &path, body, ttfb).await
+}
+
+/// POST to a route media-core keeps for the gateway itself.
+async fn media_core_as_service(
+    st: &AppState,
+    sub: &str,
+    req_id: Option<&str>,
+    path: &str,
+    body: String,
+    ttfb: Duration,
+) -> Result<Option<reqwest::Response>, Response> {
     let service = Caller {
-        sub: "service:gateway-moments",
+        sub,
         role: "service",
         auth_mode: "service",
         device_id: None,
@@ -403,11 +428,11 @@ pub async fn search_moments(
         header::CONTENT_TYPE,
         HeaderValue::from_static("application/json"),
     );
-    if let Some(bearer) = principal(st, &service, req_id(inbound)).await? {
+    if let Some(bearer) = principal(st, &service, req_id).await? {
         headers.insert(header::AUTHORIZATION, bearer);
     }
     let service = policy::Service::MediaCore;
-    let url = format!("{}/api/media/moments/search", service.base(&st.config));
+    let url = format!("{}{path}", service.base(&st.config));
     let sent = st.proxy.dial(
         service.name(),
         Method::POST,
@@ -424,6 +449,6 @@ mod login_test;
 #[cfg(test)]
 mod room_e2e_test;
 #[cfg(test)]
-mod room_test;
+pub(crate) mod room_test;
 #[cfg(test)]
 mod tests;

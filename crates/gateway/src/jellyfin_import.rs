@@ -6,6 +6,11 @@
 //! which the running server holds in memory. Matching and writing watch state
 //! are media_core::plex_import's.
 //!
+//! Who writes media.db depends on the install. Where this process may write it
+//! (one container, the single program), it does. Where it may only read it
+//! (five containers), media-core makes the backup and writes each member's
+//! history, by the same rules (`media_core::plex_import::Handover`).
+//!
 //! Without `"apply": true` it only reports. Whose history goes to whom is
 //! never guessed: every pair is named in the request. The key is used for this
 //! one request; it is not stored, logged or sent back.
@@ -74,6 +79,14 @@ struct Pair {
 struct Member {
     sub: String,
     name: String,
+}
+
+/// Who changes media.db.
+#[derive(Clone, Copy, PartialEq)]
+enum Writer {
+    Nobody,
+    ThisProcess,
+    MediaCore,
 }
 
 struct Chosen {
@@ -163,20 +176,33 @@ async fn import(st: &AppState, ask: &Ask, base: &str) -> Result<Response, Respon
         now: Utc::now(),
         old_positions: ask.old_positions,
     };
-    let backup = match ask.apply {
-        true => Some(back_up(st, &mut conn).await?),
-        false => None,
+    let writer = match ask.apply {
+        true => writer(st, &mut conn).await?,
+        false => Writer::Nobody,
+    };
+    let backup = match writer {
+        Writer::Nobody => None,
+        Writer::ThisProcess => Some(back_up(st, &mut conn).await?),
+        Writer::MediaCore => Some(back_up_there(st).await?),
     };
     let mut results: Vec<Value> = Vec::new();
     for c in &chosen {
         let (sub, history) = (&c.sub, &c.matched.history);
         let done = async {
-            let sum = if ask.apply {
-                import::apply_watch(&mut conn, sub, history, &library.durations, &opts).await
-            } else {
-                import::preview_watch(&mut conn, sub, history, &opts).await
+            let sum = match writer {
+                Writer::Nobody => import::preview_watch(&mut conn, sub, history, &opts)
+                    .await
+                    .map_err(|e| e.to_string())?,
+                Writer::ThisProcess => {
+                    import::apply_watch(&mut conn, sub, history, &library.durations, &opts)
+                        .await
+                        .map_err(|e| e.to_string())?
+                }
+                Writer::MediaCore => {
+                    let member = import::Handover::new(sub, history, opts.old_positions);
+                    media_core_step(st, "watch", &member).await?
+                }
             };
-            let sum = sum.map_err(|e| e.to_string())?;
             let (added, already) = watchlist(st, sub, &c.matched.favorites, ask.apply).await?;
             Ok::<_, String>((sum, added, already))
         };
@@ -305,9 +331,8 @@ async fn open(path: &str, read_only: bool) -> Result<SqliteConnection, Response>
     Ok(conn)
 }
 
-/// Prove media.db can be written, then copy it. In the five-container install
-/// this process may only read it.
-async fn back_up(st: &AppState, conn: &mut SqliteConnection) -> Result<String, Response> {
+/// This process if it can write media.db, else media-core if there is one.
+async fn writer(st: &AppState, conn: &mut SqliteConnection) -> Result<Writer, Response> {
     let probe = async {
         let mut tx = conn.begin().await?;
         // Not BEGIN IMMEDIATE: on a file it may only read, SQLite quietly
@@ -318,10 +343,51 @@ async fn back_up(st: &AppState, conn: &mut SqliteConnection) -> Result<String, R
             .await?;
         tx.rollback().await
     };
-    probe.await.map_err(|e: sqlx::Error| {
-        tracing::error!(event = "jellyfin_import", "media.db is not writable: {e}");
-        err(StatusCode::CONFLICT, "media_db_not_writable")
-    })?;
+    let Err(e): Result<(), sqlx::Error> = probe.await else {
+        return Ok(Writer::ThisProcess);
+    };
+    if st.config.use_media_core {
+        return Ok(Writer::MediaCore);
+    }
+    tracing::error!(event = "jellyfin_import", "media.db is not writable: {e}");
+    Err(err(StatusCode::CONFLICT, "media_db_not_writable"))
+}
+
+/// One step of the import in media-core, and its answer.
+async fn media_core_step<T: serde::de::DeserializeOwned>(
+    st: &AppState,
+    step: &str,
+    body: &impl Serialize,
+) -> Result<T, String> {
+    let body = serde_json::to_string(body).map_err(|e| e.to_string())?;
+    let sent = crate::proxy::import_step(st, step, body).await;
+    let res = sent
+        .map_err(|r| format!("media-core {step}: {}", r.status()))?
+        .ok_or_else(|| format!("media-core {step}: no answer"))?;
+    let status = res.status();
+    if !status.is_success() {
+        return Err(format!("media-core {step}: HTTP {status}"));
+    }
+    res.json()
+        .await
+        .map_err(|e| format!("media-core {step}: {}", e.without_url()))
+}
+
+async fn back_up_there(st: &AppState) -> Result<String, Response> {
+    #[derive(Deserialize)]
+    struct Done {
+        backup: String,
+    }
+    match media_core_step::<Done>(st, "backup", &json!({})).await {
+        Ok(done) => Ok(done.backup),
+        Err(e) => {
+            tracing::error!(event = "jellyfin_import", "{e}");
+            Err(err(StatusCode::INTERNAL_SERVER_ERROR, "backup_failed"))
+        }
+    }
+}
+
+async fn back_up(st: &AppState, conn: &mut SqliteConnection) -> Result<String, Response> {
     let dir = Path::new(&st.config.db_backup_dir);
     media_core::backup::snapshot(conn, dir, BACKUP_PREFIX, BACKUPS_KEPT, Utc::now())
         .await

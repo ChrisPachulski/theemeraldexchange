@@ -25,6 +25,7 @@ mod tests;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use chrono::{DateTime, SecondsFormat, Utc};
+use serde::{Deserialize, Serialize};
 use sqlx::{Connection, SqliteConnection};
 
 use matching::{Evidence, Kind, Label, Matcher, Miss};
@@ -38,7 +39,8 @@ pub const RESUME_DAYS: i64 = 112;
 pub type Misses = BTreeMap<Miss, BTreeSet<Label>>;
 
 /// One Emerald title's state according to Plex.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Play {
     /// Last viewed; None when Plex kept no date.
     at: Option<i64>,
@@ -199,8 +201,44 @@ fn merge(have: &mut Play, new: &Play) {
     }
 }
 
+/// One member's matched history on its way to media-core, for a process that
+/// may read media.db and not write it. The ids are media.db's own.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Handover {
+    pub sub: String,
+    pub old_positions: bool,
+    plays: Vec<(Kind, i64, Play)>,
+}
+
+impl Handover {
+    pub fn new(sub: &str, history: &History, old_positions: bool) -> Handover {
+        let plays = history.plays.iter();
+        Handover {
+            sub: sub.to_string(),
+            old_positions,
+            plays: plays.map(|((k, id), p)| (*k, *id, p.clone())).collect(),
+        }
+    }
+
+    /// [`apply_watch`] on this side: the same rules, in one transaction.
+    pub async fn apply(self, conn: &mut SqliteConnection) -> Result<WatchChanges, sqlx::Error> {
+        let plays = self.plays.into_iter();
+        let history = History {
+            plays: plays.map(|(k, id, p)| ((k, id), p)).collect(),
+            ..History::default()
+        };
+        let durations = matching::Library::load(conn).await?.durations;
+        let opts = Options {
+            now: Utc::now(),
+            old_positions: self.old_positions,
+        };
+        apply_watch(conn, &self.sub, &history, &durations, &opts).await
+    }
+}
+
 /// What one member's import changes.
-#[derive(Debug, Default, Clone, PartialEq, Eq)]
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WatchChanges {
     pub watched: usize,
     pub resume: usize,

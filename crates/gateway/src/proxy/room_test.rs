@@ -15,7 +15,7 @@ use super::fake::{Fake, Route};
 use crate::AppState;
 use crate::testutil::{ALICE, json_req, member, send, state_in};
 
-pub(super) const SECRET: &str = "gateway-test-internal-secret-0123456789ab";
+pub(crate) const SECRET: &str = "gateway-test-internal-secret-0123456789ab";
 const BOB: &str = "plex:777";
 
 /// A media-core with an empty library, listening on loopback.
@@ -25,7 +25,7 @@ async fn media_core(data: &std::path::Path) -> String {
     url
 }
 
-pub(super) async fn listen() -> (tokio::net::TcpListener, String) {
+pub(crate) async fn listen() -> (tokio::net::TcpListener, String) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
     (listener, url)
@@ -36,10 +36,23 @@ pub(super) async fn serve_media_core(
     data: &std::path::Path,
     transcoder_url: Option<String>,
 ) -> media_core::db::Db {
+    let db = media_core::db::Db::connect_memory().await.unwrap();
+    serve_media_core_over(listener, data, transcoder_url, db.clone(), ":memory:");
+    db
+}
+
+/// [`serve_media_core`] over the library database `db`, which is at `db_path`.
+pub(crate) fn serve_media_core_over(
+    listener: tokio::net::TcpListener,
+    data: &std::path::Path,
+    transcoder_url: Option<String>,
+    db: media_core::db::Db,
+    db_path: &str,
+) {
     let config = Config {
         host: "127.0.0.1".into(),
         port: 0,
-        db_path: ":memory:".into(),
+        db_path: db_path.into(),
         library_roots: Vec::new(),
         music_roots: Vec::new(),
         photo_roots: Vec::new(),
@@ -64,9 +77,8 @@ pub(super) async fn serve_media_core(
         moments_enabled: false,
         tmdb_image_base: "http://127.0.0.1:9".into(),
     };
-    let db = media_core::db::Db::connect_memory().await.unwrap();
     let state = media_core::AppState {
-        db: db.clone(),
+        db,
         artwork: Arc::new(media_core::artwork::Store::open(
             config.images_dir.clone(),
             config.image_cache_bytes,
@@ -82,7 +94,6 @@ pub(super) async fn serve_media_core(
             .await
             .unwrap()
     });
-    db
 }
 
 async fn gateway(dir: &tempfile::TempDir, media_core: &str) -> AppState {

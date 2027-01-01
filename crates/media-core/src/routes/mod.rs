@@ -41,6 +41,7 @@ mod duplicates;
 mod fix_match;
 mod health;
 mod images;
+mod import;
 mod language;
 mod library;
 mod markers;
@@ -87,6 +88,7 @@ use self::duplicates::list_duplicates;
 use self::fix_match::{fix_match, match_candidates};
 use self::health::{health, version};
 use self::images::get_image;
+use self::import::{IMPORT_BODY_LIMIT, import_backup, import_watch};
 use self::language::list_language_checks;
 use self::library::{
     get_episode, get_movie, get_show, list_episodes, list_episodes_all, list_movies, list_shows,
@@ -136,10 +138,14 @@ pub fn router(state: AppState) -> Router {
     // (too many long-lived streams) is instead bounded by the per-instance
     // `stream_semaphore` that `stream_file` acquires.
     let stream = |r: &&'static Route<MediaRoute>| matches!(r.id, MediaRoute::StreamFile);
-    let slow_room = |r: &&'static Route<MediaRoute>| {
+    let slow = |r: &&'static Route<MediaRoute>| {
         matches!(
             r.id,
-            MediaRoute::RoomSignal | MediaRoute::AddRoomCapture | MediaRoute::SolveRoomSession
+            MediaRoute::RoomSignal
+                | MediaRoute::AddRoomCapture
+                | MediaRoute::SolveRoomSession
+                | MediaRoute::ImportBackup
+                | MediaRoute::ImportWatch
         )
     };
     let public =
@@ -147,7 +153,7 @@ pub fn router(state: AppState) -> Router {
     let timed_api = mount(
         MEDIA_ROUTES
             .iter()
-            .filter(|r| !public(r) && !stream(r) && !slow_room(r)),
+            .filter(|r| !public(r) && !stream(r) && !slow(r)),
         handler,
     )
     .layer(tower_http::timeout::TimeoutLayer::with_status_code(
@@ -157,8 +163,9 @@ pub fn router(state: AppState) -> Router {
     let stream_api = mount(MEDIA_ROUTES.iter().filter(stream), handler);
 
     // Room correction's slow calls: a recording uploaded over Wi-Fi, five
-    // minutes of sound to encode, a solve. The timeout only bounds a stuck one.
-    let room_api = mount(MEDIA_ROUTES.iter().filter(slow_room), handler).layer(
+    // minutes of sound to encode, a solve. And an import's: a copy of media.db,
+    // and a history behind a running scan. The timeout only bounds a stuck one.
+    let slow_api = mount(MEDIA_ROUTES.iter().filter(slow), handler).layer(
         tower_http::timeout::TimeoutLayer::with_status_code(
             StatusCode::REQUEST_TIMEOUT,
             crate::playback_budget::ROOM_REQUEST_TIMEOUT,
@@ -167,7 +174,7 @@ pub fn router(state: AppState) -> Router {
 
     let api = timed_api
         .merge(stream_api)
-        .merge(room_api)
+        .merge(slow_api)
         .layer(middleware::from_fn_with_state(
             state.clone(),
             principal_layer,
@@ -263,6 +270,10 @@ fn handler(id: MediaRoute, m: MethodFilter) -> MethodRouter<AppState> {
         MediaRoute::GetChapters => on(m, get_chapters),
         MediaRoute::MomentsStatus => on(m, moments_status),
         MediaRoute::SearchMoments => on(m, search_moments),
+        MediaRoute::ImportBackup => on(m, import_backup),
+        MediaRoute::ImportWatch => {
+            on(m, import_watch).layer(axum::extract::DefaultBodyLimit::max(IMPORT_BODY_LIMIT))
+        }
         MediaRoute::TriggerScan => on(m, trigger_scan),
         MediaRoute::ScanStatus => on(m, scan_status),
         MediaRoute::RefreshTitle => on(m, refresh_title),

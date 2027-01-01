@@ -84,6 +84,10 @@ struct House {
 }
 
 async fn house() -> House {
+    house_with(&[]).await
+}
+
+async fn house_with(extra: &[(&str, &str)]) -> House {
     let dir = tempfile::tempdir().unwrap();
     let path = |n: &str| dir.path().join(n).to_str().unwrap().to_string();
     let (db, backups) = (path("media.db"), path("backups"));
@@ -96,7 +100,7 @@ async fn house() -> House {
         ("MEDIA_DB_PATH", db.as_str()),
         ("DB_BACKUP_DIR", backups.as_str()),
     ];
-    let st = user_state(&dir, &env).await;
+    let st = user_state(&dir, &[&env, extra].concat()).await;
     let admin = member(&st, ADMIN, "robin", "admin").await;
     House {
         app: crate::router(st.clone()),
@@ -298,18 +302,114 @@ async fn a_bad_address_key_or_server_says_which() {
     assert_eq!((status, body), (400, json!({"error": "invalid_body"})));
 }
 
-/// The five-container install: this process may read media.db, not write it.
+/// From here on nothing opens media.db for writing. Connections that are
+/// already open, media-core's, still do. False as root, who writes anyway.
+#[cfg(unix)]
+fn read_only(h: &House) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    let db = h.dir.path().join("media.db");
+    std::fs::set_permissions(&db, std::fs::Permissions::from_mode(0o444)).unwrap();
+    std::fs::OpenOptions::new().append(true).open(&db).is_err()
+}
+
+/// The five-container install: this process may read media.db, and media-core,
+/// across the internal channel, writes it.
+#[cfg(unix)]
+#[tokio::test]
+async fn media_core_writes_what_this_process_may_only_read() {
+    use crate::proxy::room_test::{listen, serve_media_core_over};
+    let _turn = TURN.lock().await;
+    let (listener, url) = listen().await;
+    let h = house_with(&[("USE_MEDIA_CORE", "1"), ("MEDIA_CORE_URL", &url)]).await;
+    let pool = h.media.clone();
+    let db = h.dir.path().join("media.db");
+    let db = db.to_str().unwrap();
+    serve_media_core_over(
+        listener,
+        h.dir.path(),
+        None,
+        media_core::db::Db { pool },
+        db,
+    );
+    if !read_only(&h) {
+        return;
+    }
+    let (base, _) = fake().await;
+    let mut ask = json!({
+        "base_url": base, "api_key": KEY, "old_positions": true,
+        "users": [{"jellyfin": "Robin", "member": ADMIN}],
+    });
+    let (status, dry) = h.ask(ask.clone()).await;
+    assert_eq!(status, 200, "{dry}");
+    assert_eq!(h.watched().await, 0);
+
+    ask["apply"] = json!(true);
+    let (status, done) = h.ask(ask.clone()).await;
+    assert_eq!(status, 200, "{done}");
+    assert_eq!(done["results"], dry["results"]);
+    assert_eq!(h.watched().await, 6);
+    let list = h.st.stores.watchlist.user(ADMIN).await.unwrap();
+    assert_eq!((list.tv[0].id, list.movie[0].id), (371980, 949));
+
+    // The copy was made first: it holds the library and none of the history.
+    let backup = done["backup"].as_str().unwrap();
+    let mut copy = SqliteConnectOptions::new()
+        .filename(backup)
+        .read_only(true)
+        .connect()
+        .await
+        .unwrap();
+    let (films, watched): (i64, i64) = sqlx::query_as(
+        "SELECT (SELECT COUNT(*) FROM movies), (SELECT COUNT(*) FROM media_watch_state)",
+    )
+    .fetch_one(&mut copy)
+    .await
+    .unwrap();
+    assert!(films > 0);
+    assert_eq!(watched, 0);
+
+    let (_, again) = h.ask(ask).await;
+    let watch = &again["results"][0]["watch"];
+    assert_eq!(
+        (&watch["mark_watched"], &watch["already_imported"]),
+        (&json!(0), &json!(6))
+    );
+    assert_eq!(h.watched().await, 6);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn nothing_is_written_when_media_core_makes_no_backup() {
+    let _turn = TURN.lock().await;
+    let h = house_with(&[
+        ("USE_MEDIA_CORE", "1"),
+        ("MEDIA_CORE_URL", "http://127.0.0.1:9"),
+    ])
+    .await;
+    if !read_only(&h) {
+        return;
+    }
+    let (base, _) = fake().await;
+    let ask = json!({
+        "base_url": base, "api_key": KEY, "apply": true,
+        "users": [{"jellyfin": "Robin", "member": ADMIN}],
+    });
+    let want = (500, json!({"error": "backup_failed"}));
+    assert_eq!(h.ask(ask).await, want);
+    assert_eq!(h.watched().await, 0);
+    let list = h.st.stores.watchlist.user(ADMIN).await.unwrap();
+    assert!(list.tv.is_empty() && list.movie.is_empty());
+}
+
+/// Read-only, and no media-core to ask.
 #[cfg(unix)]
 #[tokio::test]
 async fn a_media_db_it_cannot_write_is_left_alone() {
-    use std::os::unix::fs::PermissionsExt;
     let _turn = TURN.lock().await;
     let h = house().await;
     let (base, _) = fake().await;
-    let db = h.dir.path().join("media.db");
-    std::fs::set_permissions(&db, std::fs::Permissions::from_mode(0o444)).unwrap();
-    if std::fs::OpenOptions::new().append(true).open(&db).is_ok() {
-        return; // root writes anyway
+    if !read_only(&h) {
+        return;
     }
     let mut ask = json!({
         "base_url": base, "api_key": KEY, "users": [{"jellyfin": "Robin", "member": ADMIN}],

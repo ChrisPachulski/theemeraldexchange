@@ -317,12 +317,14 @@ The answer is `{ applied, backup, jellyfin_users, members, results }`. Each
 result has `{ jellyfin_user, member, watch, watchlist, unmatched }`. Every title
 that stays behind is in `unmatched` with `{ what, kind, title, year, season,
 episode, reason, detail }`. `backup` is the copy of the library database made
-before the change.
+before the change. In the five-container install media-core makes that copy and
+writes the history, so `backup` is a path inside its container: the `backups`
+folder beside `media.db`.
 
 | Status | `error` |
 |---|---|
 | 400 | `invalid_body`, `invalid_base_url`, `invalid_api_key`, `users_required`, `unknown_jellyfin_user`, `unknown_member`, `jellyfin_user_named_twice`, `member_named_twice` |
-| 409 | `import_running`, `media_db_not_writable` (the five-container install), `media_db_other_version` |
+| 409 | `import_running`, `media_db_not_writable` (the gateway may only read the library database, and `USE_MEDIA_CORE` is off), `media_db_other_version` |
 | 500 | `backup_failed`, `import_stopped` (`results` lists the members already done; run it again to finish) |
 | 502 | `jellyfin_unreachable`, `jellyfin_auth_failed`, `jellyfin_error`, `jellyfin_bad_answer` |
 | 503 | `media_db_unavailable` |

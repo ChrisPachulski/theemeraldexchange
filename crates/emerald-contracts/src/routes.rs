@@ -208,6 +208,8 @@ route_table! {
         GetChapters = Get "/api/media/chapters/{kind}/{id}",
         MomentsStatus = Get "/api/media/moments",
         SearchMoments = Post "/api/media/moments/search",
+        ImportBackup = Post "/api/media/import/backup",
+        ImportWatch = Post "/api/media/import/watch",
         TriggerScan = Post "/api/media/scan",
         ScanStatus = Get "/api/media/scan/status",
         RefreshTitle = Post "/api/media/refresh/{kind}/{id}",

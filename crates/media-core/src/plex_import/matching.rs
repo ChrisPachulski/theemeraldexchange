@@ -7,6 +7,7 @@
 
 use std::collections::{HashMap, HashSet};
 
+use serde::{Deserialize, Serialize};
 use sqlx::SqliteConnection;
 
 use super::source::{
@@ -15,10 +16,13 @@ use super::source::{
 };
 use crate::filename::fold_join_key;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Kind {
     Movie,
     Episode,
+    /// Never in a history, so a handover that names one is refused.
+    #[serde(skip)]
     Show,
 }
 

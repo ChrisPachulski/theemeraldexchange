@@ -109,9 +109,11 @@ and year is not enough, so a title without an id in Jellyfin is listed and left
 out. An episode is matched by its show's id, then by its file or its season and
 episode number.
 
-**The five-container install can preview but not apply.** There the web server
-may only read the library database, and it answers `media_db_not_writable`. The
-default one-container install and the single program can do both.
+In the five-container install media-core makes the backup and writes the history,
+because the web server there may only read the library database. Nothing in the
+steps changes, but the `backup` path in the answer is media-core's own:
+`/data/backups` is `media-core-db/backups` on the host. Update both containers
+first.
 
 All fields and errors are in the [API reference](API.md#apiadminimportjellyfin).
 
