@@ -364,15 +364,16 @@ async fn lists_only_the_tools_a_token_may_use_and_refuses_the_rest() {
         (&["library:read"][..], &reads[..]),
         (&["library:write"], &writes),
         (&["live:read"], &["list_live_channels"]),
-        // Nothing on this server takes these yet.
+        (&["layout:read"], &["get_layout", "list_changes"]),
+        (&["layout:write"], &writes),
+        // Nothing on this server takes this yet.
         (&["live:write"], &[]),
-        (&["layout:read", "layout:write"], &[]),
     ] {
         let t = h.token(scopes).await;
         assert_eq!(h.tools(&t).await, want, "{scopes:?}");
     }
     let t = h.token(&ALL).await;
-    assert_eq!(h.tools(&t).await.len(), 7);
+    assert_eq!(h.tools(&t).await.len(), 8);
 
     let t = h.token(&["library:read"]).await;
     for tool in ["propose_change", "undo_change", "list_live_channels"] {
@@ -630,15 +631,132 @@ async fn a_change_that_cannot_be_written_is_recorded_as_failed() {
     assert!(!h.hidden(5).await);
 }
 
+// --- the layout ----------------------------------------------------------------------
+
+fn lay_out(doc: &Value) -> Value {
+    json!({ "kind": "layout.set", "params": { "doc": doc } })
+}
+
+fn titled(title: &str) -> Value {
+    json!({ "schema": 1, "home": { "rows": [{ "id": "continue", "title": title }] } })
+}
+
 #[tokio::test]
-async fn the_layout_kind_waits_for_its_module() {
+async fn an_agent_sets_the_layout_and_undoes_it() {
     let h = house().await;
-    let t = h.token(&ALL).await;
-    let set = json!({ "kind": "layout.set", "params": { "doc": { "schema": 1 } } });
-    let (failed, r) = h.call(&t, "propose_change", set).await;
-    assert_eq!((failed, &r["error"]), (true, &json!("kind_unavailable")));
-    let (_, b) = h.rpc(&t, "tools/list", json!({})).await;
-    assert!(!b.to_string().contains("layout.set"));
+    let t = h.token(&["layout:read", "layout:write"]).await;
+    let plain = json!({ "rev": 0, "doc": { "schema": 1 } });
+    let seen = h.call(&t, "get_layout", json!({})).await;
+    assert_eq!(seen, (false, plain.clone()));
+
+    let (one, two) = (titled("One"), titled("Two"));
+    let (failed, first) = h.call(&t, "propose_change", lay_out(&one)).await;
+    assert!(!failed, "{first}");
+    let c = &first["change"];
+    assert_eq!(c["status"], "applied");
+    assert_eq!(c["destructive"], false);
+    assert_eq!(c["before"], plain);
+    assert_eq!(c["after"], json!({ "rev": 1, "doc": one }));
+    // The apps and the agent read the same.
+    let now = h.admin("GET", "/api/layout", None).await;
+    assert_eq!(now, (200, json!({ "rev": 1, "doc": one })));
+    assert_eq!(h.call(&t, "get_layout", json!({})).await.1, now.1);
+
+    let (_, second) = h.call(&t, "propose_change", lay_out(&two)).await;
+    let id = |r: &Value| json!({ "id": r["change"]["id"] });
+    // Not under a later change, and then one after the other.
+    let (_, r) = h.call(&t, "undo_change", id(&first)).await;
+    assert_eq!(r["error"], "changed_since");
+    let (failed, r) = h.call(&t, "undo_change", id(&second)).await;
+    assert!(!failed, "{r}");
+    assert_eq!(r["change"]["status"], "undone");
+    let now = h.admin("GET", "/api/layout", None).await.1;
+    assert_eq!(now, json!({ "rev": 3, "doc": one }));
+    let path = format!(
+        "/api/agents/changes/{}/undo",
+        first["change"]["id"].as_str().unwrap()
+    );
+    assert_eq!(h.admin("POST", &path, None).await.0, 200);
+    let now = h.admin("GET", "/api/layout", None).await.1;
+    assert_eq!(now, json!({ "rev": 4, "doc": { "schema": 1 } }));
+
+    let (_, history) = h.admin("GET", "/api/layout/history", None).await;
+    let actors: Vec<&Value> = history["revisions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| &r["actor"])
+        .collect();
+    let agent = json!({ "kind": "agent", "name": "Claude Code" });
+    let admin = json!({ "kind": "member", "sub": ADMIN, "name": "Chris" });
+    assert_eq!(actors, [&admin, &agent, &agent, &agent]);
+}
+
+#[tokio::test]
+async fn an_agents_undo_keeps_what_a_person_changed_since() {
+    let h = house().await;
+    let t = h.token(&["layout:write"]).await;
+    let (_, r) = h.call(&t, "propose_change", lay_out(&titled("One"))).await;
+    let theirs = titled("Theirs");
+    let put = h.admin("PUT", "/api/layout", Some(theirs.clone())).await;
+    assert_eq!(put.0, 200);
+    let undo = json!({ "id": r["change"]["id"] });
+    let (failed, r) = h.call(&t, "undo_change", undo).await;
+    assert_eq!((failed, &r["error"]), (true, &json!("changed_since")));
+    let now = h.admin("GET", "/api/layout", None).await.1;
+    assert_eq!(now["doc"], theirs);
+}
+
+#[tokio::test]
+async fn a_wrong_layout_is_refused_and_not_charged() {
+    let h = house().await;
+    let t = h
+        .token_with(json!({ "name": "a", "scopes": ["layout:write"], "dailyChangeLimit": 1 }))
+        .await;
+    for (doc, code) in [
+        (json!({ "schema": 2 }), "unsupported_schema"),
+        (json!({ "schema": 1, "sidebar": [] }), "invalid_layout"),
+        (
+            json!({ "schema": 1, "tabs": [{ "id": "account", "visible": false }] }),
+            "account_tab_hidden",
+        ),
+        (json!([]), "invalid_params"),
+    ] {
+        let (failed, r) = h.call(&t, "propose_change", lay_out(&doc)).await;
+        assert_eq!((failed, &r["error"]), (true, &json!(code)), "{doc}");
+        assert!(r["message"].is_string());
+    }
+    let (_, list) = h.admin("GET", "/api/agents/changes", None).await;
+    assert_eq!(list["changes"], json!([]));
+    assert_eq!(h.admin("GET", "/api/layout", None).await.1["rev"], 0);
+    assert!(
+        !h.call(&t, "propose_change", lay_out(&titled("One")))
+            .await
+            .0
+    );
+}
+
+#[tokio::test]
+async fn the_layout_needs_its_own_scopes() {
+    let h = house().await;
+    let library = h.token(&["library:read", "library:write"]).await;
+    let (_, tools) = h.rpc(&library, "tools/list", json!({})).await;
+    assert!(!tools.to_string().contains("layout"), "{tools}");
+    let (failed, r) = h
+        .call(&library, "propose_change", lay_out(&titled("One")))
+        .await;
+    assert_eq!((failed, &r["error"]), (true, &json!("scope_required")));
+
+    let reader = h.token(&["layout:read"]).await;
+    for (t, tool, args) in [
+        (&library, "get_layout", json!({})),
+        (&reader, "propose_change", lay_out(&titled("One"))),
+    ] {
+        let params = json!({ "name": tool, "arguments": args });
+        let (_, b) = h.rpc(t, "tools/call", params).await;
+        assert_eq!(b["error"]["code"], -32003, "{b}");
+    }
+    assert_eq!(h.admin("GET", "/api/layout", None).await.1["rev"], 0);
 }
 
 // --- the activity log ------------------------------------------------------------------

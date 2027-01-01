@@ -1,43 +1,74 @@
-//! The seam for the `layout.set` change kind: where a module that keeps the
-//! app's layout document plugs in. Nothing here works yet, by design: while
-//! [`available`] is false the kind is neither advertised nor accepted.
-//!
-//! To connect `crate::layout`:
-//!
-//! 1. `available` returns true.
-//! 2. `current` returns the household's current revision, from
-//!    `layout::get(household)`. Records name revisions, not documents.
-//! 3. `set` calls `layout::set(actor, doc)`; its error becomes a
-//!    [`super::refused`] carrying the validation message.
-//! 4. `revert` calls `layout::revert(actor, rev)`. It is asked for revision 0
-//!    when there was no document before the change.
+//! `layout.set`: the change kind over [`crate::layout`], which validates a
+//! document, keeps its revisions and names who made each.
 //!
 //! Scopes, the daily limit, the change record, undo and the activity log come
-//! from `super::changes`. The change is not destructive: the module keeps its
-//! revisions, and an undo is one call.
+//! from [`super::changes`]. The change is not destructive: the module keeps
+//! the revision before it, and an undo is one call.
+//!
+//! A record holds the document on both sides of the change, and an undo
+//! compares documents: after the later of two changes is undone, the earlier
+//! one can be too, although the revision number has moved on.
 
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use super::store::Actor;
 use super::{Fail, refused};
 use crate::AppState;
+use crate::layout::{self, Current, Error};
 
-pub fn available() -> bool {
-    false
+impl From<Error> for Fail {
+    fn from(e: Error) -> Fail {
+        match e {
+            Error::Db(e) => {
+                tracing::error!(event = "agents", error = %e, "layout store failed");
+                Fail::Internal
+            }
+            e => refused(e.code(), e.to_string()),
+        }
+    }
 }
 
-fn missing() -> Fail {
-    refused("kind_unavailable", "This server has no layout document.")
+fn who(actor: &Actor) -> layout::Actor {
+    match actor {
+        Actor::Agent { name, .. } => layout::Actor::Agent(name.clone()),
+        Actor::Admin { id, .. } => layout::Actor::Member(id.clone()),
+    }
 }
 
-pub async fn current(_st: &AppState) -> Result<u64, Fail> {
-    Err(missing())
+/// The state before and after setting `doc`, which is judged here, before
+/// anything is recorded. The new revision has no number yet.
+pub async fn plan(st: &AppState, doc: &Value) -> Result<(Value, Value), Fail> {
+    let doc = layout::normalize(doc)?;
+    let now = layout::get(&st.auth.pool).await?;
+    Ok((json!(now), json!({ "rev": null, "doc": doc })))
 }
 
-pub async fn set(_st: &AppState, _actor: &Actor, _doc: &Value) -> Result<u64, Fail> {
-    Err(missing())
+/// Carry out a plan. Refused when someone changed the layout since it was
+/// made, so the record's `before` is what the change really replaced.
+pub async fn set(
+    st: &AppState,
+    actor: &Actor,
+    before: &Value,
+    after: &Value,
+) -> Result<Value, Fail> {
+    let doc = &after["doc"];
+    let from = before["rev"].as_i64();
+    let rev = layout::set_from(&st.auth.pool, &who(actor), doc, from).await?;
+    Ok(json!({ "rev": rev, "doc": doc }))
 }
 
-pub async fn revert(_st: &AppState, _actor: &Actor, _rev: u64) -> Result<u64, Fail> {
-    Err(missing())
+/// Put back the document before the change, unless the layout is no longer
+/// what the change made it.
+pub async fn revert(
+    st: &AppState,
+    actor: &Actor,
+    before: &Value,
+    after: &Value,
+) -> Result<(), Fail> {
+    let Current { rev, doc } = layout::get(&st.auth.pool).await?;
+    if doc != after["doc"] {
+        return Err(Error::Moved.into());
+    }
+    layout::set_from(&st.auth.pool, &who(actor), &before["doc"], Some(rev)).await?;
+    Ok(())
 }

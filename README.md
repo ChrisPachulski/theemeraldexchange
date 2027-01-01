@@ -489,6 +489,25 @@ and telemetry. `USE_MEDIA_CORE=1` enables the library and transcoding proxies.
 [Origin checks](crates/auth/src/csrf.rs) distinguish browser credentials,
 device pairing and playback URLs.
 
+## Build a client or a server that speaks Emerald
+
+The part of the API that other programs can rely on is a versioned contract.
+
+- **[spec/SPEC.md](spec/SPEC.md)** has the rules: versions, capabilities, and
+  what the levels Core, Live and Agent mean. Core is stable. Live has no checks
+  yet and Agent is provisional.
+- **[spec/openapi.yaml](spec/openapi.yaml)** describes every Core request and
+  answer. Generate a client from it, or validate against it.
+- **[crates/conformance](crates/conformance)** checks any server over HTTP and
+  prints pass or fail per check, with the section it proves.
+
+```bash
+cargo run -p emerald-conformance -- --base http://localhost:3001 --token "$TOKEN"
+```
+
+`TOKEN` is a [device token](spec/SPEC.md#53-signing-in). This repository's own
+gateway has to pass the same checks in `cargo test -p emerald-conformance`.
+
 ## Full-stack development
 
 Start each service from the repository root in its own terminal. Set

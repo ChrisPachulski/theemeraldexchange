@@ -383,3 +383,17 @@ async fn clients_are_told_the_server_has_layouts() {
     let r = h.call("GET", "/api/limits", &h.alice, None).await;
     assert_eq!(body(&r)["layout"], true);
 }
+
+#[tokio::test]
+async fn a_set_from_an_older_revision_changes_nothing() {
+    let h = house().await;
+    let pool = &h.st.auth.pool;
+    let agent = Actor::Agent("a".into());
+    let (one, two) = (titled("One"), titled("Two"));
+    assert_eq!(set_from(pool, &agent, &one, Some(0)).await.unwrap(), 1);
+    let late = set_from(pool, &agent, &two, Some(0)).await;
+    assert_eq!(late.unwrap_err().code(), "changed_since");
+    let now = get(pool).await.unwrap();
+    assert_eq!((now.rev, now.doc), (1, one));
+    assert_eq!(set_from(pool, &agent, &two, Some(1)).await.unwrap(), 2);
+}

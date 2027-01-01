@@ -18,7 +18,9 @@ const MAX_REPLY: usize = 8 * 1024 * 1024;
 const MAX_QUERY_CHARS: usize = 200;
 
 pub fn routes(app: &AppState) -> Router {
-    let mut r = crate::arr::grabs::router().merge(crate::proxy::iptv::router(app));
+    let mut r = crate::arr::grabs::router()
+        .merge(crate::proxy::iptv::router(app))
+        .merge(crate::layout::router());
     if app.config.use_media_core {
         r = r.merge(crate::proxy::media::router());
     }
@@ -148,6 +150,11 @@ pub async fn list_live_channels(
         return Err(refused("live_unavailable", "This server has no live TV."));
     }
     ask(st, agent, &format!("/api/iptv/live{page}")).await
+}
+
+/// `{ rev, doc }`; revision 0 is the apps' own arrangement.
+pub async fn get_layout(st: &AgentState, agent: &Agent) -> Result<Value, Fail> {
+    ask(st, agent, "/api/layout").await
 }
 
 /// The household's download feed in the agent's terms: no account ids, and

@@ -36,16 +36,18 @@ enum Tool {
     GetTitle,
     ListLiveChannels,
     ListRecentActivity,
+    GetLayout,
     ProposeChange,
     ListChanges,
     UndoChange,
 }
 
-const TOOLS: [Tool; 7] = [
+const TOOLS: [Tool; 8] = [
     Tool::SearchLibrary,
     Tool::GetTitle,
     Tool::ListLiveChannels,
     Tool::ListRecentActivity,
+    Tool::GetLayout,
     Tool::ProposeChange,
     Tool::ListChanges,
     Tool::UndoChange,
@@ -67,6 +69,7 @@ impl Tool {
             Tool::GetTitle => "get_title",
             Tool::ListLiveChannels => "list_live_channels",
             Tool::ListRecentActivity => "list_recent_activity",
+            Tool::GetLayout => "get_layout",
             Tool::ProposeChange => "propose_change",
             Tool::ListChanges => "list_changes",
             Tool::UndoChange => "undo_change",
@@ -79,6 +82,7 @@ impl Tool {
                 agent.token.has(Scope::LibraryRead)
             }
             Tool::ListLiveChannels => agent.token.has(Scope::LiveRead),
+            Tool::GetLayout => agent.token.has(Scope::LayoutRead),
             Tool::ProposeChange | Tool::UndoChange => !writable(agent).is_empty(),
             Tool::ListChanges => !visible(agent).is_empty(),
         }
@@ -109,6 +113,11 @@ impl Tool {
             Tool::ListRecentActivity => (
                 "List what was recently requested and downloaded for the library, newest first.".to_string(),
                 json!({ "limit": limit(200) }),
+                json!([]),
+            ),
+            Tool::GetLayout => (
+                "Get the layout of the household's apps: which tabs and rows show, in what order, and the accent color. What is not listed keeps the app's default. rev counts the changes.".to_string(),
+                json!({}),
                 json!([]),
             ),
             Tool::ProposeChange => {
@@ -152,6 +161,7 @@ impl Tool {
             Tool::GetTitle => read::get_title(st, agent, &args).await,
             Tool::ListLiveChannels => read::list_live_channels(st, agent, &args).await,
             Tool::ListRecentActivity => read::list_recent_activity(st, agent, &args).await,
+            Tool::GetLayout => read::get_layout(st, agent).await,
             Tool::ProposeChange => propose_change(st, agent, args).await,
             Tool::ListChanges => list_changes(st, agent, &args).await,
             Tool::UndoChange => undo_change(st, agent, &args).await,

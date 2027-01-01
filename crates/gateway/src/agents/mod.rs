@@ -6,7 +6,7 @@
 //! - `mcp`: POST /api/mcp, the JSON-RPC endpoint and its tools.
 //! - `read`: the read tools, answered by the gateway's own routes.
 //! - `changes`: the change kinds, each with an apply and a revert.
-//! - `layout_seam`: where a layout module plugs in as `layout.set`.
+//! - `layout_seam`: the `layout.set` kind, over `crate::layout`.
 //!
 //! An agent acts for the admin who made its token and never outlives them:
 //! every call checks that they are still an admin. It holds no session, so

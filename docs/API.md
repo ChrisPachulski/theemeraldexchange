@@ -9,6 +9,8 @@
 This reference covers the v0.11.0 [gateway](../crates/gateway/src/app.rs) and
 [authentication routes](../crates/auth/src/lib.rs). Tables use `:id` for a path
 parameter. Availability depends on the server's features and the caller's role.
+Programs outside this repository should rely only on the routes in the
+[Emerald contract](../spec/CONTRACT.md).
 
 | Task | Routes and guidance |
 |---|---|
@@ -892,7 +894,7 @@ also set `ALLOW_EXTERNAL_RANKING=1`. Otherwise the gateway requires TMDB
 Every provider receives the same request content.
 
 In v0.11.0, the server filters library titles, rejections, likes, dislikes
-and recent suggestions locally. Anthropic receives only public candidates,
+and recent suggestions locally. The provider receives only public candidates,
 release years and approximate genre preferences. In v0.10.0 external ranking
 could send the library and rejection lists, likes and recent titles to
 Anthropic, but did not send all dislikes. TMDB and other configured lookups
@@ -1095,22 +1097,26 @@ The endpoint speaks MCP revisions `2025-11-25`, `2025-06-18` and
 | `get_title` | `library:read` | `type`, `id` |
 | `list_recent_activity` | `library:read` | `limit` |
 | `list_live_channels` | `live:read` | `query`, `limit`, `offset` |
+| `get_layout` | `layout:read` | none |
 | `propose_change` | the kind's write scope | `kind`, `params` |
 | `list_changes` | the kind's read or write scope | `status`, `limit` |
 | `undo_change` | the kind's write scope | `id` of a change this token made |
 
 `tools/list` leaves out the tools a token may not use. Calling one anyway is
-JSON-RPC error `-32003`. The scopes `layout:read`, `layout:write` and
-`live:write` can be granted, but no tool uses them yet.
+JSON-RPC error `-32003`. The scope `live:write` can be granted, but no tool
+uses it yet.
 
 | Change kind | Scope | Applied | Effect |
 |---|---|---|---|
 | `suggestions.hide` | `library:write` | at once | Never suggest a title to the household. Params are `type` (`movie` or `tv`), `tmdbId` and an optional `title`. |
 | `suggestions.unhide` | `library:write` | after an admin approves | Allow a hidden title again. Refused while a member dislikes it. |
+| `layout.set` | `layout:write` | at once | Replace the [app layout](#apilayout). Params are `doc`, the whole document. A refusal has the layout's own error code. `before` and `after` hold `{ rev, doc }`. |
 
 A change record holds `actor`, `createdAt`, `before`, `after` and a `status`
 of `pending`, `applied`, `rejected`, `undone` or `failed`. Proposals count
-toward the daily limit, whatever becomes of them. Undoing is free.
+toward the daily limit, whatever becomes of them, except a `layout.set` whose
+document is not valid. Undoing is free. Undoing a `layout.set` is refused with
+`changed_since` when the layout is no longer what the change made it.
 
 </details>
 

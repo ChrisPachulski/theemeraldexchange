@@ -112,6 +112,8 @@ pub enum Error {
     AccountHidden,
     #[error("revision {0} does not exist or is no longer kept")]
     NoSuchRevision(i64),
+    #[error("the layout has been changed since")]
+    Moved,
     #[error(transparent)]
     Db(#[from] sqlx::Error),
 }
@@ -125,6 +127,7 @@ impl Error {
             Error::Invalid(_) => "invalid_layout",
             Error::AccountHidden => "account_tab_hidden",
             Error::NoSuchRevision(_) => "revision_not_found",
+            Error::Moved => "changed_since",
             Error::Db(_) => "internal",
         }
     }
@@ -136,6 +139,7 @@ impl IntoResponse for Error {
             Error::Db(e) => return auth::Error::from(e).into_response(),
             Error::TooLarge => StatusCode::PAYLOAD_TOO_LARGE,
             Error::NoSuchRevision(_) => StatusCode::NOT_FOUND,
+            Error::Moved => StatusCode::CONFLICT,
             _ => StatusCode::BAD_REQUEST,
         };
         let body = json!({ "error": self.code(), "message": self.to_string() });
@@ -301,8 +305,23 @@ pub async fn get(pool: &SqlitePool) -> Result<Current, Error> {
     })
 }
 
+/// `doc` as it would be stored, when it is valid.
+pub fn normalize(doc: &Value) -> Result<Value, Error> {
+    parse_stored(&validate(doc)?)
+}
+
 /// Validate `doc` and make it the current layout; returns its revision.
 pub async fn set(pool: &SqlitePool, actor: &Actor, doc: &Value) -> Result<i64, Error> {
+    set_from(pool, actor, doc, None).await
+}
+
+/// [`set`], but only while the current revision is `from`, when given.
+pub async fn set_from(
+    pool: &SqlitePool,
+    actor: &Actor,
+    doc: &Value,
+    from: Option<i64>,
+) -> Result<i64, Error> {
     let text = validate(doc)?;
     let (kind, who) = match actor {
         Actor::Member(sub) => ("member", sub),
@@ -322,6 +341,9 @@ pub async fn set(pool: &SqlitePool, actor: &Actor, doc: &Value) -> Result<i64, E
     .bind(auth::now_iso())
     .fetch_one(&mut *tx)
     .await?;
+    if from.is_some_and(|from| rev != from + 1) {
+        return Err(Error::Moved); // and the insert is rolled back
+    }
     sqlx::query("DELETE FROM layout_revisions WHERE rev <= ?")
         .bind(rev - KEEP)
         .execute(&mut *tx)

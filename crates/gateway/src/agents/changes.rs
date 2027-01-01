@@ -62,16 +62,9 @@ fn title(params: &Value) -> Result<Title, Fail> {
 impl Kind {
     const ALL: [Kind; 3] = [Kind::Hide, Kind::Unhide, Kind::LayoutSet];
 
-    /// The kinds this server can carry out and `may` allows.
+    /// The kinds `may` allows.
     pub fn offered(may: impl Fn(Kind) -> bool) -> Vec<Kind> {
-        Kind::ALL
-            .into_iter()
-            .filter(|k| k.available() && may(*k))
-            .collect()
-    }
-
-    fn available(self) -> bool {
-        self != Kind::LayoutSet || layout_seam::available()
+        Kind::ALL.into_iter().filter(|k| may(*k)).collect()
     }
 
     pub fn read_scope(self) -> Scope {
@@ -103,7 +96,7 @@ impl Kind {
                 "suggestions.unhide: allow a hidden title to be suggested again. Waits for an admin. params: {\"type\": \"movie\"|\"tv\", \"tmdbId\": number}"
             }
             Kind::LayoutSet => {
-                "layout.set: replace the app's layout document. Applied at once. params: {\"doc\": object}"
+                "layout.set: replace the apps' layout document, the whole of it: start from what get_layout returns. Applied at once. params: {\"doc\": {\"schema\": 1, \"tabs\"?: [{\"id\", \"visible\"?}], \"home\"|\"movies\"|\"tv\"?: {\"rows\": [{\"id\", \"visible\"?, \"title\"?}]}, \"theme\"?: {\"accent\"}}}"
             }
         }
     }
@@ -123,8 +116,7 @@ impl Kind {
     /// Whether the change may happen now, and the state before and after it.
     async fn plan(self, st: &AppState, params: &Value) -> Result<(Value, Value), Fail> {
         if self == Kind::LayoutSet {
-            let rev = layout_seam::current(st).await?;
-            return Ok((json!({ "rev": rev }), json!({ "rev": null })));
+            return layout_seam::plan(st, &params["doc"]).await;
         }
         let t = title(params)?;
         let vetoes = st.stores.rejections.get().await?;
@@ -152,10 +144,7 @@ impl Kind {
                 set_hidden(st, by, title(&c.params)?, self == Kind::Hide).await?;
                 Ok(c.after.clone())
             }
-            Kind::LayoutSet => {
-                let rev = layout_seam::set(st, &c.actor, &c.params["doc"]).await?;
-                Ok(json!({ "rev": rev }))
-            }
+            Kind::LayoutSet => layout_seam::set(st, &c.actor, &c.before, &c.after).await,
         }
     }
 
@@ -174,16 +163,7 @@ impl Kind {
                 t.name = c.before["title"].as_str().unwrap_or_default().to_string();
                 set_hidden(st, by, t, true).await
             }
-            Kind::LayoutSet => {
-                if c.after["rev"].as_u64() != Some(layout_seam::current(st).await?) {
-                    return Err(refused(
-                        "changed_since",
-                        "The layout has changed since; undo the later change first.",
-                    ));
-                }
-                let rev = c.before["rev"].as_u64().unwrap_or_default();
-                layout_seam::revert(st, actor, rev).await.map(|_| ())
-            }
+            Kind::LayoutSet => layout_seam::revert(st, actor, &c.before, &c.after).await,
         }
     }
 }
@@ -315,12 +295,6 @@ pub async fn propose(
     kind: Kind,
     params: Value,
 ) -> Result<Change, Fail> {
-    if !kind.available() {
-        return Err(refused(
-            "kind_unavailable",
-            "This server does not offer that kind of change.",
-        ));
-    }
     let params = kind.read_params(&params)?;
     let agent = agent.clone();
     alone(st, move |st| async move {
