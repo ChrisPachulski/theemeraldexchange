@@ -434,7 +434,7 @@ async fn limits_flags_follow_the_config() {
             "youtubeEnabled": false, "sonarrEnabled": false, "radarrEnabled": false,
             "sabEnabled": false, "accountDeletionEnabled": true, "dvrEnabled": false,
             "themeMusicEnabled": false, "plainSearchEnabled": false,
-            "momentsEnabled": false, "layout": true,
+            "momentsEnabled": false, "layout": true, "agents": true,
         })
     );
     // Music and YouTube need the media proxy too.

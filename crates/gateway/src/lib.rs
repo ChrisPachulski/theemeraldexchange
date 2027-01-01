@@ -5,6 +5,7 @@
 
 pub mod account;
 pub mod activity;
+pub mod agents;
 pub mod app;
 pub mod arr;
 pub mod backup;

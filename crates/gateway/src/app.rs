@@ -52,6 +52,7 @@ pub fn router(state: AppState) -> Router {
         .merge(crate::moments::router())
         .merge(crate::layout::router())
         .merge(crate::usage::router())
+        .merge(crate::agents::router(&state))
         .merge(crate::updates::router())
         .merge(crate::account::router())
         .merge(crate::plex::router())
@@ -517,6 +518,8 @@ async fn limits(State(st): State<AppState>, headers: HeaderMap) -> Response {
         plain_search_enabled: bool,
         moments_enabled: bool,
         layout: bool,
+        /// Agent tokens and /api/mcp (see [`crate::agents`]).
+        agents: bool,
         /// Left out unless switched on.
         #[serde(skip_serializing_if = "std::ops::Not::not")]
         room_correction: bool,
@@ -558,6 +561,7 @@ async fn limits(State(st): State<AppState>, headers: HeaderMap) -> Response {
         plain_search_enabled: c.plain_search_enabled(),
         moments_enabled: c.moments_enabled(),
         layout: true,
+        agents: true,
         room_correction: c.room_correction(),
         external_ranking_enabled: c.external_ranking_enabled(),
     })
