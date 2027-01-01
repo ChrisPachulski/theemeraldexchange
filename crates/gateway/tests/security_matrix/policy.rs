@@ -689,6 +689,29 @@ pub fn rows() -> Vec<Row> {
         row(Edge, "GET", "/api/usage/log", Admin, "raw usage events"),
         row(
             Edge,
+            "PUT",
+            "/api/layout",
+            Admin,
+            "rearranges every app in the household",
+        )
+        .body(json!({"schema": 1})),
+        row(
+            Edge,
+            "GET",
+            "/api/layout/history",
+            Admin,
+            "who changed the apps' layout, and when",
+        ),
+        row(
+            Edge,
+            "POST",
+            "/api/layout/revert",
+            Admin,
+            "puts an earlier layout back",
+        )
+        .body(json!({"rev": 0})),
+        row(
+            Edge,
             "GET",
             "/api/recommender/metrics",
             Admin,
@@ -744,6 +767,13 @@ pub fn rows() -> Vec<Row> {
 
     // ---- discovery: metadata every member browses -------------------------------------
     v.extend([
+        row(
+            Edge,
+            "GET",
+            "/api/layout",
+            Member,
+            "how the apps arrange their tabs and rows",
+        ),
         row(
             Edge,
             "GET",

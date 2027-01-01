@@ -13,6 +13,7 @@ pub mod config;
 pub mod fuzz_api;
 pub mod ingress;
 pub mod jsonl;
+pub mod layout;
 pub mod media_token;
 pub mod moments;
 pub mod parental;
