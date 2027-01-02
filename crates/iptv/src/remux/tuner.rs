@@ -824,6 +824,7 @@ impl Remux {
                 child: n,
                 ctl: tx,
                 picture: None,
+                others: Vec::new(),
             },
         );
         let reader = hub.reader(Join::Within(BACKLOG), false);
