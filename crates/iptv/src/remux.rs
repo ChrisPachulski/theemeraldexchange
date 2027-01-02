@@ -410,6 +410,8 @@ struct Session {
     ctl: UnboundedSender<Sig>,
     /// What a tuner session is making, once it is.
     picture: Option<tuner::Picture>,
+    /// The channel's other feeds, where a stalled one hands over.
+    others: Vec<String>,
 }
 
 #[derive(Default)]
@@ -827,6 +829,28 @@ impl Remux {
         self.0.dead.is_dead(stream_id)
     }
 
+    /// Name the channel's other feeds for a session just started.
+    pub fn set_others(&self, session_id: &str, others: Vec<String>) {
+        if let Some(s) = self.0.inner.lock().unwrap().sessions.get_mut(session_id) {
+            s.others = others;
+        }
+    }
+
+    /// Whether the channel has another feed that has not lately failed. Then a
+    /// feed that stops giving the programme is left at once: of 14 redials of a
+    /// stalled feed (2026-12-29 to 2027-01-01) three got nothing in 18 s, and
+    /// most of the others stalled again.
+    fn has_other(&self, session_id: &str) -> bool {
+        let others = {
+            let inner = self.0.inner.lock().unwrap();
+            inner.sessions.get(session_id).map(|s| s.others.clone())
+        };
+        others.is_some_and(|o| {
+            o.iter()
+                .any(|f| !self.0.dead.is_failing(f) && !self.0.dead.is_dead(f))
+        })
+    }
+
     /// See [`DeadFeeds::healthy_first`].
     pub fn healthy_first<'a>(&self, feeds: impl Iterator<Item = &'a str>) -> Vec<&'a str> {
         self.0.dead.healthy_first(feeds)
@@ -1019,6 +1043,7 @@ impl Remux {
                         child: id,
                         ctl: tx,
                         picture: None,
+                        others: Vec::new(),
                     },
                 );
                 drop(inner);
@@ -1476,12 +1501,9 @@ async fn supervise(
                                     }
                                     stall = Some(Instant::now() + t.stall);
                                     // One silent clip over and over: segments keep
-                                    // coming, so no stall would ever end this. Once
-                                    // per feed for a while: when its siblings are no
-                                    // better, or it has none, it is left alone.
+                                    // coming, so no stall would ever end this.
                                     if probe.plays(true) == Some(None)
-                                        && !crate::tuner::is_tuner_stream(&plan.stream_id)
-                                        && !sh.dead.is_failing(&plan.stream_id)
+                                        && remux.has_other(&plan.session_id)
                                         && repeats::stuck(&plan).await
                                     {
                                         looping = true;
@@ -1517,7 +1539,9 @@ async fn supervise(
                         // stall. Preserve the signed segments the player is still
                         // reading through one same-feed retry. An inherited playlist
                         // must never qualify the next short-lived child for a retry.
+                        // With another feed to go to, there is no retry.
                         relaunch = stall.is_some() && probe.saw_output
+                            && !remux.has_other(&plan.session_id)
                             && (dialed.elapsed() >= t.relaunch_floor
                                 || (initial_launch && if plan.patient {
                                     crate::remux_map::manifest_ready(

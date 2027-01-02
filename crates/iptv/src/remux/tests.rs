@@ -810,6 +810,7 @@ const PICTURE_USED: &str = "echo '  Stream #0:0 -> #0:0 (copy)' >&2\n";
 async fn a_feed_stuck_on_one_silent_clip_gives_way_to_its_sibling() {
     let r = r(&clip_on_repeat(PICTURE, PICTURE_USED, LIVE));
     let s = r.start("80", "plex:test").unwrap();
+    r.remux.set_others(&s.session_id, vec!["81".into()]);
     r.gone(&s.session_id).await;
     assert_eq!(r.fake.argvs().len(), 1, "no relaunch on the same feed");
     assert_eq!(
@@ -822,15 +823,11 @@ async fn a_feed_stuck_on_one_silent_clip_gives_way_to_its_sibling() {
 #[tokio::test]
 async fn a_stuck_feed_is_left_alone_when_its_siblings_failed_too() {
     let r = r(&clip_on_repeat(PICTURE, PICTURE_USED, "exit 1\n"));
-    r.dead.fail("80");
     r.dead.fail("81");
     let s = r.start("80", "plex:test").unwrap();
+    r.remux.set_others(&s.session_id, vec!["81".into()]);
     r.gone(&s.session_id).await;
-    // Ended for the clip, it would be the later failure of the two.
-    assert_eq!(
-        r.remux.healthy_first(["81", "80"].into_iter()),
-        ["80", "81"]
-    );
+    assert!(!r.dead.is_failing("80"));
 }
 
 #[tokio::test]
@@ -843,6 +840,7 @@ async fn repeating_segments_with_sound_are_not_a_stuck_feed() {
         "exit 1\n",
     ));
     let s = r.start("82", "plex:test").unwrap();
+    r.remux.set_others(&s.session_id, vec!["83".into()]);
     r.gone(&s.session_id).await;
     assert!(!r.dead.is_failing("82"));
 }
