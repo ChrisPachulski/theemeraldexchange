@@ -253,6 +253,14 @@ fn init_telemetry() -> Option<sentry::ClientInitGuard> {
     let mut options = sentry::ClientOptions::default();
     options.release = Some(env!("CARGO_PKG_VERSION").into());
     options.send_default_pii = false;
+    // Events and breadcrumbs carry log lines, so they pass the contract scrubber
+    // (§15.3) as the gateway's do; one that cannot be scrubbed is dropped.
+    options.before_send = Some(std::sync::Arc::new(
+        |e: sentry::protocol::Event<'static>| emerald_contracts::telemetry::scrub_item(&e),
+    ));
+    options.before_breadcrumb = Some(std::sync::Arc::new(|b: sentry::protocol::Breadcrumb| {
+        emerald_contracts::telemetry::scrub_item(&b)
+    }));
     Some(sentry::init((dsn, options)))
 }
 
