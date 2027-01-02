@@ -676,7 +676,9 @@ you touched with rustfmt and Clippy or TypeScript and ESLint.
   from `git archive HEAD`, your private `.env.production` and the resolver
   binary. It refuses tracked edits by default. Even `--allow-dirty` ships the
   committed code. It pulls all five CI images by `:sha-<full commit>`,
-  retags them for Compose, recreates the stack and verifies it.
+  retags them for Compose, recreates the stack and verifies it. Just before
+  that it saves the outgoing live TV log as `logs/iptv/<stamp>.log.gz` (UTC
+  stamp, last 60 kept). Read one on the NAS with `zcat`.
 - **Selected images** — [deploy-image.sh](scripts/deploy-image.sh) builds
   `linux/amd64` images from the workstation's local build context and sends
   them over SSH. Local edits can ship under HEAD's release ID. Use a clean

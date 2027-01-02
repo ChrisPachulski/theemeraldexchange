@@ -705,6 +705,21 @@ done
 NAS
 fi
 
+# Docker deletes a container's log with the container, so every deploy used to
+# erase the live TV log and a bad night could not be traced afterwards. Keep it
+# first, readable by root only. Losing it never fails a deploy.
+echo "→ Keeping the live TV log"
+remote_stack <<'NAS' || echo '[deploy] WARN: could not keep the live TV log' >&2
+set -o pipefail
+umask 077
+containers=$(docker ps -a --format '{{.Names}}')
+if grep -qx exchange-iptv <<< "$containers"; then
+  mkdir -p logs/iptv
+  docker logs exchange-iptv 2>&1 | gzip > "logs/iptv/$stamp.log.gz"
+  printf '%s\n' logs/iptv/*.log.gz | sort -r | sed '1,60d' | while read -r old; do rm -f "$old"; done
+fi
+NAS
+
 echo "→ Recreating containers from guarded-build images (--no-build)"
 cutover=1
 ssh "$NAS" "cd '$APPDATA' && EEX_RELEASE=$DEPLOY_SHA_SHORT docker compose up -d --no-build"
