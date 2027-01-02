@@ -85,6 +85,12 @@ describe('an ordinary deploy', () => {
     expect(r.log).not.toContain(`rm -f /boot/config/plugins/dynamix/${WATCHDOG}`)
   })
 
+  it('keeps the live TV log before it replaces the container that holds it', () => {
+    const kept = r.log.indexOf('docker logs exchange-iptv')
+    expect(kept).toBeGreaterThan(-1)
+    expect(r.log.indexOf('docker compose up -d --no-build')).toBeGreaterThan(kept)
+  })
+
   it('routes the NAS fallback through the guard and recovers when a guarded build fails', () => {
     const r = deploy('guarded', '', { guarded: true })
     expect(r.code).toBe(42)

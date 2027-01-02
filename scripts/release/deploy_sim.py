@@ -27,6 +27,7 @@ Exit:  0 the script told the truth in every scenario · 1 it did not · 2 usage
 from __future__ import annotations
 
 import argparse
+import gzip
 import json
 import os
 import re
@@ -39,7 +40,7 @@ from pathlib import Path
 
 SERVICES = ("backend", "recommender", "media-core", "iptv", "transcoder")
 OVERLAY = "docker-compose.self-healing.yml"
-SUCCESSES = ("happy", "first-deploy", "self-heal", "no-tunnel", "version-spaced", "version-retry")
+SUCCESSES = ("happy", "first-deploy", "self-heal", "no-tunnel", "version-spaced", "version-retry", "log-lost")
 SAFE_ABORTS = ("compose-gone", "invalid-config", "pull-fails", "snapshot-fails")
 RECOVERIES = ("copy-fails", "candidate-lost", "tag-fails", "up-fails", "tunnel-stuck", "stale-tunnel", "public-down",
               "new-unhealthy", "stale-release", "version-missing", "version-null", "version-blank",
@@ -214,6 +215,9 @@ case "$1" in
   ps)
     for svc in $services; do [ ! -e "$S/live-$svc" ] || echo "exchange-$svc"; done
     if [ -s "$S/tunnel" ]; then echo exchange-cloudflared; fi ;;
+  logs)
+    [ "$sc" = log-lost ] && fault 21
+    cat "$S/live-${last#exchange-}" ;;
   inspect)
     svc=${last#exchange-}
     case "$*" in
@@ -459,7 +463,11 @@ def run_scenario(repo: Path, shipped: str, scenario: str, work: Path, historical
     success = scenario in SUCCESSES
     if (rc == 0) != success or rc == 124:
         problems.append(f"unexpected exit {rc}")
-    if (not success or scenario == "version-retry") and not has("injected"):
+    # Judge the log copy only in a script that says it makes one: the replay
+    # also runs this on origin/main, which a PR cannot change. That ours does is
+    # held by tests/contracts/selfHealingOverlay.contract.test.ts.
+    keeps_log = "Keeping the live TV log" in out
+    if (not success or scenario == "version-retry" or (scenario == "log-lost" and keeps_log)) and not has("injected"):
         problems.append("fault was never reached")
     if not success and ("Deployed commit" in out or "release-verified" in out):
         problems.append("claimed a successful release")
@@ -500,6 +508,13 @@ def run_scenario(repo: Path, shipped: str, scenario: str, work: Path, historical
                 problems.append("overlay missing or obsolete watchdog still installed")
             if scenario not in ("self-heal", "no-tunnel") and not watchdog.exists():
                 problems.append("watchdog absent")
+            if scenario == "happy" and keeps_log:
+                # The outgoing container's log, taken before it was replaced.
+                kept = list((app / "logs/iptv").glob("*.log.gz"))
+                if [gzip.decompress(f.read_bytes()).decode().strip() for f in kept] != ["old-iptv"]:
+                    problems.append("did not keep the replaced container's live TV log")
+                elif kept[0].stat().st_mode & 0o077:
+                    problems.append("kept live TV log is readable by other users")
         elif unrecovered:
             if "ROLLBACK FAILED" not in out or "re-verified HEALTHY" in out:
                 problems.append("did not report failed recovery")
