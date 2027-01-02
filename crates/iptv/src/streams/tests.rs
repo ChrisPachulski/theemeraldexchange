@@ -2218,15 +2218,15 @@ async fn pass_to(at: Instant) {
 
 /// 2026-12-17 21:23Z: "US: MGM+ Drive In" stalled, its in-place retry got no
 /// video, and every later dial went back to it for 70 s. Its twin stood by.
+/// 2027-01-01: one such retry still cost 18 s. With a twin there is none.
 #[tokio::test]
-async fn a_feed_that_stalls_and_does_not_come_back_hands_over_to_its_sibling() {
+async fn a_feed_that_stalls_hands_over_to_its_sibling_without_a_retry() {
     capture_logs();
     let (t, fake) = remux_setup(&format!(
         "{SEGS}case \"$*\" in */10.ts*) echo 'Output #0, hls' >&2\n\
          echo \"Opening 'seg_00004.ts' for writing\" >&2;; esac\n{LIVE}"
     ))
     .await;
-    fake.again(LIVE);
     channel(&t.state.pool, 11, 2, "CNN HD", None, Some("cnn.us"), 1).await;
     let seq = |m: &str| -> i64 {
         m.lines()
@@ -2237,13 +2237,14 @@ async fn a_feed_that_stalls_and_does_not_come_back_hands_over_to_its_sibling() {
     assert_eq!(first.status, StatusCode::OK, "{}", first.text());
     stall_armed(1).await;
     pass(13).await;
-    until("the in-place retry", || fake.pids().len() == 2).await;
-    pass(19).await;
-    until("the retry to give up", || t.remux_session("10").is_none()).await;
+    until("the stall to end the session", || {
+        t.remux_session("10").is_none()
+    })
+    .await;
 
     let next = t.get(&manifest_uri("10", "plex:42")).await;
     assert_eq!(next.status, StatusCode::OK, "{}", next.text());
-    assert_eq!(dialed_feeds(&fake), ["10.ts", "10.ts", "11.ts"]);
+    assert_eq!(dialed_feeds(&fake), ["10.ts", "11.ts"]);
     // The player keeps one playlist: same URL, numbering goes on.
     assert!(
         seq(&next.text()) > seq(&first.text()) + 3,

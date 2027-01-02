@@ -188,6 +188,8 @@ impl LiveMap {
             // The cap deferred the dial: nothing was dialed, nothing recorded.
             return Ok(None);
         };
+        let others = o.feeds.iter().filter(|f| **f != dial).cloned().collect();
+        self.remux.set_others(&started.session_id, others);
         st.last_connect.insert(k.clone(), now);
         let entry = Entry {
             session_id: started.session_id,

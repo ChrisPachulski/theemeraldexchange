@@ -787,6 +787,64 @@ async fn only_the_feeds_own_failure_moves_it_behind_its_siblings() {
     }
 }
 
+/// Publishes nine segments whose sizes go round in threes, as ffmpeg cuts a
+/// six-second clip on repeat, from the given input tracks; then `end`.
+fn clip_on_repeat(tracks: &str, mapped: &str, end: &str) -> String {
+    format!(
+        r#"echo "Input #0, mpegts, from 'x':" >&2
+{tracks}{OUTPUT}echo 'Stream mapping:' >&2
+{mapped}printf '#EXTM3U\n' > index.m3u8
+for i in 0 1 2 3 4 5 6 7 8; do
+  head -c $((500 + i % 3 * 188)) /dev/zero > "seg_0000$i.ts"
+  printf '#EXTINF:2.0,\nseg_0000%s.ts\n' "$i" >> index.m3u8
+  echo "Opening 'seg_0000$((i + 1)).ts' for writing" >&2
+done
+{end}"#
+    )
+}
+
+const PICTURE: &str = "echo '  Stream #0:0[0x100]: Video: h264 (High)' >&2\n";
+const PICTURE_USED: &str = "echo '  Stream #0:0 -> #0:0 (copy)' >&2\n";
+
+#[tokio::test]
+async fn a_feed_stuck_on_one_silent_clip_gives_way_to_its_sibling() {
+    let r = r(&clip_on_repeat(PICTURE, PICTURE_USED, LIVE));
+    let s = r.start("80", "plex:test").unwrap();
+    r.remux.set_others(&s.session_id, vec!["81".into()]);
+    r.gone(&s.session_id).await;
+    assert_eq!(r.fake.argvs().len(), 1, "no relaunch on the same feed");
+    assert_eq!(
+        r.remux.healthy_first(["80", "81"].into_iter()),
+        ["81", "80"]
+    );
+    assert!(!r.dead.is_dead("80"), "it can still be dialed");
+}
+
+#[tokio::test]
+async fn a_stuck_feed_is_left_alone_when_its_siblings_failed_too() {
+    let r = r(&clip_on_repeat(PICTURE, PICTURE_USED, "exit 1\n"));
+    r.dead.fail("81");
+    let s = r.start("80", "plex:test").unwrap();
+    r.remux.set_others(&s.session_id, vec!["81".into()]);
+    r.gone(&s.session_id).await;
+    assert!(!r.dead.is_failing("80"));
+}
+
+#[tokio::test]
+async fn repeating_segments_with_sound_are_not_a_stuck_feed() {
+    let sound = "echo '  Stream #0:1[0x101]: Audio: aac (LC), 48000 Hz, stereo' >&2\n";
+    let used = "echo '  Stream #0:1 -> #0:1 (aac (native) -> aac (native))' >&2\n";
+    let r = r(&clip_on_repeat(
+        &format!("{PICTURE}{sound}"),
+        &format!("{PICTURE_USED}{used}"),
+        "exit 1\n",
+    ));
+    let s = r.start("82", "plex:test").unwrap();
+    r.remux.set_others(&s.session_id, vec!["83".into()]);
+    r.gone(&s.session_id).await;
+    assert!(!r.dead.is_failing("82"));
+}
+
 #[tokio::test]
 async fn a_muxer_that_stops_cutting_segments_is_relaunched_in_place() {
     let segs: String = (1..=3)

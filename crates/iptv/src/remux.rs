@@ -41,6 +41,7 @@ mod delivery;
 mod history;
 pub(crate) mod memory;
 mod picture;
+mod repeats;
 pub(crate) mod tuner;
 
 /// A channel seen serving non-H.264 video is re-encoded this long.
@@ -409,6 +410,8 @@ struct Session {
     ctl: UnboundedSender<Sig>,
     /// What a tuner session is making, once it is.
     picture: Option<tuner::Picture>,
+    /// The channel's other feeds, where a stalled one hands over.
+    others: Vec<String>,
 }
 
 #[derive(Default)]
@@ -826,6 +829,28 @@ impl Remux {
         self.0.dead.is_dead(stream_id)
     }
 
+    /// Name the channel's other feeds for a session just started.
+    pub fn set_others(&self, session_id: &str, others: Vec<String>) {
+        if let Some(s) = self.0.inner.lock().unwrap().sessions.get_mut(session_id) {
+            s.others = others;
+        }
+    }
+
+    /// Whether the channel has another feed that has not lately failed. Then a
+    /// feed that stops giving the programme is left at once: of 14 redials of a
+    /// stalled feed (2026-12-29 to 2027-01-01) three got nothing in 18 s, and
+    /// most of the others stalled again.
+    fn has_other(&self, session_id: &str) -> bool {
+        let others = {
+            let inner = self.0.inner.lock().unwrap();
+            inner.sessions.get(session_id).map(|s| s.others.clone())
+        };
+        others.is_some_and(|o| {
+            o.iter()
+                .any(|f| !self.0.dead.is_failing(f) && !self.0.dead.is_dead(f))
+        })
+    }
+
     /// See [`DeadFeeds::healthy_first`].
     pub fn healthy_first<'a>(&self, feeds: impl Iterator<Item = &'a str>) -> Vec<&'a str> {
         self.0.dead.healthy_first(feeds)
@@ -1018,6 +1043,7 @@ impl Remux {
                         child: id,
                         ctl: tx,
                         picture: None,
+                        others: Vec::new(),
                     },
                 );
                 drop(inner);
@@ -1320,6 +1346,7 @@ async fn supervise(
         // Closed segments still to check after a warning on a copy session.
         let mut output_checks = 0u8;
         let mut undecodable = false;
+        let mut looping = false;
         // A block, so the watchers' borrows of `plan` end before a relaunch edits it.
         let status = {
             let watch = picture::watch(&remux, &plan, !initial_launch, &static_picture);
@@ -1473,6 +1500,19 @@ async fn supervise(
                                         run.first_listed_ms = Some(spawned.elapsed().as_millis() as i64);
                                     }
                                     stall = Some(Instant::now() + t.stall);
+                                    // One silent clip over and over: segments keep
+                                    // coming, so no stall would ever end this.
+                                    if probe.plays(true) == Some(None)
+                                        && remux.has_other(&plan.session_id)
+                                        && repeats::stuck(&plan).await
+                                    {
+                                        looping = true;
+                                        run.outcome = "freeze";
+                                        kill(&plan, &mut child, "the feed repeats one clip without sound", false, spawned);
+                                        killed = true;
+                                        stall = None;
+                                        continue;
+                                    }
                                     // Opening segment N closed segment N-1.
                                     if output_checks > 0 && output_check.is_none()
                                         && let Some(closed) = opened_segment(line).and_then(|n| n.checked_sub(1))
@@ -1499,7 +1539,9 @@ async fn supervise(
                         // stall. Preserve the signed segments the player is still
                         // reading through one same-feed retry. An inherited playlist
                         // must never qualify the next short-lived child for a retry.
+                        // With another feed to go to, there is no retry.
                         relaunch = stall.is_some() && probe.saw_output
+                            && !remux.has_other(&plan.session_id)
                             && (dialed.elapsed() >= t.relaunch_floor
                                 || (initial_launch && if plan.patient {
                                     crate::remux_map::manifest_ready(
@@ -1648,9 +1690,11 @@ async fn supervise(
             } else {
                 if live {
                     // Before the session goes, so the next poll sees it. A stall
-                    // that ends the session, or a start with no segment, is the
-                    // feed's failure; our own stops and re-encodes are not.
-                    if run.outcome == "stall"
+                    // that ends the session, a clip on repeat, or a start with no
+                    // segment, is the feed's failure; our own stops and re-encodes
+                    // are not.
+                    if looping
+                        || run.outcome == "stall"
                         || (run.segments == 0 && matches!(run.outcome, "startup_timeout" | "error"))
                     {
                         sh.dead.fail(&plan.stream_id);
