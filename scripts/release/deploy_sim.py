@@ -463,7 +463,11 @@ def run_scenario(repo: Path, shipped: str, scenario: str, work: Path, historical
     success = scenario in SUCCESSES
     if (rc == 0) != success or rc == 124:
         problems.append(f"unexpected exit {rc}")
-    if (not success or scenario in ("version-retry", "log-lost")) and not has("injected"):
+    # Judge the log copy only in a script that says it makes one: the replay
+    # also runs this on origin/main, which a PR cannot change. That ours does is
+    # held by tests/contracts/selfHealingOverlay.contract.test.ts.
+    keeps_log = "Keeping the live TV log" in out
+    if (not success or scenario == "version-retry" or (scenario == "log-lost" and keeps_log)) and not has("injected"):
         problems.append("fault was never reached")
     if not success and ("Deployed commit" in out or "release-verified" in out):
         problems.append("claimed a successful release")
@@ -504,7 +508,7 @@ def run_scenario(repo: Path, shipped: str, scenario: str, work: Path, historical
                 problems.append("overlay missing or obsolete watchdog still installed")
             if scenario not in ("self-heal", "no-tunnel") and not watchdog.exists():
                 problems.append("watchdog absent")
-            if scenario == "happy":
+            if scenario == "happy" and keeps_log:
                 # The outgoing container's log, taken before it was replaced.
                 kept = list((app / "logs/iptv").glob("*.log.gz"))
                 if [gzip.decompress(f.read_bytes()).decode().strip() for f in kept] != ["old-iptv"]:
