@@ -109,6 +109,17 @@ pub fn scrub_value(value: &mut Value) {
     }
 }
 
+/// Scrub anything an error-reporting SDK hands to its `before_send` or
+/// `before_breadcrumb` hook: round-trip it through JSON and walk it with
+/// [`scrub_value`]. `None` when the item cannot make the round trip, so the
+/// caller drops it rather than send it raw.
+pub fn scrub_item<T: serde::Serialize + serde::de::DeserializeOwned>(item: &T) -> Option<T> {
+    let text = serde_json::to_string(item).ok()?;
+    let mut value: Value = serde_json::from_str(&text).ok()?;
+    scrub_value(&mut value);
+    serde_json::from_value(value).ok()
+}
+
 /// True if `key` contains any denylist substring (case-insensitive).
 pub fn matches_pii_key(key: &str) -> bool {
     let lower = key.to_lowercase();
@@ -132,6 +143,23 @@ fn redact_string(s: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn scrub_item_redacts_keys_and_strings_and_keeps_the_rest() {
+        let item = serde_json::json!({
+            "message": "play failed for t=abc.def.ghi",
+            "extra": { "password": "hunter2", "attempt": 3 }
+        });
+        let out = super::scrub_item(&item).expect("a JSON value makes the round trip");
+        assert_eq!(out["extra"]["password"], super::REDACTED);
+        assert_eq!(out["extra"]["attempt"], 3);
+        let mut expected = item.clone();
+        super::scrub_value(&mut expected);
+        assert_eq!(
+            out, expected,
+            "scrub_item is scrub_value over the item's JSON"
+        );
+    }
+
     use super::*;
     use serde_json::json;
 
