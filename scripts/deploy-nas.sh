@@ -220,10 +220,14 @@ esac
 # edits, no untracked scratch, no node_modules/target/.venv — so the rsyncs
 # below ship a reproducible payload identified by $DEPLOY_SHA.
 STAGE_DIR=$(mktemp -d "${TMPDIR:-/tmp}/eex-deploy-stage.XXXXXX")
-cleanup_stage() { rm -rf "$STAGE_DIR"; }
+cleanup_stage() { rm -rf "$STAGE_DIR" "$STAGE_DIR.tar"; }
 trap cleanup_stage EXIT
 echo "→ Staging payload from git archive ${DEPLOY_SHA_SHORT} (${STAGE_DIR})"
-git archive HEAD | tar -x -C "$STAGE_DIR"
+# Through a file, not a pipe: macOS tar quits at the end marker, and when git
+# was still writing its padding the deploy stopped with 141 (SIGPIPE).
+git archive -o "$STAGE_DIR.tar" HEAD
+tar -xf "$STAGE_DIR.tar" -C "$STAGE_DIR"
+rm -f "$STAGE_DIR.tar"
 
 # ── Stage the prebuilt eex-ytresolve binary into the build context ──────────
 # Our native YouTube resolver is built in its OWN repo's CI (never compiled on
