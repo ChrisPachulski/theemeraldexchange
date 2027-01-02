@@ -41,6 +41,7 @@ mod delivery;
 mod history;
 pub(crate) mod memory;
 mod picture;
+mod repeats;
 pub(crate) mod tuner;
 
 /// A channel seen serving non-H.264 video is re-encoded this long.
@@ -1320,6 +1321,7 @@ async fn supervise(
         // Closed segments still to check after a warning on a copy session.
         let mut output_checks = 0u8;
         let mut undecodable = false;
+        let mut looping = false;
         // A block, so the watchers' borrows of `plan` end before a relaunch edits it.
         let status = {
             let watch = picture::watch(&remux, &plan, !initial_launch, &static_picture);
@@ -1473,6 +1475,22 @@ async fn supervise(
                                         run.first_listed_ms = Some(spawned.elapsed().as_millis() as i64);
                                     }
                                     stall = Some(Instant::now() + t.stall);
+                                    // One silent clip over and over: segments keep
+                                    // coming, so no stall would ever end this. Once
+                                    // per feed for a while: when its siblings are no
+                                    // better, or it has none, it is left alone.
+                                    if probe.plays(true) == Some(None)
+                                        && !crate::tuner::is_tuner_stream(&plan.stream_id)
+                                        && !sh.dead.is_failing(&plan.stream_id)
+                                        && repeats::stuck(&plan).await
+                                    {
+                                        looping = true;
+                                        run.outcome = "freeze";
+                                        kill(&plan, &mut child, "the feed repeats one clip without sound", false, spawned);
+                                        killed = true;
+                                        stall = None;
+                                        continue;
+                                    }
                                     // Opening segment N closed segment N-1.
                                     if output_checks > 0 && output_check.is_none()
                                         && let Some(closed) = opened_segment(line).and_then(|n| n.checked_sub(1))
@@ -1648,9 +1666,11 @@ async fn supervise(
             } else {
                 if live {
                     // Before the session goes, so the next poll sees it. A stall
-                    // that ends the session, or a start with no segment, is the
-                    // feed's failure; our own stops and re-encodes are not.
-                    if run.outcome == "stall"
+                    // that ends the session, a clip on repeat, or a start with no
+                    // segment, is the feed's failure; our own stops and re-encodes
+                    // are not.
+                    if looping
+                        || run.outcome == "stall"
                         || (run.segments == 0 && matches!(run.outcome, "startup_timeout" | "error"))
                     {
                         sh.dead.fail(&plan.stream_id);

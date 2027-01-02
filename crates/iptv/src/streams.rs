@@ -327,6 +327,15 @@ impl DeadFeeds {
         g.insert(stream_id.into(), now);
     }
 
+    /// True while `stream_id` is remembered as failing.
+    pub fn is_failing(&self, stream_id: &str) -> bool {
+        self.failing
+            .lock()
+            .unwrap()
+            .get(stream_id)
+            .is_some_and(|at| at.elapsed() < FAILING_FEED_MEMORY)
+    }
+
     /// `feeds` in the order to dial them: the given order, with failing feeds
     /// last, longest-ago failure first.
     pub fn healthy_first<'a>(&self, feeds: impl Iterator<Item = &'a str>) -> Vec<&'a str> {
